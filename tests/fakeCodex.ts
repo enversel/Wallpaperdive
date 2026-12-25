@@ -1,0 +1,56 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+// Used only on a private PATH. The fake never starts the installed CLI.
+export function installFake(dir: string, png: Buffer) {
+  const win = process.platform === 'win32'
+  const target = win ? join(dir, 'node_modules', '@openai', 'codex', 'bin') : dir
+  mkdirSync(target, { recursive: true })
+  if (win) writeFileSync(join(dir, 'codex.cmd'), 'exit 1')
+  writeFileSync(
+    join(target, win ? 'codex.js' : 'codex'),
+    `#!${process.execPath}
+const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert')
+const send=x=>console.log(JSON.stringify(x))
+if(args[0]==='--version')console.log('codex-cli 0.180.0')
+else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
+else if(args[0]==='login')console.error('Logged in using ChatGPT')
+else if(args[0]==='app-server'){
+ const threadId='223f23f1-970a-4c1f-af0f-827f021289ad',turnId='unique'
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+ const {id,method,params:p}=JSON.parse(line),reply=result=>send({id,result})
+ const event=(method,x)=>send({method,params:{threadId,turnId,...x}})
+ if(method==='initialize')reply({})
+ if(method==='model/list')reply(p.cursor?{data:[{id:'other',supportedReasoningEfforts:['medium']}]}:{nextCursor:'two',data:[{model:'test-model',isDefault:true,defaultReasoningEffort:'ultra',supportedReasoningEfforts:[{reasoningEffort:'max'},{reasoningEffort:'ultra'},{reasoningEffort:'invalid!'}]}]})
+ if(method==='skills/list')reply({data:[{skills:[{name:'imagegen',enabled:true}]}]})
+ if(method==='experimentalFeature/list')reply({data:[{name:'image_generation',enabled:true}]})
+ if(method==='account/read')reply({account:{type:'chatgpt'}})
+ if(method==='thread/start'){
+   assert(p.ephemeral&&p.cwd===process.cwd()&&p.approvalPolicy==='never'&&args.includes('features.shell_tool=false'))
+   reply({thread:{id:threadId},modelProvider:'openai',model:p.model,approvalPolicy:p.approvalPolicy,cwd:p.cwd,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}})
+ }
+ if(method==='turn/start'){
+   assert(p.effort==='ultra'&&p.model==='test-model'&&p.input[1].type==='localImage'&&fs.existsSync(p.input[1].path))
+   assert.equal(fs.readdirSync('.').length,1)
+   reply({turn:{id:turnId}})
+   const text=p.input[0].text
+   const item={id:'image',type:'imageGeneration',status:'completed',result:'${png.toString('base64')}'}
+   if(text.includes('cancel'))return
+   if(text.includes('path-only')){delete item.result;item.savedPath='../bad.png'}
+   if(text.includes('wrong-ref'))item.inputImages=[{sha256:'unknown'}]
+   if(text.includes('bad-bytes'))item.result='AAAA'
+   if(text.includes('no-tool'))event('item/completed',{item,turnId:'old'})
+   else if(p.sandboxPolicy.type==='readOnly')event('item/completed',{item:{type:'agentMessage',text:JSON.stringify([{name:'앞머리',kind:'hair',points:[[0,0],[1,0],[0.5,0.3]],pivot:[0.5,0],occlusion:'이마'}])}})
+   else {
+     assert.equal(p.sandboxPolicy.type,'workspaceWrite')
+     event('item/started',{item:{id:item.id,type:item.type}})
+     event('item/completed',{item})
+   }
+   event('turn/completed',{turn:{id:turnId,status:'completed'}})
+ }
+ })
+}
+`,
+    { mode: 0o755 },
+  )
+}

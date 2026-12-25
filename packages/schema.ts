@@ -5,6 +5,17 @@ const unit = num(0, 1),
   color = z.string().regex(/^#[a-f0-9]{6}$/i)
 export const uid = z.uuid(),
   hash = z.string().regex(/^[0-9a-f]{64}\.(png|jpeg|webp)$/)
+export const categories = ['캐릭터', '모브', '소품', '배경', '전경', '이펙트'] as const
+export const category = z.enum(categories)
+export type Category = z.infer<typeof category>
+export const provenance = z.strictObject({
+  job: uid,
+  provider: z.enum(['codex', 'api']),
+  model: z.string().max(100),
+  effort: z.string().max(40),
+  references: z.array(hash).max(4),
+  output: hash,
+})
 export const asset = z.strictObject({
   id: hash,
   name: z.string().max(150),
@@ -16,6 +27,10 @@ export const asset = z.strictObject({
     .positive()
     .max(32 * 1024 ** 2),
   alpha: flag,
+  transparent: flag.optional(),
+  category: category.optional(),
+  generation: provenance.optional(),
+  derivedFrom: hash.optional(),
 })
 export const pose = z.strictObject({
   x: num(-1, 2),
@@ -106,6 +121,14 @@ export const project = z
       error('배경 파일과 폴더 중 하나만 활성화하세요.')
     if (p.assets.reduce((sum, a) => sum + a.width * a.height, 0) > 200_000_000)
       error('이미지 메모리 초과')
+    for (const a of p.assets) {
+      if (
+        a.generation &&
+        (a.generation.output !== a.id ||
+          a.generation.references.some((id) => !p.assets.some((x) => x.id === id)))
+      )
+        error('생성 기록 불일치')
+    }
     for (const l of p.layers) {
       const a = p.assets.find((a) => a.id === l.assetId)
       if (l.assetId && !a) error('연결된 이미지가 없습니다')

@@ -34,6 +34,7 @@ test(
  require('readline').createInterface({input:process.stdin}).on('line',line=>{
  const {method,id}=JSON.parse(line)
  if(method==='initialize')send({id,result:{}})
+ if(method==='experimentalFeature/list'||method==='skills/list')send({id,result:{data:[]}})
  if(method==='model/list')send({id,result:{data:[{model:'mock-model',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]}})
  })
  }else{

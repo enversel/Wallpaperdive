@@ -5,7 +5,9 @@ import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { uid, project } from '../../packages/schema.ts'
 import { bytes, check, create, exportScene, list, load, Problem, read, save, store } from './storage.ts'
-import { chat, chats, detect, generate, request } from './providers.ts'
+import { chat, chats, detect, request } from './providers.ts'
+
+import { preview, stageImage, decide, imageRequest } from './images.ts'
 
 const port = z.coerce
   .number()
@@ -65,6 +67,10 @@ const server = http.createServer(async (req, res) => {
           fs.readFileSync('dist' + route),
           route.endsWith('js') ? 'text/javascript' : 'text/css',
         )
+      if (route.startsWith('/draft/') && h.cookie?.split('; ').includes('wd=' + assetToken)) {
+        const [, , id, job] = route.split('/')
+        return binary(preview(id, job).data, 'image/png')
+      }
       if (route.startsWith('/image/') && h.cookie?.split('; ').includes('wd=' + assetToken)) {
         const [, , id, key] = route.split('/')
         return binary(bytes(id, key), 'image/' + key.split('.')[1])
@@ -104,32 +110,24 @@ const server = http.createServer(async (req, res) => {
       return send(await create(p.title, false, p, z.record(z.string(), z.string()).parse(input.files)))
     }
     if (route === '/save') return send(save(project.parse(input)))
-    if (['/detect', '/chat', '/generate'].includes(route)) {
+    if (route === '/detect') return send(await detect())
+    if (['/chat', '/generate'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
       const job = new AbortController(),
-        signal = AbortSignal.any([job.signal, AbortSignal.timeout(180000)])
+        signal = AbortSignal.any([
+          job.signal,
+          AbortSignal.timeout(route === '/generate' ? 300000 : 180000),
+        ])
       res.once('close', () => job.abort())
       try {
-        if (route === '/detect') return send(await detect())
-        if (route === '/generate') {
-          if (input.confirmed !== true) throw new Problem('생성 동의 필요')
-          return binary(
-            await generate(
-              z.string().trim().min(1).max(4000).parse(input.prompt),
-              input.transparent === true,
-              signal,
-            ),
-            'image/png',
-          )
-        }
-        const q = request.parse(input)
-        const p = load(q.id)
+        const p = load(uid.parse(input.id))
         res.setHeader('Content-Type', 'application/x-ndjson')
         const emit = (event: object) => res.write(JSON.stringify(event) + '\n')
         emit({ status: '요청 시작' })
         try {
-          await chat(p, q, signal, emit)
+          if (route === '/generate') await stageImage(p, imageRequest.parse(input), signal, emit)
+          else await chat(p, request.parse(input), signal, emit)
         } catch (err) {
           emit({ error: err instanceof Problem ? err.message : '작업 중단 또는 시간 초과' })
         }
@@ -150,6 +148,8 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if (route === '/decide')
+      return send(await decide(p, uid.parse(input.job), z.boolean().parse(input.accept)))
     if (route === '/duplicate') return send(await create(title.parse(input.title), false, p))
     if (route === '/export') return send(exportScene(p))
     if (route === '/backup') {

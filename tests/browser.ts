@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import sharp from 'sharp'
+import { installFake } from './fakeCodex'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs'
@@ -10,8 +12,19 @@ import { pathToFileURL } from 'node:url'
 const dir = mkdtempSync(join(tmpdir(), 'Wallpaperdive 테스트 '))
 const port = '47853',
   url = 'http://127.0.0.1:' + port
+const png = await sharp({ create: { width: 160, height: 240, channels: 4, background: '#00000000' } })
+  .composite([
+    {
+      input: Buffer.from(
+        '<svg width="160" height="240"><ellipse fill="#f9c995" cx="80" cy="120" rx="60" ry="110"/><path fill="#447ece" d="M25 70Q50 0 110 30L135 100L105 50L40 80Z"/><path fill="#df5647" d="M30 130H130L115 200H50Z"/></svg>',
+      ),
+    },
+  ])
+  .png()
+  .toBuffer()
+installFake(dir, png)
 const server = spawn(process.execPath, ['--import', 'tsx', 'apps/server/index.ts'], {
-  env: { ...process.env, PORT: port, WALLPAPERDIVE_HOME: dir },
+  env: { ...process.env, PATH: dir, PORT: port, WALLPAPERDIVE_HOME: dir },
   stdio: ['ignore', 'pipe', 'inherit'],
 })
 try {
@@ -110,6 +123,43 @@ try {
         )
     }
     console.log('Studio, upload, keyframes, effects, proposals, history and export OK')
+    await click('CLI 연결')
+    await page.getByLabel('이미지 제공자').selectOption('codex')
+    assert.equal(await page.getByLabel('추론', { exact: true }).inputValue(), 'ultra')
+    await page.getByLabel('생성 분류').selectOption('캐릭터')
+    await page.locator('.assistant summary').filter({ hasText: '참조 첨부' }).click()
+    await page.locator('.assistant input[type=file]').setInputFiles('samples/cloud.png')
+    await page.getByText(/참조 첨부 1/).waitFor()
+    await page.locator('textarea').fill('test portrait')
+    page.on('dialog', (dialog) => dialog.accept())
+    for (const decision of ['거절', '승인 및 추가']) {
+      await click('이미지 생성')
+      await page.locator('.generated').waitFor()
+      assert.equal(await page.locator('.layer').count(), 6)
+      await click(decision)
+      await page.locator('.generated').waitFor({ state: 'detached' })
+    }
+    assert.equal(await page.locator('.layer').count(), 7)
+    await click('실행 취소')
+    assert.equal(await page.locator('.layer').count(), 6)
+    await click('다시 실행')
+    await page.getByText('저장됨', { exact: true }).waitFor()
+    await page.reload()
+    await click('이미지·에셋')
+    assert.equal(await page.getByLabel('에셋 분류').inputValue(), '캐릭터')
+    await click('내보내기')
+    await click('전용 폴더에 내보내기')
+    const newFolder = await page.locator('.result code').innerText()
+    assert.ok(
+      readdirSync(newFolder).some(
+        (f) => f.endsWith('.png') && readFileSync(join(newFolder, f)).equals(png),
+      ),
+    )
+    assert.doesNotMatch(
+      readFileSync(join(newFolder, 'scene.js'), 'utf8'),
+      /test portrait|generation|references|test-model/,
+    )
+    console.log('Mock ImageGen preview, reject, approve, undo, redo, refresh and standalone export OK')
     await page.close()
     const offline = await browser.newContext({ offline: true })
     const wp = await offline.newPage()
