@@ -15,7 +15,38 @@ import {
 } from '../../packages/schema.ts'
 
 export class Problem extends Error {}
-export const root = path.resolve(
+
+// Windows can supply an existing directory via its DOS 8.3 alias (e.g. USERNA~1).
+// Resolve only the operator-selected root, one component at a time. Reject links
+// before resolving them, and never allow an alias to redirect to another parent.
+export function resolveStorageRoot(input: string) {
+  const absolute = path.resolve(input)
+  const { root: volume } = path.parse(absolute)
+  let current = volume
+  for (const part of absolute.slice(volume.length).split(path.sep).filter(Boolean)) {
+    const candidate = path.join(current, part)
+    const stat = fs.lstatSync(candidate, { throwIfNoEntry: false })
+    if (!stat) {
+      current = candidate
+      continue
+    }
+    if (stat.isSymbolicLink() || !stat.isDirectory())
+      throw new Problem('링크된 경로는 사용할 수 없습니다')
+    const actual = fs.realpathSync.native(candidate)
+    if (
+      path.relative(candidate, actual) !== '' &&
+      !(
+        process.platform === 'win32' &&
+        /^[^\\/:]+~[0-9]+(?:\.[^\\/:]+)?$/i.test(part) &&
+        path.relative(current, path.dirname(actual)) === ''
+      )
+    )
+      throw new Problem('링크된 경로는 사용할 수 없습니다')
+    current = actual
+  }
+  return current
+}
+export const root = resolveStorageRoot(
   process.env.WALLPAPERDIVE_HOME || path.join(process.env.LOCALAPPDATA || os.homedir(), 'Wallpaperdive'),
 )
 const max = 32 * 1024 ** 2
@@ -55,7 +86,7 @@ export function load(id: string) {
   return p
 }
 export function list() {
-  fs.mkdirSync(root, { recursive: true })
+  fs.mkdirSync(local(), { recursive: true })
   return fs
     .readdirSync(local())
     .flatMap((id) => {

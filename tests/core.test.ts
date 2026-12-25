@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { blank, newLayer, project, apply, hash, proposal } from '../packages/schema'
@@ -73,6 +73,8 @@ test('storage preserves original data, rejects stale writes, links, invalid imag
   process.env.WALLPAPERDIVE_HOME = dir
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const db = await import('../apps/server/storage')
+  assert.equal(db.root, realpathSync.native(dir))
+  assert.equal(db.resolveStorageRoot(join(dir, 'not-created')), join(db.root, 'not-created'))
   const p = await db.create('테스트', true)
   const bytes = readFileSync('samples/sky.png')
   assert.equal((await db.store(p.id, bytes, 'test.png')).id, p.assets[0].id)
@@ -82,10 +84,11 @@ test('storage preserves original data, rejects stale writes, links, invalid imag
   assert.equal(db.load(p.id).title, 'saved')
   assert.throws(() => db.save(p))
   assert.equal(JSON.parse(db.read(1e6, p.id, 'revisions', '1.json').toString()).title, p.title)
-  if (process.platform !== 'win32') {
-    symlinkSync(dir, join(dir, 'jump'))
-    assert.throws(() => db.local('jump', 'secret'))
-  }
+  const target = join(db.root, 'link-target')
+  mkdirSync(target)
+  symlinkSync(target, join(dir, 'jump'), process.platform === 'win32' ? 'junction' : 'dir')
+  assert.throws(() => db.local('jump', 'secret'))
+  assert.throws(() => db.resolveStorageRoot(join(dir, 'jump', 'secret')))
   writeFileSync(db.local(p.id, 'assets', q.assets[0].id), 'corrupt')
   assert.throws(() => db.exportScene(q))
 })
