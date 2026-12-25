@@ -1,56 +1,213 @@
-import {z} from 'zod'
-const num=(min:number,max:number)=>z.number().min(min).max(max)
-const unit=num(0,1), flag=z.boolean(), color=z.string().regex(/^#[a-f0-9]{6}$/i)
-export const uid=z.uuid(), hash=z.string().regex(/^[0-9a-f]{64}\.(png|jpeg|webp)$/)
-export const asset=z.strictObject({id:hash,name:z.string().max(150),source:z.string().max(240),width:z.int().positive().max(16384),height:z.int().positive().max(16384),bytes:z.int().positive().max(32*1024**2),alpha:flag})
-export const pose=z.strictObject({x:num(-1,2),y:num(-1,2),scale:num(.01,10),rotation:num(-360,360),opacity:unit,frame:z.int().min(0).max(255)})
-export const key=pose.extend({time:num(0,120),ease:z.enum(['linear','smooth','step'])})
-export const layer=z.strictObject({
- id:uid,name:z.string().max(80),assetId:hash.nullable(),color,visible:flag,locked:flag,
- pose,ax:unit,ay:unit,blend:z.enum(['source-over','screen','multiply','overlay','lighter']),
- pixel:flag,motion:z.enum(['none','float','sway','blink','breathe','slide']),amplitude:unit,
- frames:z.int().min(1).max(256),columns:z.int().positive().max(256),gap:z.int().min(0).max(128),rate:num(1,60),
- keys:z.array(key).max(300),follow:num(0,.3),
- trigger:z.enum(['click','enter','exit','off']),action:z.enum(['bounce','spin','burst','flash']),cooldown:num(0,30),
- area:z.enum(['rect','circle']),hx:unit,hy:unit,hw:num(.01,1),hh:num(.01,1)
+import { z } from 'zod'
+const num = (min: number, max: number) => z.number().min(min).max(max)
+const unit = num(0, 1),
+  flag = z.boolean(),
+  color = z.string().regex(/^#[a-f0-9]{6}$/i)
+export const uid = z.uuid(),
+  hash = z.string().regex(/^[0-9a-f]{64}\.(png|jpeg|webp)$/)
+export const asset = z.strictObject({
+  id: hash,
+  name: z.string().max(150),
+  source: z.string().max(240),
+  width: z.int().positive().max(16384),
+  height: z.int().positive().max(16384),
+  bytes: z
+    .int()
+    .positive()
+    .max(32 * 1024 ** 2),
+  alpha: flag,
 })
-export const effects=z.strictObject({weather:z.enum(['off','rain','snow','stars']),speed:num(.1,4),count:z.int().min(1).max(600),tint:color,clock:flag,cx:unit,cy:unit,parallax:num(0,.1),pulse:unit,audio:flag,strength:unit,caption:z.string().max(80)})
-export const project=z.strictObject({
- schemaVersion:z.literal(1),id:uid,revision:z.int().nonnegative(),title:z.string().trim().min(1).max(128),
- fit:z.enum(['cover','contain','stretch']),background:color,duration:num(.5,120),loop:flag,assets:z.array(asset).max(128),layers:z.array(layer).max(64),effects,
- properties:z.array(z.enum(['wd_clock','wd_color','wd_amount','wd_weather','wd_caption','wd_speed','wd_background','wd_folder','wd_opacity'])).max(9)
-}).superRefine((p,c)=>{
- const error=(message:string)=>c.addIssue({code:'custom',message})
- for(const ids of [p.layers.map(l=>l.id),p.assets.map(a=>a.id),p.properties]) if(new Set(ids).size!==ids.length)error('중복 ID')
- if(p.properties.includes('wd_background')&&p.properties.includes('wd_folder'))error('배경 파일과 폴더 중 하나만 활성화하세요.')
- if(p.assets.reduce((sum,a)=>sum+a.width*a.height,0)>200_000_000)error('이미지 메모리 초과')
- for(const l of p.layers){
- const a=p.assets.find(a=>a.id===l.assetId)
- if(l.assetId&&!a)error('연결된 이미지가 없습니다')
- const rows=Math.ceil(l.frames/l.columns)
- if(l.columns>l.frames||l.pose.frame>=l.frames||(!a&&l.frames>1)||(a&&(a.width-(l.columns-1)*l.gap<l.columns||a.height-(rows-1)*l.gap<rows)))error('스프라이트 크기를 확인하세요')
- if(l.keys.some((k,i)=>k.frame>=l.frames||k.time>p.duration||(i&&k.time<=l.keys[i-1].time)))error('키프레임 범위를 확인하세요')
- }
+export const pose = z.strictObject({
+  x: num(-1, 2),
+  y: num(-1, 2),
+  scale: num(0.01, 10),
+  rotation: num(-360, 360),
+  opacity: unit,
+  frame: z.int().min(0).max(255),
 })
-export type Project=z.infer<typeof project>
-export type Layer=z.infer<typeof layer>
-export type Pose=z.infer<typeof pose>
-export type Asset=z.infer<typeof asset>
-export type Effects=Project['effects']
-export function newLayer(a?:Asset):Layer{return {
- id:crypto.randomUUID(),name:a?.name.slice(0,80)??'색상 레이어',assetId:a?.id??null,color:'#34496a',visible:true,locked:false,
- pose:{x:.5,y:.5,scale:1,rotation:0,opacity:1,frame:0},ax:.5,ay:.5,blend:'source-over',pixel:false,motion:'none',amplitude:.3,
- frames:1,columns:1,gap:0,rate:12,keys:[],follow:0,trigger:'off',action:'burst',cooldown:.4,area:'rect',hx:.5,hy:.5,hw:1,hh:1
-}}
-export function blank(title:string):Project{return {
- schemaVersion:1,id:crypto.randomUUID(),revision:0,title,fit:'cover',background:'#142035',duration:8,loop:true,assets:[],layers:[],
- effects:{weather:'off',speed:1,count:80,tint:'#fff3d6',clock:false,cx:.5,cy:.2,parallax:0,pulse:0,audio:false,strength:.75,caption:''},
- properties:['wd_clock','wd_color','wd_weather','wd_amount']
-}}
-export const proposal=z.strictObject({pose:pose.partial().optional(),motion:layer.shape.motion.optional(),effects:effects.partial().optional(),keys:layer.shape.keys.optional(),trigger:layer.shape.trigger.optional(),action:layer.shape.action.optional()}).refine(q=>Object.keys(q).length>0)
-export type Change=z.infer<typeof proposal>
-export function apply(p:Project,id:string|undefined,change:Change){
- const {effects:fx,pose:move,...rest}=change
- if((move||Object.keys(rest).length)&&!p.layers.some(l=>l.id===id&&!l.locked))throw Error('레이어를 확인하세요')
- return project.parse({...p,effects:{...p.effects,...fx},layers:p.layers.map(l=>l.id===id?{...l,...rest,pose:{...l.pose,...move}}:l)})
+export const key = pose.extend({ time: num(0, 120), ease: z.enum(['linear', 'smooth', 'step']) })
+export const layer = z.strictObject({
+  id: uid,
+  name: z.string().max(80),
+  assetId: hash.nullable(),
+  color,
+  visible: flag,
+  locked: flag,
+  pose,
+  ax: unit,
+  ay: unit,
+  blend: z.enum(['source-over', 'screen', 'multiply', 'overlay', 'lighter']),
+  pixel: flag,
+  motion: z.enum(['none', 'float', 'sway', 'blink', 'breathe', 'slide']),
+  amplitude: unit,
+  frames: z.int().min(1).max(256),
+  columns: z.int().positive().max(256),
+  gap: z.int().min(0).max(128),
+  rate: num(1, 60),
+  keys: z.array(key).max(300),
+  follow: num(0, 0.3),
+  trigger: z.enum(['click', 'enter', 'exit', 'off']),
+  action: z.enum(['bounce', 'spin', 'burst', 'flash']),
+  cooldown: num(0, 30),
+  area: z.enum(['rect', 'circle']),
+  hx: unit,
+  hy: unit,
+  hw: num(0.01, 1),
+  hh: num(0.01, 1),
+})
+export const effects = z.strictObject({
+  weather: z.enum(['off', 'rain', 'snow', 'stars']),
+  speed: num(0.1, 4),
+  count: z.int().min(1).max(600),
+  tint: color,
+  clock: flag,
+  cx: unit,
+  cy: unit,
+  parallax: num(0, 0.1),
+  pulse: unit,
+  audio: flag,
+  strength: unit,
+  caption: z.string().max(80),
+})
+export const project = z
+  .strictObject({
+    schemaVersion: z.literal(1),
+    id: uid,
+    revision: z.int().nonnegative(),
+    title: z.string().trim().min(1).max(128),
+    fit: z.enum(['cover', 'contain', 'stretch']),
+    background: color,
+    duration: num(0.5, 120),
+    loop: flag,
+    assets: z.array(asset).max(128),
+    layers: z.array(layer).max(64),
+    effects,
+    properties: z
+      .array(
+        z.enum([
+          'wd_clock',
+          'wd_color',
+          'wd_amount',
+          'wd_weather',
+          'wd_caption',
+          'wd_speed',
+          'wd_background',
+          'wd_folder',
+          'wd_opacity',
+        ]),
+      )
+      .max(9),
+  })
+  .superRefine((p, c) => {
+    const error = (message: string) => c.addIssue({ code: 'custom', message })
+    for (const ids of [p.layers.map((l) => l.id), p.assets.map((a) => a.id), p.properties])
+      if (new Set(ids).size !== ids.length) error('중복 ID')
+    if (p.properties.includes('wd_background') && p.properties.includes('wd_folder'))
+      error('배경 파일과 폴더 중 하나만 활성화하세요.')
+    if (p.assets.reduce((sum, a) => sum + a.width * a.height, 0) > 200_000_000)
+      error('이미지 메모리 초과')
+    for (const l of p.layers) {
+      const a = p.assets.find((a) => a.id === l.assetId)
+      if (l.assetId && !a) error('연결된 이미지가 없습니다')
+      const rows = Math.ceil(l.frames / l.columns)
+      if (
+        l.columns > l.frames ||
+        l.pose.frame >= l.frames ||
+        (!a && l.frames > 1) ||
+        (a && (a.width - (l.columns - 1) * l.gap < l.columns || a.height - (rows - 1) * l.gap < rows))
+      )
+        error('스프라이트 크기를 확인하세요')
+      if (
+        l.keys.some(
+          (k, i) => k.frame >= l.frames || k.time > p.duration || (i && k.time <= l.keys[i - 1].time),
+        )
+      )
+        error('키프레임 범위를 확인하세요')
+    }
+  })
+export type Project = z.infer<typeof project>
+export type Layer = z.infer<typeof layer>
+export type Pose = z.infer<typeof pose>
+export type Asset = z.infer<typeof asset>
+export type Effects = Project['effects']
+export function newLayer(a?: Asset): Layer {
+  return {
+    id: crypto.randomUUID(),
+    name: a?.name.slice(0, 80) ?? '색상 레이어',
+    assetId: a?.id ?? null,
+    color: '#34496a',
+    visible: true,
+    locked: false,
+    pose: { x: 0.5, y: 0.5, scale: 1, rotation: 0, opacity: 1, frame: 0 },
+    ax: 0.5,
+    ay: 0.5,
+    blend: 'source-over',
+    pixel: false,
+    motion: 'none',
+    amplitude: 0.3,
+    frames: 1,
+    columns: 1,
+    gap: 0,
+    rate: 12,
+    keys: [],
+    follow: 0,
+    trigger: 'off',
+    action: 'burst',
+    cooldown: 0.4,
+    area: 'rect',
+    hx: 0.5,
+    hy: 0.5,
+    hw: 1,
+    hh: 1,
+  }
+}
+export function blank(title: string): Project {
+  return {
+    schemaVersion: 1,
+    id: crypto.randomUUID(),
+    revision: 0,
+    title,
+    fit: 'cover',
+    background: '#142035',
+    duration: 8,
+    loop: true,
+    assets: [],
+    layers: [],
+    effects: {
+      weather: 'off',
+      speed: 1,
+      count: 80,
+      tint: '#fff3d6',
+      clock: false,
+      cx: 0.5,
+      cy: 0.2,
+      parallax: 0,
+      pulse: 0,
+      audio: false,
+      strength: 0.75,
+      caption: '',
+    },
+    properties: ['wd_clock', 'wd_color', 'wd_weather', 'wd_amount'],
+  }
+}
+export const proposal = z
+  .strictObject({
+    pose: pose.partial().optional(),
+    motion: layer.shape.motion.optional(),
+    effects: effects.partial().optional(),
+    keys: layer.shape.keys.optional(),
+    trigger: layer.shape.trigger.optional(),
+    action: layer.shape.action.optional(),
+  })
+  .refine((q) => Object.keys(q).length > 0)
+export type Change = z.infer<typeof proposal>
+export function apply(p: Project, id: string | undefined, change: Change) {
+  const { effects: fx, pose: move, ...rest } = change
+  if ((move || Object.keys(rest).length) && !p.layers.some((l) => l.id === id && !l.locked))
+    throw Error('레이어를 확인하세요')
+  return project.parse({
+    ...p,
+    effects: { ...p.effects, ...fx },
+    layers: p.layers.map((l) => (l.id === id ? { ...l, ...rest, pose: { ...l.pose, ...move } } : l)),
+  })
 }

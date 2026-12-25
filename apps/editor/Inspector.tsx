@@ -1,134 +1,641 @@
-import {Simulate} from "./Simulate"
-import {useState} from 'react'
-import {SlidersHorizontal,RotateCcw,Trash2,Copy,Download,CheckCircle2,Activity,MousePointerClick,Sun,Lock,Move,Blend,Clock3,WandSparkles} from 'lucide-react'
-import {newLayer,type Layer,type Project,type Effects,type Pose} from '../../packages/schema'
-import {definitions,propertyGuide} from '../../packages/properties'
-import {Icon,Field,Options,Check,download} from './controls'
-import {api,locationOf,type Studio} from './studio'
+import { Simulate } from './Simulate'
+import { useState } from 'react'
+import {
+  SlidersHorizontal,
+  RotateCcw,
+  Trash2,
+  Copy,
+  Download,
+  CheckCircle2,
+  Activity,
+  MousePointerClick,
+  Sun,
+  Lock,
+  Move,
+  Blend,
+  Clock3,
+  WandSparkles,
+} from 'lucide-react'
+import { newLayer, type Layer, type Project, type Effects, type Pose } from '../../packages/schema'
+import { definitions, propertyGuide } from '../../packages/properties'
+import { Icon, Field, Options, Check, download } from './controls'
+import { api, locationOf, type Studio } from './studio'
 
-function Transform({v,set}:{v:Pose,set:(q:Partial<Pose>)=>void}){
- return <>
- <div className="pair"><Field label="X" min={-100} max={200} n={v.x*100} set={x=>set({x:x/100})} suffix="%"/><Field label="Y" min={-100} max={200} n={v.y*100} set={y=>set({y:y/100})} suffix="%"/></div>
- <Field label="크기" min={1} max={1000} n={v.scale*100} set={scale=>set({scale:scale/100})} suffix="%" slider/>
- <Field label="회전" min={-360} max={360} n={v.rotation} set={rotation=>set({rotation})} suffix="°" slider/>
- <Field label="불투명도" n={v.opacity*100} set={opacity=>set({opacity:opacity/100})} suffix="%" slider/>
- </>
+function Transform({ v, set }: { v: Pose; set: (q: Partial<Pose>) => void }) {
+  return (
+    <>
+      <div className="pair">
+        <Field
+          label="X"
+          min={-100}
+          max={200}
+          n={v.x * 100}
+          set={(x) => set({ x: x / 100 })}
+          suffix="%"
+        />
+        <Field
+          label="Y"
+          min={-100}
+          max={200}
+          n={v.y * 100}
+          set={(y) => set({ y: y / 100 })}
+          suffix="%"
+        />
+      </div>
+      <Field
+        label="크기"
+        min={1}
+        max={1000}
+        n={v.scale * 100}
+        set={(scale) => set({ scale: scale / 100 })}
+        suffix="%"
+        slider
+      />
+      <Field
+        label="회전"
+        min={-360}
+        max={360}
+        n={v.rotation}
+        set={(rotation) => set({ rotation })}
+        suffix="°"
+        slider
+      />
+      <Field
+        label="불투명도"
+        n={v.opacity * 100}
+        set={(opacity) => set({ opacity: opacity / 100 })}
+        suffix="%"
+        slider
+      />
+    </>
+  )
 }
-function Motion({l,s}:{l:Layer,s:Studio}){
- return <><Options label="프리셋" value={l.motion} choices={{none:'없음',float:'부유',sway:'흔들림',breathe:'호흡',blink:'눈 깜빡임',slide:'좌우 이동'}} set={motion=>s.edit({motion})}/>
- {l.motion!=='none'&&<Field label="강도" n={l.amplitude*100} set={n=>s.edit({amplitude:n/100},l.id,'amplitude')} slider/>}</>
+function Motion({ l, s }: { l: Layer; s: Studio }) {
+  return (
+    <>
+      <Options
+        label="프리셋"
+        value={l.motion}
+        choices={{
+          none: '없음',
+          float: '부유',
+          sway: '흔들림',
+          breathe: '호흡',
+          blink: '눈 깜빡임',
+          slide: '좌우 이동',
+        }}
+        set={(motion) => s.edit({ motion })}
+      />
+      {l.motion !== 'none' && (
+        <Field
+          label="강도"
+          n={l.amplitude * 100}
+          set={(n) => s.edit({ amplitude: n / 100 }, l.id, 'amplitude')}
+          slider
+        />
+      )}
+    </>
+  )
 }
-function LayerEditor({l,s}:{l:Layer,s:Studio}){
- const {p,edit,tab}=s
- const a=p.assets.find(a=>a.id===l.assetId)
- const [key,setKey]=useState<number>()
- const selected=l.keys.find(k=>k.time===key)
- const [crop,setCrop]=useState([0,0,100,100])
- async function derive(){
- if(!a)return
- const img=new Image();img.src=locationOf(p,a.id);await img.decode()
- const c=document.createElement('canvas')
- c.width=a.width;c.height=a.height
- const g=c.getContext('2d')!
- g.beginPath();g.rect(crop[0]*a.width/100,crop[1]*a.height/100,crop[2]*a.width/100,crop[3]*a.height/100);g.clip();g.drawImage(img,0,0)
- c.toBlob(b=>{if(b)s.upload([new File([b],'mask.png')],true,l).catch(s.report)})
- }
- if(tab===3)return <>
- <h3><MousePointerClick/>마우스 반응</h3>
- <Options label="트리거" value={l.trigger} choices={{off:'사용 안 함',click:'좌클릭',enter:'영역 진입',exit:'영역 이탈'}} set={trigger=>edit({trigger})}/>
- {l.trigger!=='off'&&<>
- <Options label="동작" value={l.action} choices={{burst:'빛 입자 터짐',bounce:'점프',spin:'회전',flash:'깜빡임'}} set={action=>edit({action})}/>
- <Field label="재실행 대기" n={l.cooldown} max={30} step={.1} set={cooldown=>edit({cooldown})} suffix="초"/>
- <h4>반응 영역</h4>
- <Options label="모양" value={l.area} choices={{rect:'사각형',circle:'타원'}} set={area=>edit({area})}/>
- {(['hx','hy','hw','hh'] as const).map((n,i)=><Field key={n} label={['중심 X','중심 Y','너비','높이'][i]} min={i>=2?1:0} n={l[n]*100} set={v=>edit({[n]:v/100},l.id,n)} slider/>)}</>}
- <Field label="포인터 추적" n={l.follow*100} max={30} slider set={v=>edit({follow:v/100},l.id,'follow')}/>
- <p>캔버스에서 직접 테스트하세요. 다른 창 위의 움직임도 전달될 수 있습니다. 겹치면 위쪽 반응 레이어가 우선합니다.</p>
- </>
- if(tab===2)return <>
- <h3><Activity/>애니메이션</h3>
- <Field label="장면 길이" n={p.duration} min={.5} max={120} step={.5} suffix="초" set={duration=>s.update({duration})}/>
- <Motion l={l} s={s}/>
- <h4>키프레임 · {l.keys.length}</h4>
- <div className="chips">{l.keys.map(k=><button className={key===k.time?'on':''} key={k.time} onClick={()=>{s.go(k.time);setKey(k.time)}}>{k.time}s</button>)}</div>
- {selected?<><div className="row"><strong>{key}초 키프레임</strong><Icon title="키프레임 삭제" i={Trash2} click={()=>edit({keys:l.keys.filter(k=>k.time!==key)})}/></div>
- <Transform v={selected} set={v=>edit({keys:l.keys.map(k=>k.time===key?{...k,...v}:k)},l.id,'key'+key)}/>
- <Options label="보간" value={selected.ease} choices={{linear:'선형',smooth:'부드럽게',step:'단계'}} set={ease=>edit({keys:l.keys.map(k=>k.time===key?{...k,ease}:k)})}/>
- {l.frames>1&&<Field label="셀" max={l.frames-1} n={selected.frame} set={frame=>edit({keys:l.keys.map(k=>k.time===key?{...k,frame}:k)})}/>}</>:<p>아래 재생 막대를 원하는 위치로 옮겨 키프레임을 추가한 뒤, 여기에서 시간을 선택해 값을 바꾸세요.</p>}
- {a&&<><h4>스프라이트 시트</h4>
- <Field label="프레임 수" min={1} max={256} n={l.frames} set={frames=>edit({frames,columns:frames})}/>
- <Field label="열 수" min={1} max={l.frames} n={l.columns} set={columns=>edit({columns})}/>
- <Field label="간격" max={128} n={l.gap} set={gap=>edit({gap})} suffix="px"/>
- <Field label="재생 속도" min={1} max={60} n={l.rate} set={rate=>edit({rate})} suffix="fps"/>
- <Check text="픽셀 선명하게" value={l.pixel} set={pixel=>edit({pixel})}/></>}
- </>
- return <>
- <h3><SlidersHorizontal/>레이어 속성<b/><Icon title="레이어 복제" i={Copy} click={()=>{const next={...l,id:crypto.randomUUID(),name:(l.name+' 복사').slice(0,80)};s.update({layers:[...p.layers,next]});s.select(next.id)}}/><Icon title="레이어 삭제" i={Trash2} click={()=>{const layers=p.layers.filter(x=>x!==l);s.update({layers});s.select(layers.at(-1)?.id)}}/></h3>
- <label className="name">이름<input aria-label="레이어 이름" maxLength={80} value={l.name} onChange={e=>edit({name:e.target.value},l.id,'name')}/></label>
- {!a&&<label className="row">채우기<input type="color" value={l.color} onChange={e=>edit({color:e.target.value})}/></label>}
- <h4><Move/>변형<b/><Icon i={RotateCcw} title="변형 초기화" click={()=>edit({pose:newLayer().pose,ax:.5,ay:.5})}/></h4>
- {l.keys.length?<button className="wide" onClick={()=>s.setTab(2)}>애니메이션에서 키프레임 편집</button>:<Transform v={l.pose} set={v=>edit({pose:{...l.pose,...v}},l.id,'pose'+Object.keys(v)[0])}/>}
- <details><summary>기준점</summary><div className="pair"><Field label="X" n={l.ax*100} set={v=>edit({ax:v/100})}/><Field label="Y" n={l.ay*100} set={v=>edit({ay:v/100})}/></div></details>
- <h4><Blend/>합성</h4>
- <Options label="혼합 모드" value={l.blend} choices={{'source-over':'일반',screen:'스크린',multiply:'곱하기',overlay:'오버레이',lighter:'더하기'}} set={blend=>edit({blend})}/>
- <Check text="픽셀 선명하게" value={l.pixel} set={pixel=>edit({pixel})}/>
- <h4><Activity/>애니메이션</h4><Motion l={l} s={s}/>
- {a&&<details><summary>원본 정보 및 마스크</summary><p>{a.name} · {a.width} × {a.height} · {Math.ceil(a.bytes/1024)} KB · {a.alpha?'RGBA':'RGB'}</p>
- <label>출처 / 라이선스<input maxLength={240} value={a.source} onChange={e=>s.update({assets:p.assets.map(v=>a===v?{...v,source:e.target.value}:v)},'source')}/></label>
- <div className="mask"><img src={locationOf(p,a.id)}/><span style={{left:crop[0]+'%',top:crop[1]+'%',width:crop[2]+'%',height:crop[3]+'%'}}/></div>
- {crop.map((v,i)=><Field key={i} label={['왼쪽','상단','너비','높이'][i]} n={v} min={i>1?1:0} max={i>1?100-crop[i-2]:99} slider set={n=>{const a=crop.slice();a[i]=n;if(i<2)a[i+2]=Math.min(100-n,a[i+2]);setCrop(a)}}/>)}
- <button className="wide" onClick={()=>derive().catch(s.report)}>영역만 남긴 PNG 추가</button></details>}
- </>
+function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
+  const { p, edit, tab } = s
+  const a = p.assets.find((a) => a.id === l.assetId)
+  const [key, setKey] = useState<number>()
+  const selected = l.keys.find((k) => k.time === key)
+  const [crop, setCrop] = useState([0, 0, 100, 100])
+  async function derive() {
+    if (!a) return
+    const img = new Image()
+    img.src = locationOf(p, a.id)
+    await img.decode()
+    const c = document.createElement('canvas')
+    c.width = a.width
+    c.height = a.height
+    const g = c.getContext('2d')!
+    g.beginPath()
+    g.rect(
+      (crop[0] * a.width) / 100,
+      (crop[1] * a.height) / 100,
+      (crop[2] * a.width) / 100,
+      (crop[3] * a.height) / 100,
+    )
+    g.clip()
+    g.drawImage(img, 0, 0)
+    c.toBlob((b) => {
+      if (b) s.upload([new File([b], 'mask.png')], true, l).catch(s.report)
+    })
+  }
+  if (tab === 3)
+    return (
+      <>
+        <h3>
+          <MousePointerClick />
+          마우스 반응
+        </h3>
+        <Options
+          label="트리거"
+          value={l.trigger}
+          choices={{ off: '사용 안 함', click: '좌클릭', enter: '영역 진입', exit: '영역 이탈' }}
+          set={(trigger) => edit({ trigger })}
+        />
+        {l.trigger !== 'off' && (
+          <>
+            <Options
+              label="동작"
+              value={l.action}
+              choices={{ burst: '빛 입자 터짐', bounce: '점프', spin: '회전', flash: '깜빡임' }}
+              set={(action) => edit({ action })}
+            />
+            <Field
+              label="재실행 대기"
+              n={l.cooldown}
+              max={30}
+              step={0.1}
+              set={(cooldown) => edit({ cooldown })}
+              suffix="초"
+            />
+            <h4>반응 영역</h4>
+            <Options
+              label="모양"
+              value={l.area}
+              choices={{ rect: '사각형', circle: '타원' }}
+              set={(area) => edit({ area })}
+            />
+            {(['hx', 'hy', 'hw', 'hh'] as const).map((n, i) => (
+              <Field
+                key={n}
+                label={['중심 X', '중심 Y', '너비', '높이'][i]}
+                min={i >= 2 ? 1 : 0}
+                n={l[n] * 100}
+                set={(v) => edit({ [n]: v / 100 }, l.id, n)}
+                slider
+              />
+            ))}
+          </>
+        )}
+        <Field
+          label="포인터 추적"
+          n={l.follow * 100}
+          max={30}
+          slider
+          set={(v) => edit({ follow: v / 100 }, l.id, 'follow')}
+        />
+        <p>
+          캔버스에서 직접 테스트하세요. 다른 창 위의 움직임도 전달될 수 있습니다. 겹치면 위쪽 반응
+          레이어가 우선합니다.
+        </p>
+      </>
+    )
+  if (tab === 2)
+    return (
+      <>
+        <h3>
+          <Activity />
+          애니메이션
+        </h3>
+        <Field
+          label="장면 길이"
+          n={p.duration}
+          min={0.5}
+          max={120}
+          step={0.5}
+          suffix="초"
+          set={(duration) => s.update({ duration })}
+        />
+        <Motion l={l} s={s} />
+        <h4>키프레임 · {l.keys.length}</h4>
+        <div className="chips">
+          {l.keys.map((k) => (
+            <button
+              className={key === k.time ? 'on' : ''}
+              key={k.time}
+              onClick={() => {
+                s.go(k.time)
+                setKey(k.time)
+              }}
+            >
+              {k.time}s
+            </button>
+          ))}
+        </div>
+        {selected ? (
+          <>
+            <div className="row">
+              <strong>{key}초 키프레임</strong>
+              <Icon
+                title="키프레임 삭제"
+                i={Trash2}
+                click={() => edit({ keys: l.keys.filter((k) => k.time !== key) })}
+              />
+            </div>
+            <Transform
+              v={selected}
+              set={(v) =>
+                edit(
+                  { keys: l.keys.map((k) => (k.time === key ? { ...k, ...v } : k)) },
+                  l.id,
+                  'key' + key,
+                )
+              }
+            />
+            <Options
+              label="보간"
+              value={selected.ease}
+              choices={{ linear: '선형', smooth: '부드럽게', step: '단계' }}
+              set={(ease) => edit({ keys: l.keys.map((k) => (k.time === key ? { ...k, ease } : k)) })}
+            />
+            {l.frames > 1 && (
+              <Field
+                label="셀"
+                max={l.frames - 1}
+                n={selected.frame}
+                set={(frame) =>
+                  edit({ keys: l.keys.map((k) => (k.time === key ? { ...k, frame } : k)) })
+                }
+              />
+            )}
+          </>
+        ) : (
+          <p>
+            아래 재생 막대를 원하는 위치로 옮겨 키프레임을 추가한 뒤, 여기에서 시간을 선택해 값을
+            바꾸세요.
+          </p>
+        )}
+        {a && (
+          <>
+            <h4>스프라이트 시트</h4>
+            <Field
+              label="프레임 수"
+              min={1}
+              max={256}
+              n={l.frames}
+              set={(frames) => edit({ frames, columns: frames })}
+            />
+            <Field
+              label="열 수"
+              min={1}
+              max={l.frames}
+              n={l.columns}
+              set={(columns) => edit({ columns })}
+            />
+            <Field label="간격" max={128} n={l.gap} set={(gap) => edit({ gap })} suffix="px" />
+            <Field
+              label="재생 속도"
+              min={1}
+              max={60}
+              n={l.rate}
+              set={(rate) => edit({ rate })}
+              suffix="fps"
+            />
+            <Check text="픽셀 선명하게" value={l.pixel} set={(pixel) => edit({ pixel })} />
+          </>
+        )}
+      </>
+    )
+  return (
+    <>
+      <h3>
+        <SlidersHorizontal />
+        레이어 속성
+        <b />
+        <Icon
+          title="레이어 복제"
+          i={Copy}
+          click={() => {
+            const next = { ...l, id: crypto.randomUUID(), name: (l.name + ' 복사').slice(0, 80) }
+            s.update({ layers: [...p.layers, next] })
+            s.select(next.id)
+          }}
+        />
+        <Icon
+          title="레이어 삭제"
+          i={Trash2}
+          click={() => {
+            const layers = p.layers.filter((x) => x !== l)
+            s.update({ layers })
+            s.select(layers.at(-1)?.id)
+          }}
+        />
+      </h3>
+      <label className="name">
+        이름
+        <input
+          aria-label="레이어 이름"
+          maxLength={80}
+          value={l.name}
+          onChange={(e) => edit({ name: e.target.value }, l.id, 'name')}
+        />
+      </label>
+      {!a && (
+        <label className="row">
+          채우기
+          <input type="color" value={l.color} onChange={(e) => edit({ color: e.target.value })} />
+        </label>
+      )}
+      <h4>
+        <Move />
+        변형
+        <b />
+        <Icon
+          i={RotateCcw}
+          title="변형 초기화"
+          click={() => edit({ pose: newLayer().pose, ax: 0.5, ay: 0.5 })}
+        />
+      </h4>
+      {l.keys.length ? (
+        <button className="wide" onClick={() => s.setTab(2)}>
+          애니메이션에서 키프레임 편집
+        </button>
+      ) : (
+        <Transform
+          v={l.pose}
+          set={(v) => edit({ pose: { ...l.pose, ...v } }, l.id, 'pose' + Object.keys(v)[0])}
+        />
+      )}
+      <details>
+        <summary>기준점</summary>
+        <div className="pair">
+          <Field label="X" n={l.ax * 100} set={(v) => edit({ ax: v / 100 })} />
+          <Field label="Y" n={l.ay * 100} set={(v) => edit({ ay: v / 100 })} />
+        </div>
+      </details>
+      <h4>
+        <Blend />
+        합성
+      </h4>
+      <Options
+        label="혼합 모드"
+        value={l.blend}
+        choices={{
+          'source-over': '일반',
+          screen: '스크린',
+          multiply: '곱하기',
+          overlay: '오버레이',
+          lighter: '더하기',
+        }}
+        set={(blend) => edit({ blend })}
+      />
+      <Check text="픽셀 선명하게" value={l.pixel} set={(pixel) => edit({ pixel })} />
+      <h4>
+        <Activity />
+        애니메이션
+      </h4>
+      <Motion l={l} s={s} />
+      {a && (
+        <details>
+          <summary>원본 정보 및 마스크</summary>
+          <p>
+            {a.name} · {a.width} × {a.height} · {Math.ceil(a.bytes / 1024)} KB ·{' '}
+            {a.alpha ? 'RGBA' : 'RGB'}
+          </p>
+          <label>
+            출처 / 라이선스
+            <input
+              maxLength={240}
+              value={a.source}
+              onChange={(e) =>
+                s.update(
+                  { assets: p.assets.map((v) => (a === v ? { ...v, source: e.target.value } : v)) },
+                  'source',
+                )
+              }
+            />
+          </label>
+          <div className="mask">
+            <img src={locationOf(p, a.id)} />
+            <span
+              style={{
+                left: crop[0] + '%',
+                top: crop[1] + '%',
+                width: crop[2] + '%',
+                height: crop[3] + '%',
+              }}
+            />
+          </div>
+          {crop.map((v, i) => (
+            <Field
+              key={i}
+              label={['왼쪽', '상단', '너비', '높이'][i]}
+              n={v}
+              min={i > 1 ? 1 : 0}
+              max={i > 1 ? 100 - crop[i - 2] : 99}
+              slider
+              set={(n) => {
+                const a = crop.slice()
+                a[i] = n
+                if (i < 2) a[i + 2] = Math.min(100 - n, a[i + 2])
+                setCrop(a)
+              }}
+            />
+          ))}
+          <button className="wide" onClick={() => derive().catch(s.report)}>
+            영역만 남긴 PNG 추가
+          </button>
+        </details>
+      )}
+    </>
+  )
 }
-function Fx({s}:{s:Studio}){
- const v=s.p.effects
- function set(q:Partial<Effects>){s.update({effects:{...v,...q}},'fx'+Object.keys(q)[0])}
+function Fx({ s }: { s: Studio }) {
+  const v = s.p.effects
+  function set(q: Partial<Effects>) {
+    s.update({ effects: { ...v, ...q } }, 'fx' + Object.keys(q)[0])
+  }
 
- return <>
- <h3><WandSparkles/>효과·이펙트</h3>
- <Options label="파티클" value={v.weather} choices={{off:'없음',stars:'별빛',snow:'눈',rain:'비'}} set={weather=>set({weather})}/>
- <label className="row">효과 색상<input type="color" value={v.tint} onChange={e=>set({tint:e.target.value})}/></label>
- {v.weather!=='off'&&<>
- <Field label="개수" min={1} max={600} n={v.count} slider set={count=>set({count})}/>
- <Field label="속도" min={.1} max={4} step={.1} n={v.speed} slider set={speed=>set({speed})}/>
- <Field label="강도" n={v.strength*100} slider set={n=>set({strength:n/100})}/>
- </>}
- <h4><Sun/>공간과 빛</h4>
- <Field label="패럴랙스" max={10} n={v.parallax*100} slider set={n=>set({parallax:n/100})}/>
- <Field label="네온 맥동" n={v.pulse*100} slider set={n=>set({pulse:n/100})}/>
- <Check text="시스템 오디오 반응" value={v.audio} set={audio=>set({audio})}/>
- {v.audio&&<button className="wide" onClick={()=>s.renderer.current?.audio(new Array(128).fill(.6))}>테스트 신호 보내기</button>}
- <h4><Clock3/>시계와 문구</h4>
- <Check text="시계 표시" value={v.clock} set={clock=>set({clock})}/>
- <input value={v.caption} placeholder="화면에 표시할 문구" maxLength={80} onChange={e=>set({caption:e.target.value})}/>
- <Field label="X" n={v.cx*100} slider set={n=>set({cx:n/100})}/>
- <Field label="Y" n={v.cy*100} slider set={n=>set({cy:n/100})}/>
- </>
+  return (
+    <>
+      <h3>
+        <WandSparkles />
+        효과·이펙트
+      </h3>
+      <Options
+        label="파티클"
+        value={v.weather}
+        choices={{ off: '없음', stars: '별빛', snow: '눈', rain: '비' }}
+        set={(weather) => set({ weather })}
+      />
+      <label className="row">
+        효과 색상
+        <input type="color" value={v.tint} onChange={(e) => set({ tint: e.target.value })} />
+      </label>
+      {v.weather !== 'off' && (
+        <>
+          <Field label="개수" min={1} max={600} n={v.count} slider set={(count) => set({ count })} />
+          <Field
+            label="속도"
+            min={0.1}
+            max={4}
+            step={0.1}
+            n={v.speed}
+            slider
+            set={(speed) => set({ speed })}
+          />
+          <Field label="강도" n={v.strength * 100} slider set={(n) => set({ strength: n / 100 })} />
+        </>
+      )}
+      <h4>
+        <Sun />
+        공간과 빛
+      </h4>
+      <Field
+        label="패럴랙스"
+        max={10}
+        n={v.parallax * 100}
+        slider
+        set={(n) => set({ parallax: n / 100 })}
+      />
+      <Field label="네온 맥동" n={v.pulse * 100} slider set={(n) => set({ pulse: n / 100 })} />
+      <Check text="시스템 오디오 반응" value={v.audio} set={(audio) => set({ audio })} />
+      {v.audio && (
+        <button className="wide" onClick={() => s.renderer.current?.audio(new Array(128).fill(0.6))}>
+          테스트 신호 보내기
+        </button>
+      )}
+      <h4>
+        <Clock3 />
+        시계와 문구
+      </h4>
+      <Check text="시계 표시" value={v.clock} set={(clock) => set({ clock })} />
+      <input
+        value={v.caption}
+        placeholder="화면에 표시할 문구"
+        maxLength={80}
+        onChange={(e) => set({ caption: e.target.value })}
+      />
+      <Field label="X" n={v.cx * 100} slider set={(n) => set({ cx: n / 100 })} />
+      <Field label="Y" n={v.cy * 100} slider set={(n) => set({ cy: n / 100 })} />
+    </>
+  )
 }
-function Export({s}:{s:Studio}){
- const {p}=s
- const [result,show]=useState<{dir:string,size:number,files:string[]}>()
- const props=definitions(p)
- return <><h3><Download/>설정·내보내기</h3>
- <Options label="화면 맞춤" choices={{contain:'전체 보이기',cover:'채우기',stretch:'늘리기'}} value={p.fit} set={fit=>s.update({fit})}/>
- <label className="row">배경색<input type="color" value={p.background} onChange={e=>s.update({background:e.target.value})}/></label>
- <p>표시 레이어 {p.layers.filter(l=>l.visible).length}개 · 에셋 {(p.assets.reduce((n,a)=>n+a.bytes,0)/1024**2).toFixed(2)} MiB</p>
- {!p.layers.some(l=>l.visible)&&<p>표시할 레이어가 없습니다. 배경색과 효과만 출력됩니다.</p>}
- {p.layers.some(l=>l.keys.length>1)&&p.loop&&<p>키프레임의 시작과 끝이 자연스럽게 이어지는지 확인하세요.</p>}
- <button className="primary wide" onClick={()=>s.flush().then(v=>api('export',v)).then(show).catch(s.report)}><Download/>전용 폴더에 내보내기</button>
- {result&&<div className="result"><h3><CheckCircle2/>내보내기 완료</h3><p>{result.files.length}개 파일 · {Math.ceil(result.size/1024)} KB</p><code>{result.dir}</code><button onClick={()=>navigator.clipboard.writeText(result.dir).catch(s.report)}>경로 복사</button></div>}
- <p>전용 폴더의 index.html을 Wallpaper Editor → Create Wallpaper로 가져오세요. 가져올 파일 목록을 확인한 뒤 Apply Wallpaper로 테스트하세요.</p>
- <h4>사용자 속성</h4><p>에디터의 Change Project Settings → Add Property에 아래 키와 기본값을 등록하세요. 속성 안내 파일은 배경화면 폴더 밖에 보관하세요.</p>
- <Simulate s={s}/>
- {Object.entries(props).map(([k,[ko,en,f]])=>{
- const key=k as Project['properties'][number]
- return <details key={key}><summary>{ko} · {key}</summary><Check text="속성 사용" value={p.properties.includes(key)} set={v=>s.update({properties:v?[...p.properties,key]:p.properties.filter(x=>x!==key)})}/><code>{en} · {JSON.stringify(f)}</code></details>
- })}
- <button className="wide" onClick={()=>download(propertyGuide(p),'property-guide.json')}>한·영 속성 안내 저장</button>
- <p>권리와 연령 등급, 장르 한 개를 확인하세요. 게시와 업데이트는 공식 에디터의 Workshop 메뉴에서만 진행하세요.</p>
- </>
+function Export({ s }: { s: Studio }) {
+  const { p } = s
+  const [result, show] = useState<{ dir: string; size: number; files: string[]; base: Project }>()
+  const props = definitions(p)
+  return (
+    <>
+      <h3>
+        <Download />
+        설정·내보내기
+      </h3>
+      <Options
+        label="화면 맞춤"
+        choices={{ contain: '전체 보이기', cover: '채우기', stretch: '늘리기' }}
+        value={p.fit}
+        set={(fit) => s.update({ fit })}
+      />
+      <label className="row">
+        배경색
+        <input
+          type="color"
+          value={p.background}
+          onChange={(e) => s.update({ background: e.target.value })}
+        />
+      </label>
+      {p.assets.reduce((sum, a) => sum + a.width * a.height * 4, 0) > 256 * 1024 ** 2 && (
+        <p>텍스처가 256 MiB를 넘습니다. 화면 크기에 맞춘 이미지를 권장합니다.</p>
+      )}
+      {p.layers.some(
+        (l) =>
+          l.frames > 1 &&
+          l.assetId &&
+          p.assets.some(
+            (a) =>
+              a.id === l.assetId &&
+              ((a.width + l.gap) % l.columns || (a.height + l.gap) % Math.ceil(l.frames / l.columns)),
+          ),
+      ) && <p>시트 크기가 셀 수로 나누어지지 않습니다. 간격과 잘림을 확인하세요.</p>}
+      <p>
+        표시 레이어 {p.layers.filter((l) => l.visible).length}개 · 에셋{' '}
+        {(p.assets.reduce((n, a) => n + a.bytes, 0) / 1024 ** 2).toFixed(2)} MiB
+      </p>
+      {!p.layers.some((l) => l.visible) && <p>표시할 레이어가 없습니다. 배경색과 효과만 출력됩니다.</p>}
+      {p.layers.some((l) => l.keys.length > 1) && p.loop && (
+        <p>키프레임의 시작과 끝이 자연스럽게 이어지는지 확인하세요.</p>
+      )}
+      <button
+        className="primary wide"
+        onClick={() =>
+          s
+            .flush()
+            .then((v) => api('export', v))
+            .then((r) => show({ ...r, base: p }))
+            .catch(s.report)
+        }
+      >
+        <Download />
+        전용 폴더에 내보내기
+      </button>
+      {result && result.base === p && (
+        <div className="result">
+          <h3>
+            <CheckCircle2 />
+            내보내기 완료
+          </h3>
+          <p>
+            {result.files.length}개 파일 · {Math.ceil(result.size / 1024)} KB
+          </p>
+          <code>{result.dir}</code>
+          <button onClick={() => navigator.clipboard.writeText(result.dir).catch(s.report)}>
+            경로 복사
+          </button>
+        </div>
+      )}
+      <p>
+        전용 폴더의 index.html을 Wallpaper Editor → Create Wallpaper로 가져오세요. 가져올 파일 목록을
+        확인한 뒤 Apply Wallpaper로 테스트하세요.
+      </p>
+      <h4>사용자 속성</h4>
+      <p>
+        에디터의 Change Project Settings → Add Property에 아래 키와 기본값을 등록하세요. 속성 안내 파일은
+        배경화면 폴더 밖에 보관하세요.
+      </p>
+      <Simulate s={s} />
+      {Object.entries(props).map(([k, [ko, en, f]]) => {
+        const key = k as Project['properties'][number]
+        return (
+          <details key={key}>
+            <summary>
+              {ko} · {key}
+            </summary>
+            <Check
+              text="속성 사용"
+              value={p.properties.includes(key)}
+              set={(v) =>
+                s.update({
+                  properties: v ? [...p.properties, key] : p.properties.filter((x) => x !== key),
+                })
+              }
+            />
+            <code>
+              {en} · {JSON.stringify(f)}
+            </code>
+          </details>
+        )
+      })}
+      <button className="wide" onClick={() => download(propertyGuide(p), 'property-guide.json')}>
+        한·영 속성 안내 저장
+      </button>
+      <p>
+        권리와 연령 등급, 장르 한 개를 확인하세요. 게시와 업데이트는 공식 에디터의 Workshop 메뉴에서만
+        진행하세요.
+      </p>
+    </>
+  )
 }
-export function Inspector({s}:{s:Studio}){
- const l=s.layer
- return s.tab===5?<Export s={s}/>:s.tab===4?<Fx s={s}/>:!l?<p>이미지를 가져오거나 레이어를 선택하세요.</p>:l.locked?<button onClick={()=>s.edit({locked:false})}><Lock/>잠금 해제</button>:<LayerEditor key={l.id} l={l} s={s}/>
+export function Inspector({ s }: { s: Studio }) {
+  const l = s.layer
+  return s.tab === 5 ? (
+    <Export s={s} />
+  ) : s.tab === 4 ? (
+    <Fx s={s} />
+  ) : !l ? (
+    <p>이미지를 가져오거나 레이어를 선택하세요.</p>
+  ) : l.locked ? (
+    <button onClick={() => s.edit({ locked: false })}>
+      <Lock />
+      잠금 해제
+    </button>
+  ) : (
+    <LayerEditor key={l.id} l={l} s={s} />
+  )
 }

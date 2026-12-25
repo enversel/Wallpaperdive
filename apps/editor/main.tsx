@@ -1,97 +1,454 @@
-import {useEffect,useRef,useState} from 'react'
-import {createRoot} from 'react-dom/client'
-import {ArrowDown,ArrowUp,ChevronDown,Check,CloudCheck,Download,Eye,EyeOff,Film,FolderOpen,Image as Picture,Images,Layers,Lock,LockOpen,MousePointerClick,Plus,PanelLeft,PanelRight,Redo2,Settings2,Sparkles,Terminal,Undo2,Upload,WandSparkles,X,Play,HardDrive} from 'lucide-react'
-import {type Project} from '../../packages/schema'
-import {useStudio,tabs,api,locationOf,type Studio,type RecordItem} from './studio'
-import {Icon,download} from './controls'
-import {Stage} from './Stage'
-import {Inspector} from './Inspector'
-import {Assistant} from './Assistant'
+import { useEffect, useRef, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import {
+  ArrowDown,
+  ArrowUp,
+  ChevronDown,
+  Check,
+  CloudCheck,
+  Download,
+  Eye,
+  EyeOff,
+  Film,
+  FolderOpen,
+  Image as Picture,
+  Images,
+  Layers,
+  Lock,
+  LockOpen,
+  MousePointerClick,
+  Plus,
+  PanelLeft,
+  PanelRight,
+  Redo2,
+  Settings2,
+  Sparkles,
+  Terminal,
+  Undo2,
+  Upload,
+  WandSparkles,
+  X,
+  Play,
+  HardDrive,
+} from 'lucide-react'
+import { type Project } from '../../packages/schema'
+import { useStudio, tabs, api, locationOf, type Studio, type RecordItem } from './studio'
+import { Icon, download } from './controls'
+import { Stage } from './Stage'
+import { Inspector } from './Inspector'
+import { Assistant } from './Assistant'
 import './styles.css'
-import {Analyze} from './Analyze'
-type State={project:Project,history:RecordItem[],projects:{id:string,title:string}[],imageAPI:boolean}
-const phases=[Terminal,Images,Film,MousePointerClick,WandSparkles,Settings2]
-function LayersPanel({s}:{s:Studio}){
- const {p}=s,file=useRef<HTMLInputElement>(null)
- function reorder(id:string,at:number){
- const layers=p.layers.slice(),i=layers.findIndex(l=>l.id===id)
- if(i>=0){layers.splice(at,0,...layers.splice(i,1));s.update({layers})}
- }
- const index=p.layers.findIndex(l=>l.id===s.selected)
- return <aside className="left"><div className="panel">
- <h3><Layers/>레이어 <small>{p.layers.length}</small><b/>
- <Icon title="위로" i={ArrowUp} disabled={index<0||index===p.layers.length-1} click={()=>reorder(s.selected!,index+1)}/>
- <Icon title="아래로" i={ArrowDown} disabled={index<=0} click={()=>reorder(s.selected!,index-1)}/>
- <Icon title="색상 레이어 추가" i={Plus} click={()=>s.add()}/></h3>
- {p.layers.slice().reverse().map((l,i)=><div key={l.id} className={'layer '+(s.selected===l.id?'current':'')} draggable onDragStart={e=>e.dataTransfer.setData('layer',l.id)} onDragOver={e=>e.preventDefault()} onDrop={e=>reorder(e.dataTransfer.getData('layer'),p.layers.length-i-1)}>
- <button className="layername" onClick={()=>s.select(l.id)}><span className="thumb" style={{backgroundColor:l.assetId?'':l.color}}>{l.assetId&&<img src={locationOf(p,l.assetId)}/>}</span><span>{l.name||'레이어'}</span></button>
- <Icon title={l.locked?'잠금 해제':'잠금'} i={l.locked?Lock:LockOpen} click={()=>s.edit({locked:!l.locked},l.id)}/>
- <Icon title={l.visible?'숨기기':'표시'} i={l.visible?Eye:EyeOff} click={()=>s.edit({visible:!l.visible},l.id)}/>
- </div>)}
- {!p.layers.length&&<p>아래에서 에셋을 가져오세요.</p>}
- </div>
- <div className="panel library">
- <h3><Picture/>에셋 라이브러리 <small>{p.assets.length}</small></h3>
- <input type="file" multiple accept="image/png,image/jpeg,image/webp" ref={file} hidden onChange={e=>{if(e.target.files?.length)s.upload([...e.target.files]).catch(s.report);e.target.value=''}}/>
- <button className="import" onClick={()=>file.current?.click()}><Upload/>이미지 가져오기</button>
- <div className="assets">{p.assets.map(a=><button key={a.id} title={a.name+' · 레이어에 추가'} onClick={()=>s.add(a)}><span className="thumb"><img src={locationOf(p,a.id)}/></span><span>{a.name}</span></button>)}</div>
- </div></aside>
+import { Analyze } from './Analyze'
+type State = {
+  project: Project
+  history: RecordItem[]
+  projects: { id: string; title: string }[]
+  imageAPI: boolean
 }
-function StudioApp({state,open}:{state:State,open:(id:string)=>Promise<void>}){
- const s=useStudio(state.project,state.history)
- const {p,tab,setTab}=s
- const [menu,toggle]=useState(false),[title,rename]=useState(p.title),[left,L]=useState(true),[right,R]=useState(true)
- const [projects,list]=useState(state.projects)
- async function action(path:string,data:object={}){
- const ref=await s.flush()
- const r=await api(path,{...ref,title,...data})
- if(path==='backup')download(r,'project.wallpaperdive')
- else await open(r.id)
- }
- useEffect(()=>{
- const key=(e:KeyboardEvent)=>{
- if((e.target as HTMLElement)?.matches('input,textarea,select'))return
- if(e.ctrlKey&&['z','y'].includes(e.key.toLowerCase())){e.preventDefault();s.undo(e.shiftKey||e.key==='y')}
- if(e.code==='Space'){e.preventDefault();s.play(v=>!v)}
- if(e.key==='Escape')toggle(false)
- }
- window.addEventListener('keydown',key);return ()=>window.removeEventListener('keydown',key)
- },[])
- return <div className="studio" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(e.dataTransfer.files.length)s.upload([...e.dataTransfer.files]).catch(s.report)}}>
- <header><div className="brand"><svg width="31" height="28" viewBox="0 0 32 28" fill="none"><path d="M2 5L10 23L18 5M16 14L21 23L30 5" stroke="currentColor" strokeWidth="4.8" strokeLinecap="round" strokeLinejoin="round"/></svg>Wallpaperdive</div><i/>
- <button className="project" onClick={()=>{toggle(true);rename(p.title);api('list').then(r=>list(r.projects)).catch(s.report)}}><span>{p.title}</span><ChevronDown/></button>
- <button className="saved" onClick={()=>s.flush().catch(s.report)}><CloudCheck/>{s.status}</button>
- <i/><Icon i={Undo2} title="실행 취소" disabled={!s.data.before.length} click={()=>s.undo()}/><Icon i={Redo2} title="다시 실행" disabled={!s.data.after.length} click={()=>s.undo(true)}/>
- <b/><button className="outline" onClick={()=>{s.view(true);s.play(true)}}><Play/>미리보기</button><button className="primary" onClick={()=>{R(true);s.chat(false);setTab(5)}}><Download/>내보내기</button></header>
- <nav>{tabs.map((label,i)=>{const I=phases[i];return <button key={label} className={tab===i?'active':''} onClick={()=>{R(true);setTab(i);s.chat(false)}}><I/>{label}</button>})}</nav>
- <div className="workspace">{left&&<LayersPanel s={s}/>}<Stage s={s}/>{right&&<aside className="right">
- <div className="panel" key={tab} hidden={!tab||s.ai}><Inspector s={s}/></div>
- <Assistant s={s} imageAPI={state.imageAPI}/>
- {!s.ai&&tab!==0&&<button className="ask" onClick={()=>s.chat(true)}><Sparkles/>AI 도우미<b/><ChevronDown/></button>}
- </aside>}</div>
- <footer><Icon i={PanelLeft} title="레이어 패널" click={()=>L(!left)}/><i/><HardDrive/>로컬 프로젝트 <span>·</span> <Layers/>{p.layers.length} 레이어 <span>·</span> 예상 텍스처 {(p.assets.reduce((n,a)=>n+a.width*a.height*4,0)/1048576).toFixed(1)} MiB<b/><span className="live"/>로컬 모드<i/><Icon i={PanelRight} title="속성 패널" click={()=>R(!right)}/></footer>
- {menu&&<div className="shade" onMouseDown={()=>toggle(false)}><div className="modal" onMouseDown={e=>e.stopPropagation()}>
- <h3><FolderOpen/>프로젝트<b/><Icon title="닫기" i={X} click={()=>toggle(false)}/></h3>
- <input aria-label="프로젝트 이름" value={title} onChange={e=>rename(e.target.value)} maxLength={128}/>
- <div className="chips"><button className="primary" onClick={()=>{s.update({title});toggle(false)}}>이름 변경</button><button onClick={()=>action('create').catch(s.report)}>새 프로젝트</button><button onClick={()=>action('create',{sample:true}).catch(s.report)}>샘플 생성</button><button onClick={()=>action('duplicate').catch(s.report)}>복제</button></div>
- <h4>저장된 프로젝트</h4>{projects.map(d=><button className="wide" key={d.id} onClick={()=>s.flush().then(()=>open(d.id)).then(()=>toggle(false)).catch(s.report)}>{d.title} {p.id===d.id&&<Check/>}</button>)}
- <h4>복원 및 백업</h4>
- <div className="chips"><button onClick={()=>action('backup').catch(s.report)}>백업 다운로드</button>
- <label className="outline">백업 불러오기<input hidden type="file" accept=".wallpaperdive" onChange={async e=>{const f=e.target.files?.[0];if(f)try{await s.flush();await open((await api('import',f)).id)}catch(e){s.report(e)}}}/></label>
- <button disabled={!s.data.rev} onClick={async()=>{const number=prompt('복원할 버전 번호 (0 ~ '+(s.data.rev-1)+')',String(s.data.rev-1));if(number)try{const prev=await api('restore',{id:p.id,number:+number});s.commit(prev);s.select(prev.layers.at(-1)?.id);toggle(false)}catch(e){s.report(e)}}}>이전 버전 복원</button></div>
- <Analyze s={s} close={()=>toggle(false)}/>
- </div></div>}
- {s.error&&<button className="error" onClick={()=>s.setError('')}>{s.error}<X/></button>}
- </div>
+const phases = [Terminal, Images, Film, MousePointerClick, WandSparkles, Settings2]
+function LayersPanel({ s }: { s: Studio }) {
+  const { p } = s,
+    file = useRef<HTMLInputElement>(null)
+  function reorder(id: string, at: number) {
+    const layers = p.layers.slice(),
+      i = layers.findIndex((l) => l.id === id)
+    if (i >= 0) {
+      layers.splice(at, 0, ...layers.splice(i, 1))
+      s.update({ layers })
+    }
+  }
+  const index = p.layers.findIndex((l) => l.id === s.selected)
+  return (
+    <aside className="left">
+      <div className="panel">
+        <h3>
+          <Layers />
+          레이어 <small>{p.layers.length}</small>
+          <b />
+          <Icon
+            title="위로"
+            i={ArrowUp}
+            disabled={index < 0 || index === p.layers.length - 1}
+            click={() => reorder(s.selected!, index + 1)}
+          />
+          <Icon
+            title="아래로"
+            i={ArrowDown}
+            disabled={index <= 0}
+            click={() => reorder(s.selected!, index - 1)}
+          />
+          <Icon title="색상 레이어 추가" i={Plus} click={() => s.add()} />
+        </h3>
+        {p.layers
+          .slice()
+          .reverse()
+          .map((l, i) => (
+            <div
+              key={l.id}
+              className={'layer ' + (s.selected === l.id ? 'current' : '')}
+              draggable
+              onDragStart={(e) => e.dataTransfer.setData('layer', l.id)}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => reorder(e.dataTransfer.getData('layer'), p.layers.length - i - 1)}
+            >
+              <button className="layername" onClick={() => s.select(l.id)}>
+                <span className="thumb" style={{ backgroundColor: l.assetId ? '' : l.color }}>
+                  {l.assetId && <img src={locationOf(p, l.assetId)} />}
+                </span>
+                <span>{l.name || '레이어'}</span>
+              </button>
+              <Icon
+                title={l.locked ? '잠금 해제' : '잠금'}
+                i={l.locked ? Lock : LockOpen}
+                click={() => s.edit({ locked: !l.locked }, l.id)}
+              />
+              <Icon
+                title={l.visible ? '숨기기' : '표시'}
+                i={l.visible ? Eye : EyeOff}
+                click={() => s.edit({ visible: !l.visible }, l.id)}
+              />
+            </div>
+          ))}
+        {!p.layers.length && <p>아래에서 에셋을 가져오세요.</p>}
+      </div>
+      <div className="panel library">
+        <h3>
+          <Picture />
+          에셋 라이브러리 <small>{p.assets.length}</small>
+        </h3>
+        <input
+          type="file"
+          multiple
+          accept="image/png,image/jpeg,image/webp"
+          ref={file}
+          hidden
+          onChange={(e) => {
+            if (e.target.files?.length) s.upload([...e.target.files]).catch(s.report)
+            e.target.value = ''
+          }}
+        />
+        <button className="import" onClick={() => file.current?.click()}>
+          <Upload />
+          이미지 가져오기
+        </button>
+        <div className="assets">
+          {p.assets.map((a) => (
+            <button key={a.id} title={a.name + ' · 레이어에 추가'} onClick={() => s.add(a)}>
+              <span className="thumb">
+                <img src={locationOf(p, a.id)} />
+              </span>
+              <span>{a.name}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </aside>
+  )
 }
-function App(){
- const [state,show]=useState<State>(),[error,fail]=useState('')
- async function open(id?:string){
- const {projects,imageAPI}=await api('list')
- const selected=id||projects[0]?.id||(await api('create',{title:'노을빛 해안선',sample:true})).id
- show({...await api('open',{id:selected}),projects,imageAPI})
- }
- useEffect(()=>{open().catch(e=>fail(e.message))},[])
- return state?<StudioApp key={state.project.id} state={state} open={open}/>:<p>{error||'프로젝트를 여는 중…'}</p>
+function StudioApp({ state, open }: { state: State; open: (id: string) => Promise<void> }) {
+  const s = useStudio(state.project, state.history)
+  const { p, tab, setTab } = s
+  const [menu, toggle] = useState(false),
+    [title, rename] = useState(p.title),
+    [left, L] = useState(true),
+    [right, R] = useState(true)
+  const [projects, list] = useState(state.projects)
+  const [widths, width] = useState([0, 0])
+  function divider(i: number) {
+    return (
+      <div
+        className="divider"
+        onPointerDown={(e) => e.currentTarget.setPointerCapture(e.pointerId)}
+        onPointerMove={(e) => {
+          if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+          const w = i ? window.innerWidth - e.clientX : e.clientX
+          width((old) =>
+            old.map((v, k) =>
+              i === k ? Math.max(i ? 260 : 210, Math.min(w, window.innerWidth * 0.3)) : v,
+            ),
+          )
+        }}
+        onDoubleClick={() => width([0, 0])}
+      />
+    )
+  }
+  async function action(path: string, data: object = {}) {
+    const ref = await s.flush()
+    const r = await api(path, { ...ref, title, ...data })
+    if (path === 'backup') download(r, 'project.wallpaperdive')
+    else await open(r.id)
+  }
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.key.toLowerCase() === 's') {
+        e.preventDefault()
+        s.flush().catch(s.report)
+        return
+      }
+      if ((e.target as HTMLElement)?.matches('input,textarea,select')) return
+      if (e.ctrlKey && ['z', 'y'].includes(e.key.toLowerCase())) {
+        e.preventDefault()
+        s.undo(e.shiftKey || e.key === 'y')
+      }
+      if (e.code === 'Space') {
+        e.preventDefault()
+        s.play((v) => !v)
+      }
+      if (e.key === 'Escape') toggle(false)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [s.selected])
+  return (
+    <div
+      className="studio"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault()
+        if (e.dataTransfer.files.length) s.upload([...e.dataTransfer.files]).catch(s.report)
+      }}
+    >
+      <header>
+        <div className="brand">
+          <svg width="31" height="28" viewBox="0 0 32 28" fill="none">
+            <path
+              d="M2 5L10 23L18 5M16 14L21 23L30 5"
+              stroke="currentColor"
+              strokeWidth="4.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+          Wallpaperdive
+        </div>
+        <i />
+        <button
+          className="project"
+          onClick={() => {
+            toggle(true)
+            rename(p.title)
+            api('list')
+              .then((r) => list(r.projects))
+              .catch(s.report)
+          }}
+        >
+          <span>{p.title}</span>
+          <ChevronDown />
+        </button>
+        <button className="saved" onClick={() => s.flush().catch(s.report)}>
+          <CloudCheck />
+          {s.status}
+        </button>
+        <i />
+        <Icon i={Undo2} title="실행 취소" disabled={!s.data.before.length} click={() => s.undo()} />
+        <Icon i={Redo2} title="다시 실행" disabled={!s.data.after.length} click={() => s.undo(true)} />
+        <b />
+        <button
+          className="outline"
+          onClick={() => {
+            s.view(true)
+            s.play(true)
+          }}
+        >
+          <Play />
+          미리보기
+        </button>
+        <button
+          className="primary"
+          onClick={() => {
+            R(true)
+            s.chat(false)
+            setTab(5)
+          }}
+        >
+          <Download />
+          내보내기
+        </button>
+      </header>
+      <nav>
+        {tabs.map((label, i) => {
+          const I = phases[i]
+          return (
+            <button
+              key={label}
+              className={tab === i ? 'active' : ''}
+              onClick={() => {
+                R(true)
+                setTab(i)
+                s.chat(false)
+              }}
+            >
+              <I />
+              {label}
+            </button>
+          )
+        })}
+      </nav>
+      <div
+        className="workspace"
+        style={
+          {
+            '--left': widths[0] ? widths[0] + 'px' : undefined,
+            '--right': widths[1] ? widths[1] + 'px' : undefined,
+          } as React.CSSProperties
+        }
+      >
+        {left && (
+          <>
+            <LayersPanel s={s} />
+            {divider(0)}
+          </>
+        )}
+        <Stage s={s} />
+        {right && divider(1)}
+        {right && (
+          <aside className="right">
+            <div className="panel" key={tab} hidden={!tab || s.ai}>
+              <Inspector s={s} />
+            </div>
+            <Assistant s={s} imageAPI={state.imageAPI} />
+            {!s.ai && tab !== 0 && (
+              <button className="ask" onClick={() => s.chat(true)}>
+                <Sparkles />
+                AI 도우미
+                <b />
+                <ChevronDown />
+              </button>
+            )}
+          </aside>
+        )}
+      </div>
+      <footer>
+        <Icon i={PanelLeft} title="레이어 패널" click={() => L(!left)} />
+        <i />
+        <HardDrive />
+        로컬 프로젝트 <span>·</span> <Layers />
+        {p.layers.length} 레이어 <span>·</span> 예상 텍스처{' '}
+        {(p.assets.reduce((n, a) => n + a.width * a.height * 4, 0) / 1048576).toFixed(1)} MiB
+        <b />
+        <span className="live" />
+        로컬 모드
+        <i />
+        <Icon i={PanelRight} title="속성 패널" click={() => R(!right)} />
+      </footer>
+      {menu && (
+        <div className="shade" onMouseDown={() => toggle(false)}>
+          <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+            <h3>
+              <FolderOpen />
+              프로젝트
+              <b />
+              <Icon title="닫기" i={X} click={() => toggle(false)} />
+            </h3>
+            <input
+              aria-label="프로젝트 이름"
+              value={title}
+              onChange={(e) => rename(e.target.value)}
+              maxLength={128}
+            />
+            <div className="chips">
+              <button
+                className="primary"
+                onClick={() => {
+                  s.update({ title })
+                  toggle(false)
+                }}
+              >
+                이름 변경
+              </button>
+              <button onClick={() => action('create').catch(s.report)}>새 프로젝트</button>
+              <button onClick={() => action('create', { sample: true }).catch(s.report)}>
+                샘플 생성
+              </button>
+              <button onClick={() => action('duplicate').catch(s.report)}>복제</button>
+            </div>
+            <h4>저장된 프로젝트</h4>
+            {projects.map((d) => (
+              <button
+                className="wide"
+                key={d.id}
+                onClick={() =>
+                  s
+                    .flush()
+                    .then(() => open(d.id))
+                    .then(() => toggle(false))
+                    .catch(s.report)
+                }
+              >
+                {d.title} {p.id === d.id && <Check />}
+              </button>
+            ))}
+            <h4>복원 및 백업</h4>
+            <div className="chips">
+              <button onClick={() => action('backup').catch(s.report)}>백업 다운로드</button>
+              <label className="outline">
+                백업 불러오기
+                <input
+                  hidden
+                  type="file"
+                  accept=".wallpaperdive"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0]
+                    if (f)
+                      try {
+                        await s.flush()
+                        await open((await api('import', f)).id)
+                      } catch (e) {
+                        s.report(e)
+                      }
+                  }}
+                />
+              </label>
+              <button
+                disabled={!s.data.rev}
+                onClick={async () => {
+                  const number = prompt(
+                    '복원할 버전 번호 (0 ~ ' + (s.data.rev - 1) + ')',
+                    String(s.data.rev - 1),
+                  )
+                  if (number)
+                    try {
+                      const prev = await api('restore', { id: p.id, number: +number })
+                      s.commit(prev)
+                      s.select(prev.layers.at(-1)?.id)
+                      toggle(false)
+                    } catch (e) {
+                      s.report(e)
+                    }
+                }}
+              >
+                이전 버전 복원
+              </button>
+            </div>
+            <Analyze s={s} close={() => toggle(false)} />
+          </div>
+        </div>
+      )}
+      {s.error && (
+        <button className="error" onClick={() => s.setError('')}>
+          {s.error}
+          <X />
+        </button>
+      )}
+    </div>
+  )
 }
-createRoot(document.getElementById('root')!).render(<App/>)
+function App() {
+  const [state, show] = useState<State>(),
+    [error, fail] = useState('')
+  async function open(id?: string) {
+    const { projects, imageAPI } = await api('list')
+    const selected =
+      id || projects[0]?.id || (await api('create', { title: '노을빛 해안선', sample: true })).id
+    show({ ...(await api('open', { id: selected })), projects, imageAPI })
+  }
+  useEffect(() => {
+    open().catch((e) => fail(e.message))
+  }, [])
+  return state ? (
+    <StudioApp key={state.project.id} state={state} open={open} />
+  ) : (
+    <p>{error || '프로젝트를 여는 중…'}</p>
+  )
+}
+createRoot(document.getElementById('root')!).render(<App />)
