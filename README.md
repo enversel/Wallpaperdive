@@ -1,20 +1,49 @@
 # Wallpaperdive
 
-**Create interactive web wallpapers for Wallpaper Engine, one step at a time.**
+Windows용 Wallpaper Engine Web 배경화면을 만드는 한국어 로컬 편집기입니다. 이미지와 키프레임, 마우스 반응, 효과를 한 장면에서 편집합니다. 내보낸 폴더는 Node.js, 계정, 인터넷 연결 없이 실행됩니다.
 
-Wallpaperdive is a planned local, AI-assisted authoring studio for creating HTML, CSS and JavaScript wallpapers. It aims to combine image assets, animation, mouse interactions and visual effects in a single workflow, then export a self-contained web wallpaper that can be imported into Wallpaper Engine.
+![Wallpaperdive에서 노을빛 해안선을 편집하는 화면](docs/studio.png)
 
-The editor and exported wallpapers are intended to run locally. AI-assisted creation can use separately installed and authenticated CLI providers; online model requests still require the provider's connection.
+## 시작하기
 
-## 한국어
+Windows 11 x64, Node.js 22.17 이상, 최신 Edge 또는 Chrome을 권장합니다. 처음 한 번 저장소 폴더에서 터미널을 열고 실행하세요. 패키지를 받으려면 인터넷이 필요합니다.
 
-Wallpaperdive는 Wallpaper Engine용 웹 배경화면을 제작하는 로컬 AI 기반 편집기를 목표로 합니다. 이미지와 애니메이션, 마우스 반응, 시각 효과를 단계별로 구성하고, 완성된 배경화면을 오프라인에서도 실행할 수 있는 웹 프로젝트로 내보내는 시스템입니다.
+```powershell
+npm ci
+npm run build
+npm start
+```
 
-현재 기획 단계이며, 구현된 기능은 아직 없습니다.
+[http://127.0.0.1:4731](http://127.0.0.1:4731)을 엽니다. 두 번째부터는 **start.bat**을 더블클릭하면 기본 브라우저도 열립니다. 코드 업데이트 후에는 다시 설치하고 빌드하세요. 개발 중에는 `npm run dev`로 한 번 빌드하고 서버를 시작할 수 있습니다.
 
-## References
+- 종료할 때는 상단의 **저장됨**을 확인하고 터미널에서 Ctrl+C를 누르세요. 포트가 이미 사용 중이면 먼저 기존 창을 확인하세요. 포트를 바꿀 때는 PowerShell에서 `$env:PORT = '4732'`를 실행한 다음 서버를 시작하세요. 같은 데이터 폴더에 서버 한 개만 사용하세요.
+- 저장 위치는 Windows에서 `%LOCALAPPDATA%\Wallpaperdive`, 다른 OS에서는 홈 디렉터리의 `Wallpaperdive`입니다. 변경하려면 실행 전에 `$env:WALLPAPERDIVE_HOME = 'D:\내 작업\Wallpaperdive'`처럼 전용 폴더를 지정하세요. 저장소 밖의 일반 폴더를 사용하세요. 링크와 정션은 허용하지 않습니다.
+- 첫 실행에는 오리지널 픽셀 아트 **노을빛 해안선**이 열립니다. 미리보기에서 클릭하면 빛이 퍼집니다. 상단 프로젝트 이름을 누르면 빈 장면 생성, 열기, 복제, 백업, 복원을 할 수 있습니다.
 
-- [Wallpaper Engine Web Wallpaper Designer Guide](https://docs.wallpaperengine.io/en/web/first/gettingstarted.html)
-- [Wallpaper Engine Web Wallpaper Reference for AI Assistants](https://docs.wallpaperengine.io/web/ai-reference.md)
+## 첫 배경화면 만들기
 
-Wallpaperdive is an independent project and is not affiliated with Wallpaper Engine.
+1. **이미지·에셋**에서 PNG, JPEG, WebP를 끌어 놓으세요. 캔버스에서 대상을 움직이고 왼쪽 목록을 끌어 순서를 바꿉니다. 레이어 속성 하단에서 직사각형 마스크로 일부를 새 PNG로 분리할 수 있습니다. 원본에 그려진 부분은 그대로 남습니다.
+2. **애니메이션**에서 프리셋을 선택하거나 재생 막대를 시작점으로 옮겨 키프레임을 추가하세요. 다른 시점에도 추가한 뒤 오른쪽의 시간 버튼을 눌러 값을 바꾸세요. 시간 단위는 초입니다. 첫 키와 마지막 키가 자연스럽게 이어지게 조정하세요.
+3. **상호작용**에서 좌클릭 또는 영역 진입·이탈을 선택하세요. 사각형·타원의 중심과 크기를 정하고 미리보기에서 테스트하세요. 겹친 영역에서는 가장 위에 있는 반응 레이어가 우선합니다.
+4. **효과·이펙트**에서 비, 눈, 별, 시계, 문구, 패럴랙스, 빛의 맥동, 시스템 오디오 반응을 조정합니다. 테스트 신호는 소리를 재생하지 않습니다.
+5. **설정·내보내기**에서 화면 맞춤과 사용자 속성을 확인하세요. **전용 폴더에 내보내기**를 누르고 [가져오기 안내](docs/EXPORT.md)에 따라 Wallpaper Engine에서 적용합니다.
+6. **CLI 연결**은 선택 사항입니다. 수동 편집에는 CLI와 API 키가 필요 없습니다. [제공자와 전송 정보](docs/PROVIDERS.md)를 확인하세요.
+
+편집기에서 Ctrl+S로 즉시 저장, Ctrl+Z와 Ctrl+Y로 취소와 다시 실행, Space로 재생과 정지, Esc로 미리보기 종료가 가능합니다. 양쪽 패널 경계를 끌어 너비를 조절하고 더블클릭하면 초기화됩니다.
+
+## 프로젝트와 지원 범위
+
+프로젝트별 `wallpaperdive.json`과 `assets`, `revisions`, `chats`를 분리합니다. 자동 저장은 마지막 변경 후 450 ms 뒤에 시작합니다. 동시에 편집한 창의 저장 버전이 다르면 덮어쓰기를 거부합니다. 최근 수정된 프로젝트를 다시 엽니다. 이동용 `.wallpaperdive` 백업에는 현재 장면과 보유 에셋이 포함됩니다. 이전 버전과 대화까지 보존하려면 서버를 종료하고 데이터 폴더 전체를 복사하세요.
+
+| 항목 | 현재 지원 |
+| --- | --- |
+| 장면 | 최대 64개 레이어, 128개 에셋, 0.5~120초, 레이어당 키프레임 300개, 스프라이트 256셀 |
+| 원본 | 정지 이미지당 32 MiB, 4천만 픽셀, 한 변 16,384px까지. 전체 2억 픽셀. 동일 파일은 프로젝트 안에서 중복 저장하지 않음 |
+| 백업 | 이동용 백업은 원본 합계 68 MiB까지. 가져오면 새 ID로 복제 |
+| 기존 Wallpaper Engine 프로젝트 | 폴더 메타데이터와 파일 구성 확인, 선택한 이미지 복사. 임의 HTML·JS 실행과 변환, 배포 프로젝트 덮어쓰기 미지원 |
+| AI | Codex CLI와 별도 OpenAI 이미지 API 연동 구현. 실제 생성 미검증. 다른 CLI 5종은 경로 감지만 지원 |
+| 후속 작업 | SVG·영상·음원 가져오기, 다각형과 복합 이벤트, 사용자 정의 클립, 자동 분리, Live2D·Spine, 압축파일 직접 가져오기, 기존 설치본 업데이트 |
+
+[계획과 설계](PLANS.md) · [테스트 결과 및 실기 점검](docs/TESTING.md) · [공식 제작 가이드](https://docs.wallpaperengine.io/en/web/first/gettingstarted.html) · [공식 AI 레퍼런스](https://docs.wallpaperengine.io/web/ai-reference.md)
+
+MIT 라이선스입니다. Wallpaperdive는 Wallpaper Engine과 독립된 프로젝트입니다.
