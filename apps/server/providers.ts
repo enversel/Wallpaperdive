@@ -27,8 +27,10 @@ function codex(){
 }
 const cleanEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>/^(PATH|HOME|USERPROFILE|SYSTEMROOT|APPDATA|LOCALAPPDATA|TEMP|TMP|CODEX_HOME|LANG|HTTP_PROXY|HTTPS_PROXY|NO_PROXY)$/i.test(key)))
 const model=z.object({model:z.string().regex(/^[a-z0-9][\w.-]{0,79}$/i),supportedReasoningEfforts:z.array(z.object({reasoningEffort:z.enum(['none','minimal','low','medium','high','xhigh'])}))})
+let authenticated:string|undefined
 let models:z.infer<typeof model>[]=[]
 function launch(args:string[],cwd:string,signal:AbortSignal){
+ signal.throwIfAborted()
  const c=codex()
  if(!c)throw new Problem('Codex CLI를 확인하세요')
  const child=spawn(c.command,[...c.args,...args],{cwd,env:cleanEnv,windowsHide:true,detached:!windows,stdio:['pipe','pipe','ignore']})
@@ -59,7 +61,10 @@ async function catalog(){
  send({method:'initialized',params:{}})
  send({id:2,method:'model/list',params:{}})
  }
- if(message.id===2)return z.array(model).parse(message.result.data)
+ if(message.id===2)return z.array(z.unknown()).parse(message.result.data).flatMap(item=>{
+ const valid=model.safeParse(item)
+ return valid.success?[valid.data]:[]
+ })
  }
  }finally{stop()}
  return []
@@ -73,6 +78,7 @@ export async function detect(){
  const compatible=!!help&&['--ignore-user-config','--json','--ephemeral','--image','--sandbox','--skip-git-repo-check'].every(flag=>help.includes(flag))
  const login=compatible?probe('login','status'):undefined
  const ready=login?.status===0
+ authenticated=ready?JSON.stringify(c):undefined
  models=ready?await catalog().catch(()=>[]):[]
  return {other,version,ready,models,status:!find('codex')?'미설치':!compatible?'CLI 호환성 미확인':ready?'인증 확인':login?.status===1?'로그인 필요':'인증 확인 불가'}
 }
@@ -92,6 +98,7 @@ export async function chat(p:Project,q:z.infer<typeof request>,signal:AbortSigna
  await new Promise(resolve=>setTimeout(resolve,450))
  answer=JSON.stringify({effects:{weather:p.effects.weather==='snow'?'rain':'snow'}})
  }else{
+ if(!authenticated||authenticated!==JSON.stringify(codex()))throw new Problem('Codex 설치와 로그인을 다시 확인하세요')
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'wd-'))
  try{
  const args=['exec','--ignore-user-config','--skip-git-repo-check','--ephemeral','--sandbox','read-only','--json','-c','features.shell_tool=false']

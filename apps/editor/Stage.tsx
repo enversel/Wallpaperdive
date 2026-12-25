@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState,type MouseEvent} from 'react'
-import {MousePointer2,Hand,Minus,Plus,Maximize,Monitor,Play,Pause,Repeat,SkipBack,SkipForward,ZoomIn,Scan,Diamond,DiamondPlus,X} from 'lucide-react'
+import {MousePointer2,Hand,Minus,Plus,Monitor,Play,Pause,Repeat,SkipBack,SkipForward,Scan,Diamond,DiamondPlus,X} from 'lucide-react'
 import {layout,render,sample} from '../../packages/renderer'
 import {locationOf,type Studio} from './studio'
 import {Icon} from './controls'

@@ -18,10 +18,11 @@ export const effects=z.strictObject({weather:z.enum(['off','rain','snow','stars'
 export const project=z.strictObject({
  schemaVersion:z.literal(1),id:uid,revision:z.int().nonnegative(),title:z.string().trim().min(1).max(128),
  fit:z.enum(['cover','contain','stretch']),background:color,duration:num(.5,120),loop:flag,assets:z.array(asset).max(128),layers:z.array(layer).max(64),effects,
- properties:z.array(z.enum(['wd_clock','wd_color','wd_amount','wd_weather','wd_caption','wd_speed','wd_background'])).max(7)
+ properties:z.array(z.enum(['wd_clock','wd_color','wd_amount','wd_weather','wd_caption','wd_speed','wd_background','wd_folder','wd_opacity'])).max(9)
 }).superRefine((p,c)=>{
  const error=(message:string)=>c.addIssue({code:'custom',message})
  for(const ids of [p.layers.map(l=>l.id),p.assets.map(a=>a.id),p.properties]) if(new Set(ids).size!==ids.length)error('중복 ID')
+ if(p.properties.includes('wd_background')&&p.properties.includes('wd_folder'))error('배경 파일과 폴더 중 하나만 활성화하세요.')
  if(p.assets.reduce((sum,a)=>sum+a.width*a.height,0)>200_000_000)error('이미지 메모리 초과')
  for(const l of p.layers){
  const a=p.assets.find(a=>a.id===l.assetId)

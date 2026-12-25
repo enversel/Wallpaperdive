@@ -16,7 +16,7 @@ export function local(...parts:string[]){
  if(part&&(!/^[\w.-]+$/.test(part)||part==='..'||part==='.'))throw new Problem('잘못된 경로')
  file=path.join(file,part)
  const stat=fs.lstatSync(file,{throwIfNoEntry:false})
- if(stat&&(stat.isSymbolicLink()||(!stat.isDirectory()&&(!stat.isFile()||stat.nlink!==1))||fs.realpathSync.native(file)!==file))throw new Problem('링크된 경로는 사용할 수 없습니다')
+ if(stat&&(stat.isSymbolicLink()||(!stat.isDirectory()&&(!stat.isFile()||stat.nlink!==1))||path.relative(file,fs.realpathSync.native(file))!==''))throw new Problem('링크된 경로는 사용할 수 없습니다')
  }
  return file
 }
@@ -49,6 +49,7 @@ export function check(p:Project){
 }
 export function save(p:Project){
  const old=check(p)
+ if(Buffer.byteLength(JSON.stringify(p))>1_950_000)throw new Problem('편집 데이터 크기 제한을 초과했습니다.')
  for(const a of p.assets){
  const info=JSON.parse(read(4096,p.id,'assets',a.id+'.json').toString())
  for(const key of ['width','height','bytes','alpha'] as const)if(info[key]!==a[key])throw new Problem('에셋 정보 불일치')
@@ -64,6 +65,8 @@ export async function inspect(data:Buffer,name:string,source='직접 가져오�
  const ext=name.split('.').pop()?.toLowerCase().replace(/^jpg$/,'jpeg')
  if(!ext||!['jpeg','webp','png'].includes(ext))throw new Problem('PNG, JPEG, WebP 이미지를 선택하세요')
  try{
+ const signature=ext==='png'?data.subarray(0,8).toString('hex')==='89504e470d0a1a0a':ext==='jpeg'?data[0]===255&&data[1]===216:data.subarray(0,4).toString()==='RIFF'&&data.subarray(8,12).toString()==='WEBP'
+ if(!signature)throw Error()
  const image=sharp(data,{limitInputPixels:40_000_000,failOn:'warning'})
  const m=await image.metadata()
  if(m.format!==ext||(m.pages??1)>1)throw Error()
@@ -74,6 +77,9 @@ export async function inspect(data:Buffer,name:string,source='직접 가져오�
 }
 export async function store(id:string,data:Buffer,name:string,source?:string){
  load(id)
+ return writeAsset(id,data,name,source)
+}
+async function writeAsset(id:string,data:Buffer,name:string,source?:string){
  const a=await inspect(data,name,source)
  const f=local(id,'assets',a.id)
  if(!fs.existsSync(f))fs.writeFileSync(f,data,{flag:'wx'})
@@ -88,20 +94,36 @@ export function bytes(id:string,key:string){
 }
 export async function create(title:string,sample=false,copy?:Project,files?:Record<string,string>){
  const p=blank(title)
- fs.mkdirSync(local(p.id))
- for(const dir of ['assets','revisions','chats'])fs.mkdirSync(local(p.id,dir))
- atomic(JSON.stringify(p),p.id,'wallpaperdive.json')
+ const staging='staging-'+p.id
+ // Populate a private staging directory. Only complete projects have UUID names.
+ fs.mkdirSync(local(staging))
+ try{
+ const data=await populate(p,staging,sample,copy,files)
+ const result=project.parse(data)
+ if(Buffer.byteLength(JSON.stringify(result))>1_950_000)throw new Problem('편집 데이터 크기 제한을 초과했습니다.')
+ atomic(JSON.stringify(result),staging,'wallpaperdive.json')
+ fs.renameSync(local(staging),local(p.id))
+ return result
+ }catch(error){
+ fs.rmSync(local(staging),{recursive:true,force:true})
+ throw error
+ }
+}
+async function populate(p:Project,staging:string,sample:boolean,copy?:Project,files?:Record<string,string>){
+ const title=p.title
+ for(const dir of ['assets','revisions','chats'])fs.mkdirSync(local(staging,dir))
+ if(sample||copy)atomic(JSON.stringify(p),staging,'revisions','0.json')
  if(copy){
  for(const a of copy.assets){
  const data=files?Buffer.from(files[a.id]||'','base64'):bytes(copy.id,a.id)
- const info=await store(p.id,data,a.id)
- if(info.id!==a.id)throw new Problem('이미지 불일치')
+ const info=await writeAsset(staging,data,a.id)
+ if(info.id!==a.id||info.width!==a.width||info.height!==a.height||info.bytes!==a.bytes||info.alpha!==a.alpha)throw new Problem('이미지 불일치')
  }
- return save({...copy,id:p.id,title,revision:0})
+ return {...copy,id:p.id,title,revision:1}
  }
  if(!sample)return p
  for(const [key,label] of [['sky','노을 하늘'],['sun','해 질 녘'],['cloud','구름'],['sea','바다와 도시'],['rail','철길과 전봇대']]){
- const a=await store(p.id,fs.readFileSync('samples/'+key+'.png'),key+'.png','Wallpaperdive · MIT')
+ const a=await writeAsset(staging,fs.readFileSync('samples/'+key+'.png'),key+'.png','Wallpaperdive · MIT')
  const l=newLayer(a)
  l.name=label;l.pixel=true
  if(key==='cloud'){l.pose.scale=1.04;l.motion='slide';l.amplitude=.22}
@@ -110,27 +132,31 @@ export async function create(title:string,sample=false,copy?:Project,files?:Reco
  p.assets.push(a);p.layers.push(l)
  }
  p.effects.weather='stars';p.effects.count=42
- return save(p)
+ return {...p,revision:1}
 }
 export function exportScene(p:Project){
  const {layers,background,effects,properties,duration,loop,fit}=p
- const visible=layers.filter(l=>l.visible).map(({name,locked,...l})=>l)
- const scene={layers:visible,background,effects,properties,duration,loop,fit}
+ const visible=layers.flatMap(({name,locked,...l},i)=>l.visible?[{...l,follow:l.follow+effects.parallax*(i+1)/layers.length}]:[])
+ const scene={layers:visible,background,effects:{...effects,parallax:0},properties,duration,loop,fit}
  const files=new Map<string,Buffer>()
+ const needed=new Set<string>()
  const html='<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script src="./scene.js"></script><script src="./runtime.js"></script></body></html>'
  files.set('index.html',Buffer.from(html))
  files.set('runtime.js',fs.readFileSync('dist/runtime.js'))
  files.set('scene.js',Buffer.from('window.scene='+JSON.stringify(scene).replaceAll('<','\\u003c')+';'))
  let size=Array.from(files.values()).reduce((v,b)=>v+b.length,0)
- for(const l of visible)if(l.assetId&&!files.has(l.assetId)){
- const b=bytes(p.id,l.assetId)
- size+=b.length
+ for(const l of visible)if(l.assetId&&!needed.has(l.assetId)){
+ size+=fs.statSync(local(p.id,'assets',l.assetId)).size
  if(size>=1024**3)throw new Problem('Workshop 용량 제한 초과')
- files.set(l.assetId,b)
+ needed.add(l.assetId)
  }
  if(!fs.existsSync(local('exports')))fs.mkdirSync(local('exports'))
- const folder=randomUUID(),dir=local('exports',folder)
- fs.mkdirSync(dir)
- for(const [file,b] of files)fs.writeFileSync(local('exports',folder,file),b,{flag:'wx'})
- return {dir,size,files:[...files.keys()]}
+ const folder=randomUUID(),dir=local('exports',folder),staging='staging-'+folder
+ fs.mkdirSync(local(staging))
+ try{
+ for(const [file,b] of files)fs.writeFileSync(local(staging,file),b,{flag:'wx'})
+ for(const id of needed)fs.writeFileSync(local(staging,id),bytes(p.id,id),{flag:'wx'})
+ fs.renameSync(local(staging),dir)
+ }catch(err){fs.rmSync(local(staging),{recursive:true,force:true});throw err}
+ return {dir,size,files:[...files.keys(),...needed]}
 }

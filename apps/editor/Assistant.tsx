@@ -1,5 +1,5 @@
-import {useRef,useState} from 'react'
-import {Sparkles,Terminal,RefreshCw,Send,Square,X} from 'lucide-react'
+import {useRef,useState,useEffect} from 'react'
+import {Sparkles,RefreshCw,Send,Square,X} from 'lucide-react'
 import {apply,type Change,type Project} from '../../packages/schema'
 import {api,post,tabs,type Studio} from './studio'
 import {Check,Icon} from './controls'
@@ -12,6 +12,7 @@ export function Assistant({s,imageAPI}:{s:Studio,imageAPI:boolean}){
  const [change,set]=useState<{base:Project,id?:string,q:Change}>()
  const [generate,image]=useState(false),[alpha,transparent]=useState(false),[blob,stage]=useState<Blob>()
  const cancel=useRef<AbortController|null>(null)
+ useEffect(()=>()=>cancel.current?.abort(),[])
  const selected=info?.models.find(m=>m.model===model)
  async function run(){
  if(!input.trim()||job)return
@@ -55,6 +56,7 @@ export function Assistant({s,imageAPI}:{s:Studio,imageAPI:boolean}){
  {info&&<details><summary>{info.version||'Codex'} · {info.status}</summary>{info.other.map(v=><p key={v.id}>{v.id} · {v.found?'경로 감지':'경로 없음'} · 연결 미지원</p>)}</details>}
  {!info&&<p>Codex CLI가 설치되어 있다면 탐지를 실행하세요. 다른 CLI 5종은 경로만 확인합니다.</p>}
  {provider==='codex'&&<>
+ {!info?.models.length&&<p>모델 목록을 받지 못했습니다. CLI 기본 설정으로 요청합니다.</p>}
  <select aria-label="모델" value={model} onChange={e=>{pick(e.target.value);setEffort('')}}><option value="">CLI 기본 모델</option>{info?.models.map(m=><option key={m.model}>{m.model}</option>)}</select>
  <select aria-label="추론" disabled={!selected} value={effort} onChange={e=>setEffort(e.target.value)}><option value="">기본 추론</option>{selected?.supportedReasoningEfforts.map(v=><option key={v.reasoningEffort}>{v.reasoningEffort}</option>)}</select></>}
  <h4>이미지 제공자</h4><select aria-label="이미지 제공자" value={generate?'api':'local'} onChange={e=>image(e.target.value==='api')}><option value="local">파일 가져오기</option><option value="api" disabled={!imageAPI}>OpenAI Images {imageAPI?'':'· 서버 키 필요'}</option></select>
@@ -64,12 +66,12 @@ export function Assistant({s,imageAPI}:{s:Studio,imageAPI:boolean}){
  </>}
  {(generate||provider!=='manual')&&<>
  <textarea value={input} maxLength={4000} onChange={e=>type(e.target.value)} placeholder={generate?'생성할 이미지 설명':'장면을 어떻게 바꿀까요?'}/>
- <button className="primary wide" disabled={!input.trim()} onClick={run}><Send/>{generate?'이미지 생성':provider==='mock'?'테스트 제안 요청':'Codex에 전송'}</button></>}
+ <button className="primary wide" disabled={!input.trim()||(!generate&&provider==='codex'&&!info?.ready)} onClick={run}><Send/>{generate?'이미지 생성':provider==='mock'?'테스트 제안 요청':'Codex에 전송'}</button></>}
  </fieldset>
  {job&&<p>{job}{cancel.current&&<button onClick={()=>cancel.current?.abort()}><Square/>중지</button>}</p>}
  {blob&&<><img className="generated" ref={img=>{if(!img)return;const url=URL.createObjectURL(blob);img.src=url;return ()=>URL.revokeObjectURL(url)}}/><button onClick={()=>s.upload([new File([blob],'generated.png')],true).then(()=>stage(undefined)).catch(report)}>승인 및 추가</button><button onClick={()=>stage(undefined)}>거절</button></>}
  {change&&<><h4>변경 제안</h4>
- <code>{JSON.stringify(change.q,null,2)}</code>
+ <code>{JSON.stringify({effects:change.q.effects&&Object.fromEntries(Object.keys(change.q.effects).map(k=>[k,change.base.effects[k as keyof Project['effects']]])),...Object.fromEntries(Object.keys(change.q).filter(k=>k!=='effects').map(k=>[k,Reflect.get(change.base.layers.find(l=>l.id===change.id)??{},k)]))},null,2)}</code>↓<code>{JSON.stringify(change.q,null,2)}</code>
  {change.base!==p?<p>장면이 변경되었습니다. 다시 요청하세요.</p>:<button className="primary" onClick={()=>{s.commit(apply(p,change.id,change.q));set(undefined)}}>적용</button>}<button onClick={()=>set(undefined)}>거절</button></>}
  </div>
 }

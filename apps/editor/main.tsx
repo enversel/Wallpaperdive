@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react'
 import {createRoot} from 'react-dom/client'
-import {Activity,Clock,ArrowDown,ArrowUp,ChevronDown,Check,CloudCheck,Database,Download,Eye,EyeOff,Film,FolderOpen,Image as Picture,Images,Layers,Lock,LockOpen,MousePointerClick,Plus,PanelLeft,PanelRight,Redo2,Settings2,Sparkles,Terminal,Undo2,Upload,Video,WandSparkles,X,Play,Box,Monitor,HardDrive,SquarePlus} from 'lucide-react'
+import {ArrowDown,ArrowUp,ChevronDown,Check,CloudCheck,Download,Eye,EyeOff,Film,FolderOpen,Image as Picture,Images,Layers,Lock,LockOpen,MousePointerClick,Plus,PanelLeft,PanelRight,Redo2,Settings2,Sparkles,Terminal,Undo2,Upload,WandSparkles,X,Play,HardDrive} from 'lucide-react'
 import {type Project} from '../../packages/schema'
 import {useStudio,tabs,api,locationOf,type Studio,type RecordItem} from './studio'
 import {Icon,download} from './controls'
@@ -8,6 +8,7 @@ import {Stage} from './Stage'
 import {Inspector} from './Inspector'
 import {Assistant} from './Assistant'
 import './styles.css'
+import {Analyze} from './Analyze'
 type State={project:Project,history:RecordItem[],projects:{id:string,title:string}[],imageAPI:boolean}
 const phases=[Terminal,Images,Film,MousePointerClick,WandSparkles,Settings2]
 function LayersPanel({s}:{s:Studio}){
@@ -68,7 +69,7 @@ function StudioApp({state,open}:{state:State,open:(id:string)=>Promise<void>}){
  <Assistant s={s} imageAPI={state.imageAPI}/>
  {!s.ai&&tab!==0&&<button className="ask" onClick={()=>s.chat(true)}><Sparkles/>AI 도우미<b/><ChevronDown/></button>}
  </aside>}</div>
- <footer><Icon i={PanelLeft} title="레이어 패널" click={()=>L(!left)}/><i/><HardDrive/>로컬 프로젝트 <span>·</span> <Layers/>{p.layers.length} 레이어 <span>·</span> 예상 텍스처 {(p.assets.reduce((n,a)=>n+a.width*a.height*4,0)/1048576).toFixed(1)} MiB<b/><span className="live"/>로컬 서버 연결됨<i/><Icon i={PanelRight} title="속성 패널" click={()=>R(!right)}/></footer>
+ <footer><Icon i={PanelLeft} title="레이어 패널" click={()=>L(!left)}/><i/><HardDrive/>로컬 프로젝트 <span>·</span> <Layers/>{p.layers.length} 레이어 <span>·</span> 예상 텍스처 {(p.assets.reduce((n,a)=>n+a.width*a.height*4,0)/1048576).toFixed(1)} MiB<b/><span className="live"/>로컬 모드<i/><Icon i={PanelRight} title="속성 패널" click={()=>R(!right)}/></footer>
  {menu&&<div className="shade" onMouseDown={()=>toggle(false)}><div className="modal" onMouseDown={e=>e.stopPropagation()}>
  <h3><FolderOpen/>프로젝트<b/><Icon title="닫기" i={X} click={()=>toggle(false)}/></h3>
  <input aria-label="프로젝트 이름" value={title} onChange={e=>rename(e.target.value)} maxLength={128}/>
@@ -78,6 +79,7 @@ function StudioApp({state,open}:{state:State,open:(id:string)=>Promise<void>}){
  <div className="chips"><button onClick={()=>action('backup').catch(s.report)}>백업 다운로드</button>
  <label className="outline">백업 불러오기<input hidden type="file" accept=".wallpaperdive" onChange={async e=>{const f=e.target.files?.[0];if(f)try{await s.flush();await open((await api('import',f)).id)}catch(e){s.report(e)}}}/></label>
  <button disabled={!s.data.rev} onClick={async()=>{const number=prompt('복원할 버전 번호 (0 ~ '+(s.data.rev-1)+')',String(s.data.rev-1));if(number)try{const prev=await api('restore',{id:p.id,number:+number});s.commit(prev);s.select(prev.layers.at(-1)?.id);toggle(false)}catch(e){s.report(e)}}}>이전 버전 복원</button></div>
+ <Analyze s={s} close={()=>toggle(false)}/>
  </div></div>}
  {s.error&&<button className="error" onClick={()=>s.setError('')}>{s.error}<X/></button>}
  </div>

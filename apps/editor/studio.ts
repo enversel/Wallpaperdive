@@ -56,7 +56,7 @@ export function useStudio(initial:Project,history:RecordItem[]){
  }
  function undo(redo=false){
  const next=(redo?data.after:data.before).pop()
- if(next){(redo?data.before:data.after).push(data.current);commit(next,'',true)}
+ if(next){if(!next.layers.some(l=>l.id===selected))select(next.layers.at(-1)?.id);(redo?data.before:data.after).push(data.current);commit(next,'',true)}
  }
  function update(patch:Partial<Project>,group=''){commit({...data.current,...patch},group)}
  function edit(patch:Partial<Layer>,id=selected,group=''){
@@ -67,7 +67,9 @@ export function useStudio(initial:Project,history:RecordItem[]){
  if(data.current.layers.length)l.pose.scale=.55
  update({layers:[...data.current.layers,l]});select(l.id);setTab(1)
  }
- async function upload(files:File[],derived=false){
+ async function upload(files:File[],derived=false,original?:Layer){
+ if(files.length+data.current.layers.length>64)throw Error('한 장면에 최대 64개 레이어를 추가할 수 있습니다.')
+ if(files.some(f=>f.size>32*1024**2))throw Error('이미지 한 장은 32 MiB 이하여야 합니다.')
  const assets:Asset[]=[]
  for(const file of files){
  assets.push(await api('upload?id='+p.id+'&name='+encodeURIComponent(file.name)+(derived?'&derived=1':''),file))
@@ -75,7 +77,8 @@ export function useStudio(initial:Project,history:RecordItem[]){
  const d=data.current,all=new Map(d.assets.map(a=>[a.id,a]))
  const layers=assets.map((a,i)=>{
  if(!all.has(a.id))all.set(a.id,a)
- const l=newLayer(a);if(i||d.layers.length)l.pose.scale=.65
+ const l=newLayer(a);if(original)return {...original,id:l.id,name:'마스크',assetId:a.id,trigger:'off' as const}
+ if(i||d.layers.length)l.pose.scale=.65
  return l
  })
  update({assets:[...all.values()],layers:[...d.layers,...layers]})

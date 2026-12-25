@@ -8,6 +8,8 @@ export function definitions(p:Project){
  wd_weather:['파티클','Particles',{type:'combo',value:f.weather,options:['off','stars','rain','snow'].map(value=>({label:value,value}))}],
  wd_amount:['파티클 개수','Particle count',{type:'slider',value:f.count,min:1,max:600,fraction:false}],
  wd_speed:['속도','Speed',{type:'slider',value:f.speed,min:.1,max:4,fraction:true,precision:2,step:.1}],
+ wd_opacity:['맨 앞 레이어 불투명도','Front layer opacity',{type:'slider',value:100,min:0,max:100,fraction:false}],
+ wd_folder:['배경 폴더','Background directory',{type:'directory',mode:'ondemand',fileType:'image',value:''}],
  wd_background:['배경 이미지','Background image',{type:'file',fileType:'image',value:''}]
  } as const
 }
@@ -21,10 +23,11 @@ export function propertyGuide(p:Project){
  return {properties,localization:lang}
 }
 export type Values=Record<string,{value:unknown}>
-export function merge(p:Project,props:Values,setImage:(url:string)=>void){
+export function merge(p:Project,props:Values,setImage:(url:string)=>void,setOpacity?:(opacity:number)=>void){
  const f:Effects=p.effects
  for(const key of p.properties){
  const value=props[key]?.value
+ if(key==='wd_opacity'&&typeof value==='number'&&Number.isFinite(value))setOpacity?.(Math.max(0,Math.min(1,value/100)))
  if(key==='wd_clock'&&typeof value==='boolean')f.clock=value
  if(key==='wd_caption'&&typeof value==='string')f.caption=value.slice(0,80)
  if(key==='wd_amount'&&typeof value==='number'&&Number.isFinite(value))f.count=Math.max(1,Math.min(600,Math.round(value)))

@@ -28,6 +28,7 @@ export function render(canvas:HTMLCanvasElement,p:Project,src:(id:string)=>strin
  const ctx=canvas.getContext('2d',{alpha:false})!
  let w=canvas.width,h=canvas.height,design=layout(w,h,p.fit)
  const cache=new Map<string,HTMLImageElement>()
+ let front=0,back=0,opacity=1
  let replacement:HTMLImageElement|undefined
  const bounds=new Map<string,{x:number,y:number,a:number,b:number,width:number,height:number}>()
  let alive=true,paused=false,playing=true,editing=false,outline='',hover='',fps=30,raf=0,timer=0
@@ -40,10 +41,10 @@ export function render(canvas:HTMLCanvasElement,p:Project,src:(id:string)=>strin
  const tau=2*Math.PI
  function wake(){if(alive&&!paused&&!raf)raf=requestAnimationFrame(tick)}
  function update(next:Project){
- p=next;design=layout(w,h,p.fit)
- for(const id of cache.keys())if(!p.layers.some(l=>l.assetId===id))cache.delete(id)
+ p=next;front=p.layers.findLastIndex(l=>l.visible);back=p.layers.findIndex(l=>l.visible);design=layout(w,h,p.fit)
+ for(const id of cache.keys())if(!p.layers.some(l=>l.visible&&l.assetId===id))cache.delete(id)
  for(const l of p.layers){
- if(!l.assetId||cache.has(l.assetId))continue
+ if(!l.visible||!l.assetId||cache.has(l.assetId))continue
  const img=new Image();img.onload=wake;img.src=src(l.assetId);cache.set(l.assetId,img)
  }
  for(const id of active.keys())if(!p.layers.some(l=>l.id===id))active.delete(id)
@@ -73,7 +74,7 @@ export function render(canvas:HTMLCanvasElement,p:Project,src:(id:string)=>strin
  function pointer(x:number,y:number,click=false){
  if(paused||editing)return
  const now=performance.now()
- if(!raf){elapsed+=now-stamp;stamp=now}
+ if(!raf&&playing){elapsed+=now-stamp;stamp=now}
  tx=x/w-.5;ty=y/h-.5
  const target=hit(x,y)
  if(click&&target?.trigger==='click')fire(target,x,y)
@@ -106,7 +107,7 @@ export function render(canvas:HTMLCanvasElement,p:Project,src:(id:string)=>strin
  for(let i=0;i<p.layers.length;i++){
  const l=p.layers[i]
  if(!l.visible)continue
- const img=i===0&&replacement?.naturalWidth?replacement:l.assetId?cache.get(l.assetId):undefined
+ const img=i===back&&replacement?.naturalWidth?replacement:l.assetId?cache.get(l.assetId):undefined
  if(img&&!img.naturalWidth)continue
  sample(l,time,pose)
  if((l.keys.length>1||l.frames>1||l.motion!=='none')&&(p.loop||time<p.duration)||tracking&&l.follow)animate=true
@@ -136,7 +137,7 @@ export function render(canvas:HTMLCanvasElement,p:Project,src:(id:string)=>strin
  if(!g){g={x,y,a:1,b:0,width,height};bounds.set(l.id,g)}
  g.x=x;g.y=y;g.width=width;g.height=height;g.a=Math.cos(angle);g.b=Math.sin(angle)
  ctx.save();ctx.translate(x,y);ctx.rotate(angle);ctx.translate(-width*l.ax,-height*l.ay)
- ctx.globalAlpha=pose.opacity;ctx.globalCompositeOperation=l.blend
+ ctx.globalAlpha=pose.opacity*(i===front?opacity:1);ctx.globalCompositeOperation=l.blend
  if(img){
  ctx.imageSmoothingEnabled=!l.pixel
  ctx.drawImage(img,pose.frame%l.columns*(sw+l.gap),Math.floor(pose.frame/l.columns)*(sh+l.gap),sw,sh,0,0,width,height)
@@ -191,6 +192,7 @@ export function render(canvas:HTMLCanvasElement,p:Project,src:(id:string)=>strin
  }
  update(p)
  return {update,resize,hit,pointer,
+ opacity(value:number){opacity=value;wake()},
  image(url:string){replacement=undefined;if(url){replacement=new Image();replacement.onload=wake;replacement.src=url}wake()},
  guide(id:string,edit:boolean){outline=id;editing=edit;wake()},
  audio(data:number[]){if(paused||!p.effects.audio)return

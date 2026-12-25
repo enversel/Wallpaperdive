@@ -4,7 +4,7 @@ import {spawn} from 'node:child_process'
 import {randomBytes} from 'node:crypto'
 import {z} from 'zod'
 import {uid,project} from '../../packages/schema.ts'
-import {bytes,check,create,exportScene,list,load,local,Problem,read,save,store} from './storage.ts'
+import {bytes,check,create,exportScene,list,load,Problem,read,save,store} from './storage.ts'
 import {chat,chats,detect,generate,request} from './providers.ts'
 
 const port=z.coerce.number().int().min(1024).max(65535).parse(process.env.PORT||4731)
@@ -26,6 +26,7 @@ const server=http.createServer(async(req,res)=>{
  const url=new URL(req.url!,origin),route=url.pathname
  try{
  if(req.method==='GET'){
+ if(route==='/favicon.ico'){res.writeHead(204).end();return}
  if(route==='/'){
  res.setHeader('Set-Cookie','wd='+token+'; SameSite=Strict; HttpOnly; Path=/')
  return binary(Buffer.from(fs.readFileSync('dist/index.html','utf8').replace('<head>','<head><meta name="session" content="'+token+'">')),'text/html; charset=utf-8')

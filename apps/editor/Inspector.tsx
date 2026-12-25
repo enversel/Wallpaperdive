@@ -1,5 +1,6 @@
+import {Simulate} from "./Simulate"
 import {useState} from 'react'
-import {SlidersHorizontal,RotateCcw,Trash2,Copy,SquareDashed,Download,CheckCircle2,Activity,MousePointerClick,Sun,ChevronDown,Lock,Move,Blend,Image as Picture,Clock3,WandSparkles} from 'lucide-react'
+import {SlidersHorizontal,RotateCcw,Trash2,Copy,Download,CheckCircle2,Activity,MousePointerClick,Sun,Lock,Move,Blend,Clock3,WandSparkles} from 'lucide-react'
 import {newLayer,type Layer,type Project,type Effects,type Pose} from '../../packages/schema'
 import {definitions,propertyGuide} from '../../packages/properties'
 import {Icon,Field,Options,Check,download} from './controls'
@@ -30,7 +31,7 @@ function LayerEditor({l,s}:{l:Layer,s:Studio}){
  c.width=a.width;c.height=a.height
  const g=c.getContext('2d')!
  g.beginPath();g.rect(crop[0]*a.width/100,crop[1]*a.height/100,crop[2]*a.width/100,crop[3]*a.height/100);g.clip();g.drawImage(img,0,0)
- c.toBlob(b=>{if(b)s.upload([new File([b],'mask.png')],true).catch(s.report)})
+ c.toBlob(b=>{if(b)s.upload([new File([b],'mask.png')],true,l).catch(s.report)})
  }
  if(tab===3)return <>
  <h3><MousePointerClick/>마우스 반응</h3>
@@ -82,7 +83,7 @@ function LayerEditor({l,s}:{l:Layer,s:Studio}){
 function Fx({s}:{s:Studio}){
  const v=s.p.effects
  function set(q:Partial<Effects>){s.update({effects:{...v,...q}},'fx'+Object.keys(q)[0])}
- const [signal,test]=useState(false)
+
  return <>
  <h3><WandSparkles/>효과·이펙트</h3>
  <Options label="파티클" value={v.weather} choices={{off:'없음',stars:'별빛',snow:'눈',rain:'비'}} set={weather=>set({weather})}/>
@@ -118,6 +119,7 @@ function Export({s}:{s:Studio}){
  {result&&<div className="result"><h3><CheckCircle2/>내보내기 완료</h3><p>{result.files.length}개 파일 · {Math.ceil(result.size/1024)} KB</p><code>{result.dir}</code><button onClick={()=>navigator.clipboard.writeText(result.dir).catch(s.report)}>경로 복사</button></div>}
  <p>전용 폴더의 index.html을 Wallpaper Editor → Create Wallpaper로 가져오세요. 가져올 파일 목록을 확인한 뒤 Apply Wallpaper로 테스트하세요.</p>
  <h4>사용자 속성</h4><p>에디터의 Change Project Settings → Add Property에 아래 키와 기본값을 등록하세요. 속성 안내 파일은 배경화면 폴더 밖에 보관하세요.</p>
+ <Simulate s={s}/>
  {Object.entries(props).map(([k,[ko,en,f]])=>{
  const key=k as Project['properties'][number]
  return <details key={key}><summary>{ko} · {key}</summary><Check text="속성 사용" value={p.properties.includes(key)} set={v=>s.update({properties:v?[...p.properties,key]:p.properties.filter(x=>x!==key)})}/><code>{en} · {JSON.stringify(f)}</code></details>
