@@ -113,6 +113,8 @@ export function save(p: Project) {
     throw new Problem('편집 데이터 크기 제한을 초과했습니다.')
   for (const a of p.assets) {
     const info = JSON.parse(read(4096, p.id, 'assets', a.id + '.json').toString())
+    if (a.transparent !== undefined && a.transparent !== info.transparent)
+      throw new Problem('투명도 정보 불일치')
     for (const key of ['width', 'height', 'bytes', 'alpha'] as const)
       if (info[key] !== a[key]) throw new Problem('에셋 정보 불일치')
   }
@@ -137,11 +139,21 @@ export async function inspect(data: Buffer, name: string, source = '직접 가�
           ? data[0] === 255 && data[1] === 216
           : data.subarray(0, 4).toString() === 'RIFF' && data.subarray(8, 12).toString() === 'WEBP'
     if (!signature) throw Error()
-    const image = sharp(data, { limitInputPixels: 40_000_000, failOn: 'warning' })
+    const image = sharp(data, { limitInputPixels: false, failOn: 'warning' })
     const m = await image.metadata()
-    if (m.format !== ext || (m.pages ?? 1) > 1) throw Error()
-    await image.clone().resize(8, 8).raw().toBuffer()
+    if (m.format !== ext) throw Error()
     const { width, height } = m.autoOrient
+    const frames = m.pages ?? 1
+    if (frames > 1)
+      throw new Problem(width + '×' + height + ' · ' + frames + '프레임 · 정지 이미지만 지원합니다')
+    if (width > 16384 || height > 16384 || width * height > 40_000_000)
+      throw new Problem(width + '×' + height + ' · 한 변 16384 또는 4천만 픽셀 초과')
+    const pixels = sharp(data, { limitInputPixels: 40_000_000, failOn: 'warning' })
+    let transparent = false
+    if (m.hasAlpha) {
+      const channel = await pixels.ensureAlpha().extractChannel('alpha').raw().toBuffer()
+      transparent = channel.includes(0) && channel.some((v) => v > 0)
+    } else await pixels.resize(8, 8).raw().toBuffer()
     return asset.parse({
       id: digest(data) + '.' + ext,
       width,
@@ -149,9 +161,11 @@ export async function inspect(data: Buffer, name: string, source = '직접 가�
       name: name.slice(0, 150),
       source,
       alpha: m.hasAlpha,
+      transparent,
       bytes: data.length,
     })
-  } catch {
+  } catch (err) {
+    if (err instanceof Problem) throw err
     throw new Problem('이미지 형식, 크기 또는 확장자를 확인하세요. 정지 이미지만 지원합니다.')
   }
 }
@@ -214,7 +228,8 @@ async function populate(
         info.width !== a.width ||
         info.height !== a.height ||
         info.bytes !== a.bytes ||
-        info.alpha !== a.alpha
+        info.alpha !== a.alpha ||
+        (a.transparent !== undefined && info.transparent !== a.transparent)
       )
         throw new Problem('이미지 불일치')
     }

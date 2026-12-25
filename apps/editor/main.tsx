@@ -31,7 +31,7 @@ import {
   Play,
   HardDrive,
 } from 'lucide-react'
-import { type Project } from '../../packages/schema'
+import { categories, type Category, type Project } from '../../packages/schema'
 import { useStudio, tabs, api, locationOf, type Studio, type RecordItem } from './studio'
 import { Icon, download } from './controls'
 import { Stage } from './Stage'
@@ -127,6 +127,18 @@ function LayersPanel({ s }: { s: Studio }) {
             e.target.value = ''
           }}
         />
+        <label className="row">
+          가져올 분류
+          <select
+            aria-label="가져올 분류"
+            value={s.category}
+            onChange={(e) => s.categorize(e.target.value as Category)}
+          >
+            {categories.map((c) => (
+              <option key={c}>{c}</option>
+            ))}
+          </select>
+        </label>
         <button className="import" onClick={() => file.current?.click()}>
           <Upload />
           이미지 가져오기
@@ -137,7 +149,10 @@ function LayersPanel({ s }: { s: Studio }) {
               <span className="thumb">
                 <img src={locationOf(p, a.id)} />
               </span>
-              <span>{a.name}</span>
+              <span>
+                {a.category && <small>{a.category} · </small>}
+                {a.name}
+              </span>
             </button>
           ))}
         </div>

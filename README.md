@@ -41,7 +41,7 @@ npm start
 | 원본 | 정지 이미지당 32 MiB, 4천만 픽셀, 한 변 16,384px까지. 전체 2억 픽셀. 동일 파일은 프로젝트 안에서 중복 저장하지 않음 |
 | 백업 | 이동용 백업은 원본 합계 68 MiB까지. 가져오면 새 ID로 복제 |
 | 기존 Wallpaper Engine 프로젝트 | 폴더 메타데이터와 파일 구성 확인, 선택한 이미지 복사. 임의 HTML·JS 실행과 변환, 배포 프로젝트 덮어쓰기 미지원 |
-| AI | Codex CLI와 별도 OpenAI 이미지 API 연동 구현. 실제 생성 미검증. 다른 CLI 5종은 경로 감지만 지원 |
+| AI | Codex CLI 대화·구독 ImageGen 실험 기능 및 별도 OpenAI 이미지 API. 구독 생성은 Linux 인증 거절, Windows 미확인. 다른 CLI 5종은 경로 감지만 지원 |
 | 후속 작업 | SVG·영상·음원 가져오기, 다각형과 복합 이벤트, 사용자 정의 클립, 자동 분리, Live2D·Spine, 압축파일 직접 가져오기, 기존 설치본 업데이트 |
 
 [계획과 설계](PLANS.md) · [테스트 결과 및 실기 점검](docs/TESTING.md) · [공식 제작 가이드](https://docs.wallpaperengine.io/en/web/first/gettingstarted.html) · [공식 AI 레퍼런스](https://docs.wallpaperengine.io/web/ai-reference.md)

@@ -16,7 +16,15 @@ import {
   Clock3,
   WandSparkles,
 } from 'lucide-react'
-import { newLayer, type Layer, type Project, type Effects, type Pose } from '../../packages/schema'
+import {
+  categories,
+  type Category,
+  newLayer,
+  type Layer,
+  type Project,
+  type Effects,
+  type Pose,
+} from '../../packages/schema'
 import { definitions, propertyGuide } from '../../packages/properties'
 import { Icon, Field, Options, Check, download } from './controls'
 import { api, locationOf, type Studio } from './studio'
@@ -326,6 +334,46 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           onChange={(e) => edit({ name: e.target.value }, l.id, 'name')}
         />
       </label>
+      {a && (
+        <>
+          <label className="row">
+            에셋 분류
+            <select
+              aria-label="에셋 분류"
+              value={a.category ?? ''}
+              onChange={(e) =>
+                s.update({
+                  assets: p.assets.map((x) =>
+                    x === a ? { ...x, category: e.target.value as Category } : x,
+                  ),
+                })
+              }
+            >
+              <option disabled value="">
+                미분류
+              </option>
+              {categories.map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+          <p>
+            {a.width} × {a.height} ·{' '}
+            {a.transparent
+              ? '투명 픽셀 확인'
+              : a.transparent === undefined
+                ? '투명도 미검사'
+                : '투명 배경 미확인'}{' '}
+            · {a.source}
+          </p>
+          {a.generation && (
+            <details>
+              <summary>생성 기록</summary>
+              <code>{JSON.stringify(a.generation, null, 2)}</code>
+            </details>
+          )}
+        </>
+      )}
       {!a && (
         <label className="row">
           채우기

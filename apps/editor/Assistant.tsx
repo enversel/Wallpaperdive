@@ -1,34 +1,80 @@
 import { useRef, useState, useEffect } from 'react'
 import { Sparkles, RefreshCw, Send, Square, X } from 'lucide-react'
-import { apply, type Change, type Project } from '../../packages/schema'
+import {
+  apply,
+  categories,
+  type Asset,
+  type Category,
+  type Change,
+  type Project,
+} from '../../packages/schema'
 import { api, post, tabs, type Studio } from './studio'
 import { Check, Icon } from './controls'
 import type { detect } from '../server/providers'
 type Info = Awaited<ReturnType<typeof detect>>
 export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
-  const { p, report } = s
+  const { p, report, model, pick, effort, setEffort } = s
   const [info, show] = useState<Info>(),
     [provider, choose] = useState('manual'),
-    [model, pick] = useState(''),
-    [effort, setEffort] = useState('')
+    [checking, scan] = useState(false)
   const [input, type] = useState(''),
     [job, start] = useState(''),
     [files, attach] = useState<string[]>([])
   const [change, set] = useState<{ base: Project; id?: string; q: Change }>()
-  const [generate, image] = useState(false),
+  const [source, image] = useState('local'),
     [alpha, transparent] = useState(false),
-    [blob, stage] = useState<Blob>()
+    [draft, stage] = useState<Asset>()
+  const [style, describe] = useState(''),
+    [resolution, resize] = useState('1536×1024'),
+    [sheet, split] = useState(false)
   const cancel = useRef<AbortController | null>(null)
-  useEffect(() => () => cancel.current?.abort(), [])
+  const generate = source !== 'local',
+    codex = source === 'codex' || (!generate && provider === 'codex')
   const selected = info?.models.find((m) => m.model === model)
+  const refs = codex ? p.assets.filter((a) => files.includes(a.id)) : []
+  async function refresh() {
+    scan(true)
+    try {
+      const next: Info = await api('detect')
+      show(next)
+      const m = next.models.find((m) => m.isDefault)
+      pick(m?.model || '')
+      setEffort(
+        m?.supportedReasoningEfforts.find((x) => x.reasoningEffort === m.defaultReasoningEffort)
+          ?.reasoningEffort || '',
+      )
+    } catch (e) {
+      report(e)
+    } finally {
+      scan(false)
+    }
+  }
+  useEffect(() => {
+    void refresh()
+    return () => cancel.current?.abort()
+  }, [])
   async function run() {
     if (!input.trim() || job) return
     const base = p,
       id = s.selected
+    const target = source === 'api' ? '1536×1024' : resolution
     if (
       generate &&
       !confirm(
-        'https://api.openai.com/v1/images/generations 에 문구를 전송합니다. 1536 × 1024 이미지 한 장의 API 비용이 발생할 수 있습니다. 진행할까요?',
+        [
+          source === 'api' ? 'OpenAI Images · 별도 API 과금' : 'Codex ImageGen · ChatGPT 계정 한도 사용',
+          s.category +
+            ' · ' +
+            (style || '자유 스타일') +
+            ' · 목표 ' +
+            target +
+            ' · ' +
+            (alpha ? '투명' : '불투명') +
+            ' · ' +
+            (sheet ? '파트 시트' : '단일 구성'),
+          '참조 전송 · ' + (refs.map((a) => a.name).join(', ') || '없음'),
+          '설명과 위 설정을 보내 이미지 한 장을 요청할까요?',
+        ].join('\n'),
       )
     )
       return
@@ -37,28 +83,21 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
     set(undefined)
     try {
       const ref = await s.flush()
-      if (generate) {
-        const response = await post(
-          'generate',
-          { prompt: input, transparent: alpha, confirmed: true },
-          controller.signal,
-        )
-        if (!response.ok) throw Error((await response.json()).error)
-        stage(await response.blob())
-        return
-      }
+      const common = { ...ref, model, effort, attachments: refs.map((a) => a.id), prompt: input }
       const response = await post(
-        'chat',
-        {
-          ...ref,
-          phase: tabs[s.tab],
-          layer: id,
-          provider,
-          model,
-          effort,
-          attachments: files,
-          prompt: input,
-        },
+        generate ? 'generate' : 'chat',
+        generate
+          ? {
+              ...common,
+              confirmed: true,
+              provider: source,
+              style,
+              resolution: target,
+              category: s.category,
+              transparent: alpha,
+              sheet,
+            }
+          : { ...common, phase: tabs[s.tab], layer: id, provider },
         controller.signal,
       )
       if (!response.ok) throw Error((await response.json()).error)
@@ -74,6 +113,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
           const e = JSON.parse(line)
           if (e.error) throw Error(e.error)
           if (e.status) start(e.status)
+          if (e.draft) stage(e.draft)
           if (e.record) {
             s.setRecords((r) => [...r, e.record].slice(-30))
             type('')
@@ -108,22 +148,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
       <fieldset disabled={!!job}>
         <div className="row">
           대화 제공자
-          <Icon
-            i={RefreshCw}
-            title="CLI 탐지"
-            click={async () => {
-              start('설치 및 인증 확인 중')
-              try {
-                show(await api('detect'))
-                pick('')
-                setEffort('')
-              } catch (e) {
-                report(e)
-              } finally {
-                start('')
-              }
-            }}
-          >
+          <Icon i={RefreshCw} title="CLI 탐지" click={refresh} disabled={checking}>
             CLI 탐지
           </Icon>
         </div>
@@ -132,8 +157,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
           value={provider}
           onChange={(e) => {
             choose(e.target.value)
-            pick('')
-            setEffort('')
+
             attach([])
           }}
         >
@@ -143,24 +167,30 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
           </option>
           <option value="mock">로컬 테스트 · 고정 제안</option>
         </select>
+        {checking && <p>설치 · 계정 · 모델 확인 중…</p>}
         {info && (
-          <details>
-            <summary>
-              {info.version || 'Codex'} · {info.status}
-            </summary>
-            {info.other.map((v) => (
-              <p key={v.id}>
-                {v.id} · {v.found ? '경로 감지' : '경로 없음'} · 연결 미지원
-              </p>
-            ))}
-          </details>
-        )}
-        {!info && (
-          <p>Codex CLI가 설치되어 있다면 탐지를 실행하세요. 다른 CLI 5종은 경로만 확인합니다.</p>
-        )}
-        {provider === 'codex' && (
           <>
-            {!info?.models.length && <p>모델 목록을 받지 못했습니다. CLI 기본 설정으로 요청합니다.</p>}
+            <details>
+              <summary>
+                {info.version || 'Codex'} · {info.status}
+                {info.subscription ? ' · ChatGPT' : ''}
+              </summary>
+              {!info.ready && <p>터미널에서 codex login 후 CLI 탐지를 누르세요.</p>}
+              {info.other.map((v) => (
+                <p key={v.id}>
+                  {v.id} · {v.found ? '경로 감지' : '경로 없음'} · 연결 미지원
+                </p>
+              ))}
+            </details>
+            <p>
+              모델 {info.models.length}개 · ImageGen {info.feature ? '활성' : '미확인'} · 스킬{' '}
+              {info.skill ? '감지' : '미확인'}
+            </p>
+            {info.diagnostic && <p>{info.diagnostic}</p>}
+          </>
+        )}
+        {info?.ready && (
+          <>
             <select
               aria-label="모델"
               value={model}
@@ -171,7 +201,10 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
             >
               <option value="">CLI 기본 모델</option>
               {info?.models.map((m) => (
-                <option key={m.model}>{m.model}</option>
+                <option key={m.model} value={m.model}>
+                  {m.model}
+                  {m.isDefault ? ' · 기본' : ''}
+                </option>
               ))}
             </select>
             <select
@@ -188,59 +221,114 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
           </>
         )}
         <h4>이미지 제공자</h4>
-        <select
-          aria-label="이미지 제공자"
-          value={generate ? 'api' : 'local'}
-          onChange={(e) => image(e.target.value === 'api')}
-        >
+        <select aria-label="이미지 제공자" value={source} onChange={(e) => image(e.target.value)}>
           <option value="local">파일 가져오기</option>
+          <option value="codex" disabled={!info?.subscription || !info.feature}>
+            Codex ImageGen · ChatGPT 한도
+          </option>
           <option value="api" disabled={!imageAPI}>
             OpenAI Images {imageAPI ? '' : '· 서버 키 필요'}
           </option>
         </select>
-        {generate ? (
+        {!info?.subscription && info?.ready && <p>구독 생성에는 ChatGPT 로그인이 필요합니다.</p>}
+        {generate && (
           <>
-            <Check text="투명 배경" value={alpha} set={transparent} />
-            <p>OpenAI API · gpt-image-1.5 · 1536 × 1024</p>
-          </>
-        ) : (
-          <>
-            {s.records.length > 0 && (
-              <details>
-                <summary>로컬 기록 ({s.records.length})</summary>
-                {s.records.map((r, i) => (
-                  <p key={i}>
-                    {r.provider} {r.model} · {r.prompt}
-                    <br />
-                    {r.answer}
-                  </p>
+            <label className="row">
+              목적
+              <select
+                aria-label="생성 분류"
+                value={s.category}
+                onChange={(e) => {
+                  s.categorize(e.target.value as Category)
+                  transparent(['캐릭터', '모브', '이펙트'].includes(e.target.value))
+                }}
+              >
+                {categories.map((c) => (
+                  <option key={c}>{c}</option>
                 ))}
-              </details>
-            )}
-            {provider === 'codex' && (
-              <>
-                <p>
-                  Codex에 현재 단계, 선택 레이어 설정과 효과, 요청 문구, 아래 첨부만 전송됩니다. 계정
-                  한도가 소모될 수 있습니다.
-                </p>
-                <details>
-                  <summary>첨부 {files.length}개</summary>
-                  {p.assets.map((a) => (
-                    <Check
-                      key={a.id}
-                      text={a.name}
-                      value={files.includes(a.id)}
-                      set={(v) =>
-                        attach(v ? [...files, a.id].slice(0, 4) : files.filter((id) => id !== a.id))
-                      }
-                    />
+              </select>
+            </label>
+            <input
+              placeholder="스타일 · 예: 수채화"
+              maxLength={160}
+              value={style}
+              onChange={(e) => describe(e.target.value)}
+            />
+            {source === 'codex' ? (
+              <label className="row">
+                목표 크기
+                <select value={resolution} onChange={(e) => resize(e.target.value)}>
+                  {['1536×1024', '1024×1536', '1024×1024', '1920×1080'].map((v) => (
+                    <option key={v}>{v}</option>
                   ))}
-                </details>
-                {files.map((id) => (
-                  <small key={id}>{p.assets.find((a) => a.id === id)?.name} </small>
-                ))}
-              </>
+                </select>
+              </label>
+            ) : (
+              <p>gpt-image-1.5 · 1536 × 1024 · 별도 API 과금</p>
             )}
+            <Check text="투명 배경" value={alpha} set={transparent} />
+            <Check text="파트 시트 구성 요청" value={sheet} set={split} />
+            {source === 'codex' && (
+              <p>한 장 · 계정 한도 사용 · 실제 생성 가능 여부와 크기는 결과에서 확인합니다.</p>
+            )}
+          </>
+        )}
+        {!generate && s.records.length > 0 && (
+          <details>
+            <summary>로컬 기록 ({s.records.length})</summary>
+            {s.records.map((r, i) => (
+              <p key={i}>
+                {r.provider} {r.model} · {r.prompt}
+                <br />
+                {r.answer}
+              </p>
+            ))}
+          </details>
+        )}
+        {codex && (
+          <>
+            {!generate && (
+              <p>
+                현재 단계, 선택 레이어 설정, 효과, 문구와 선택한 첨부를 전송합니다. 계정 한도가 소모될 수
+                있습니다.
+              </p>
+            )}
+            <details open={!!refs.length}>
+              <summary>참조 첨부 {refs.length}/4 · 최대 20 MiB</summary>
+              <label className="outline">
+                사진 추가 · 라이브러리에 보관
+                <input
+                  hidden
+                  type="file"
+                  multiple
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files ?? [])
+                    e.target.value = ''
+                    try {
+                      const added = await s.upload(files, false, undefined, true)
+                      attach((old) => [...new Set([...old, ...added.map((a) => a.id)])].slice(0, 4))
+                    } catch (err) {
+                      report(err)
+                    }
+                  }}
+                />
+              </label>
+              {p.assets.map((a) => (
+                <Check
+                  key={a.id}
+                  text={a.name}
+                  value={files.includes(a.id)}
+                  set={(v) =>
+                    attach(
+                      v
+                        ? [...refs.map((x) => x.id), a.id].slice(0, 4)
+                        : files.filter((id) => id !== a.id),
+                    )
+                  }
+                />
+              ))}
+            </details>
           </>
         )}
         {(generate || provider !== 'manual') && (
@@ -253,7 +341,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
             />
             <button
               className="primary wide"
-              disabled={!input.trim() || (!generate && provider === 'codex' && !info?.ready)}
+              disabled={!input.trim() || (codex && (checking || !info?.ready)) || (generate && !!draft)}
               onClick={run}
             >
               <Send />
@@ -278,29 +366,46 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
           )}
         </p>
       )}
-      {blob && (
-        <>
-          <img
-            className="generated"
-            ref={(img) => {
-              if (!img) return
-              const url = URL.createObjectURL(blob)
-              img.src = url
-              return () => URL.revokeObjectURL(url)
-            }}
-          />
-          <button
-            onClick={() =>
-              s
-                .upload([new File([blob], 'generated.png')], true)
-                .then(() => stage(undefined))
-                .catch(report)
-            }
-          >
-            승인 및 추가
-          </button>
-          <button onClick={() => stage(undefined)}>거절</button>
-        </>
+      {draft && (
+        <div className="result">
+          <h4>승인 대기 · 15분</h4>
+          <img className="generated" src={'/draft/' + p.id + '/' + draft.generation!.job} />
+          <p>
+            {draft.source} · {draft.category} · {draft.width} × {draft.height} ·{' '}
+            {draft.transparent ? '투명 확인' : '불투명'}
+          </p>
+          {[true, false].map((accept) => (
+            <button
+              key={String(accept)}
+              disabled={!!job}
+              onClick={async () => {
+                start('처리 중')
+                try {
+                  if (accept && (p.layers.length >= 64 || p.assets.length >= 128))
+                    throw Error('레이어 또는 에셋 한도를 확인하세요')
+                  const asset = await api('decide', {
+                    ...(await s.flush()),
+                    job: draft.generation!.job,
+                    accept,
+                  })
+                  if (accept) {
+                    s.register([asset])
+                    s.chat(false)
+                    attach([])
+                  }
+                  stage(undefined)
+                } catch (e) {
+                  report(e)
+                  if (!accept) stage(undefined)
+                } finally {
+                  start('')
+                }
+              }}
+            >
+              {accept ? '승인 및 추가' : '거절'}
+            </button>
+          ))}
+        </div>
       )}
       {change && (
         <>

@@ -1,5 +1,12 @@
 import { useState, useRef, useEffect } from 'react'
-import { project, newLayer, type Asset, type Project, type Layer } from '../../packages/schema'
+import {
+  project,
+  newLayer,
+  type Asset,
+  type Category,
+  type Project,
+  type Layer,
+} from '../../packages/schema'
 import type { render } from '../../packages/renderer'
 export function post(path: string, input: unknown = {}, signal?: AbortSignal) {
   return fetch('/' + path, {
@@ -23,7 +30,7 @@ export type RecordItem = { prompt: string; answer: string; provider: string; mod
 export type Studio = ReturnType<typeof useStudio>
 export function useStudio(initial: Project, history: RecordItem[]) {
   const [p, show] = useState(initial),
-    [tab, setTab] = useState(1),
+    [tab, setTab] = useState(0),
     [selected, select] = useState(initial.layers.at(-1)?.id)
   const [status, setStatus] = useState('저장됨'),
     [error, setError] = useState(''),
@@ -46,6 +53,9 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     last: '',
     at: 0,
   }).current
+  const [category, categorize] = useState<Category>('소품')
+  const [model, pick] = useState(''),
+    [effort, setEffort] = useState('')
   const layer = p.layers.find((l) => l.id === selected)
   function report(e: unknown) {
     setError(e instanceof Error ? e.message : String(e))
@@ -121,19 +131,7 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     select(l.id)
     setTab(1)
   }
-  async function upload(files: File[], derived = false, original?: Layer) {
-    if (files.length + data.current.layers.length > 64)
-      throw Error('한 장면에 최대 64개 레이어를 추가할 수 있습니다.')
-    if (files.some((f) => f.size > 32 * 1024 ** 2)) throw Error('이미지 한 장은 32 MiB 이하여야 합니다.')
-    const assets: Asset[] = []
-    for (const file of files) {
-      assets.push(
-        await api(
-          'upload?id=' + p.id + '&name=' + encodeURIComponent(file.name) + (derived ? '&derived=1' : ''),
-          file,
-        ),
-      )
-    }
+  function register(assets: Asset[], original?: Layer, libraryOnly = false) {
     const d = data.current,
       all = new Map(d.assets.map((a) => [a.id, a]))
     const layers = assets.map((a, i) => {
@@ -141,12 +139,44 @@ export function useStudio(initial: Project, history: RecordItem[]) {
       const l = newLayer(a)
       if (original)
         return { ...original, id: l.id, name: '마스크', assetId: a.id, trigger: 'off' as const }
-      if (i || d.layers.length) l.pose.scale = 0.65
+      if ((i || d.layers.length) && a.category !== '배경') l.pose.scale = 0.65
       return l
     })
-    update({ assets: [...all.values()], layers: [...d.layers, ...layers] })
-    select(layers.at(-1)?.id)
-    setTab(1)
+    const next = project.parse({
+      ...d,
+      assets: [...all.values()],
+      layers: libraryOnly ? d.layers : [...d.layers, ...layers],
+    })
+    commit(next)
+    if (!libraryOnly) {
+      select(layers.at(-1)?.id)
+      setTab(1)
+    }
+  }
+  async function upload(files: File[], derived = false, original?: Layer, libraryOnly = false) {
+    if (!libraryOnly && files.length + data.current.layers.length > 64)
+      throw Error('한 장면에 최대 64개 레이어를 추가할 수 있습니다.')
+    if (files.some((f) => f.size > 32 * 1024 ** 2)) throw Error('이미지 한 장은 32 MiB 이하여야 합니다.')
+    const assets: Asset[] = [],
+      failed: string[] = []
+    for (const file of files) {
+      try {
+        const a = await api(
+          'upload?id=' + p.id + '&name=' + encodeURIComponent(file.name) + (derived ? '&derived=1' : ''),
+          file,
+        )
+        assets.push({
+          ...a,
+          category: original ? p.assets.find((x) => x.id === original.assetId)?.category : category,
+          derivedFrom: original?.assetId ?? undefined,
+        })
+      } catch (e) {
+        failed.push(file.name + ' · ' + (e as Error).message)
+      }
+    }
+    if (assets.length) register(assets, original, libraryOnly)
+    if (failed.length) report(failed.join(' / '))
+    return assets
   }
   function go(t: number) {
     time.current = t
@@ -165,6 +195,13 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     edit,
     add,
     upload,
+    register,
+    category,
+    categorize,
+    model,
+    pick,
+    effort,
+    setEffort,
     flush,
     status,
     error,
