@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict'
+import {chromium} from 'playwright'
+import {once} from 'node:events'
+import {spawn} from 'node:child_process'
+import {mkdtempSync,rmSync,readFileSync,readdirSync,existsSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {pathToFileURL} from 'node:url'
+
+const dir=mkdtempSync(join(tmpdir(),'Wallpaperdive 테스트 '))
+const port='47853',url='http://127.0.0.1:'+port
+const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...process.env,PORT:port,WALLPAPERDIVE_HOME:dir},stdio:['ignore','pipe','inherit']})
+try{
+ await Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>{throw Error('test server failed')})])
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined)})
+ try{
+ const page=await browser.newPage({viewport:{width:1366,height:768}})
+ const errors:string[]=[]
+ page.on('pageerror',e=>errors.push(e.message))
+ page.setDefaultTimeout(6000)
+ const click=(name:string)=>page.getByRole('button',{name,exact:true}).first().click()
+ await page.goto(url)
+ await page.getByText('철길과 전봇대',{exact:true}).first().waitFor()
+ assert.equal(await page.locator('.layer').count(),5)
+ for(const headers of [{Origin:'https://example.org'},{Origin:url},{Origin:url,Host:'example.org'}]){
+ const r=await page.request.post(url+'/list',{headers:headers as Record<string,string>,data:{}})
+ assert.equal(r.status(),403)
+ }
+ await page.locator('.library input').setInputFiles('samples/sky.png')
+ await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
+ assert.equal(await page.locator('.assets button').count(),5)
+ await page.getByLabel('레이어 이름').fill('private layer label')
+ await click('애니메이션')
+ await click('시작')
+ await click('키프레임 추가')
+ await click('0s')
+ await page.getByRole('spinbutton',{name:'X',exact:true}).fill('45')
+ await click('끝')
+ await click('키프레임 추가')
+ await click('상호작용')
+ await page.getByLabel('트리거').selectOption('click')
+ await click('효과·이펙트')
+ await page.getByLabel('파티클',{exact:true}).selectOption('rain')
+ await page.getByLabel('시스템 오디오 반응').check()
+ await click('CLI 연결')
+ await page.getByLabel('대화 제공자').selectOption('mock')
+ await page.locator('textarea').fill('local secret')
+ await click('테스트 제안 요청')
+ await click('적용')
+ await click('효과·이펙트')
+ assert.equal(await page.getByLabel('파티클',{exact:true}).inputValue(),'snow')
+ await click('실행 취소')
+ assert.equal(await page.getByLabel('파티클',{exact:true}).inputValue(),'rain')
+ await click('다시 실행')
+ await page.getByText('저장됨',{exact:true}).waitFor()
+ await page.reload()
+ await page.getByText('private layer label',{exact:true}).first().waitFor()
+ await click('내보내기')
+ await click('전용 폴더에 내보내기')
+ const folder=await page.locator('.result code').innerText()
+ const out=readdirSync(folder)
+ assert.equal(out.length,8)
+ for(const file of out){
+ assert.match(file,/^(index\.html|runtime\.js|scene\.js|[a-f0-9]{64}\.png)$/)
+ if(!file.endsWith('png'))assert.doesNotMatch(readFileSync(join(folder,file),'utf8'),/localhost|127\.0\.0\.1|https?:\/\/|local secret|private layer label|node_modules/)
+ }
+ console.log('Studio, upload, keyframes, effects, proposals, history and export OK')
+ await page.close()
+ const offline=await browser.newContext({offline:true})
+ const wp=await offline.newPage()
+ const requests:string[]=[]
+ wp.on('request',r=>requests.push(r.url()))
+ wp.on('pageerror',e=>errors.push(e.message))
+ await wp.addInitScript(()=>{
+ const c=CanvasRenderingContext2D.prototype,rect=c.fillRect
+ const w=window as any
+ w.framesDrawn=0
+ w.wallpaperRegisterAudioListener=(cb:unknown)=>w.audio=cb
+ c.fillRect=function(...args){if(args[2]===innerWidth&&args[3]===innerHeight&&this.globalCompositeOperation==='source-over')w.framesDrawn++;return rect.apply(this,args)}
+ })
+ const virtual=process.env.WD_VIRTUAL_ORIGIN==='1'
+ if(virtual){
+ // Managed browsers can disable file: navigations. Serve only this export from
+ // memory, under a nested path, without opening a socket or enabling networking.
+ await offline.route('**/*',async route=>{
+ const path=route.request().url().split('https://offline.invalid/demo/')[1]
+ if(!out.includes(path))return route.abort()
+ await route.fulfill({path:join(folder,path)})
+ })
+ }
+ await wp.goto(virtual?'https://offline.invalid/demo/index.html':pathToFileURL(join(folder,'index.html')).href)
+ await wp.waitForFunction(()=>!!window.wallpaperPropertyListener&&(window as any).framesDrawn>0,null,{timeout:5000})
+ await wp.evaluate(()=>{
+ const api=window.wallpaperPropertyListener
+ api.applyUserProperties({wd_clock:{value:true}})
+ api.applyUserProperties({wd_amount:{value:15}})
+ ;(window as any).audio(Array(128).fill(.3))
+ })
+ assert.deepEqual(await wp.evaluate(()=>[window.scene.effects.clock,window.scene.effects.count]),[true,15])
+ for(const [width,height] of [[1920,1080],[2560,1080],[3840,2160],[1080,1920]]){
+ await wp.setViewportSize({width,height})
+ await wp.mouse.move(300,300);await wp.mouse.click(300,300)
+ await wp.waitForFunction(([w,h])=>document.querySelector('canvas')!.width===w&&document.querySelector('canvas')!.height===h,[width,height],{timeout:2000})
+ }
+ await wp.setViewportSize({width:800,height:450})
+ const count=()=>wp.evaluate(()=>(window as any).framesDrawn)
+ for(const fps of [15,30,60]){
+ await wp.evaluate(fps=>window.wallpaperPropertyListener.applyGeneralProperties({fps}),fps)
+ const start=await count(),time=Date.now()
+ await wp.waitForTimeout(1100)
+ const avg=(await count()-start)*1000/(Date.now()-time)
+ console.log(fps+' fps limit, observed '+avg.toFixed(1))
+ assert.ok(avg>0&&avg<=fps+1.5)
+ }
+ await wp.evaluate(()=>window.wallpaperPropertyListener.setPaused(true))
+ const frozen=await count()
+ await wp.waitForTimeout(300)
+ assert.equal(await count(),frozen)
+ await wp.evaluate(()=>window.wallpaperPropertyListener.setPaused(false))
+ await wp.waitForTimeout(300)
+ assert.ok(await count()>frozen)
+ assert.ok(requests.every(s=>s.startsWith(virtual?'https://offline.invalid/demo/':'file:')))
+ assert.deepEqual(errors,[])
+ console.log('Offline package, resize, FPS, properties, pause and resume OK')
+ }finally{await browser.close()}
+}finally{
+ server.kill()
+ rmSync(dir,{recursive:true,force:true})
+}
