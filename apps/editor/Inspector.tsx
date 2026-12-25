@@ -1,4 +1,5 @@
 import { Parts } from './Parts'
+import { Cutout } from './Cutout'
 import { Simulate } from './Simulate'
 import { useState } from 'react'
 import {
@@ -403,6 +404,9 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
                 : '투명 배경 미확인'}{' '}
             · {a.source}
           </p>
+          <Cutout a={a} s={s} l={l} />
+          {!a.transparent && ['캐릭터','모브'].includes(a.category || '') &&
+            <button className="outline wide" onClick={()=>s.prepareImage(a.id,a.category!, '첨부한 인물의 특징과 스타일, 비율을 유지하여 투명 배경의 독립 에셋으로 재생성해 주세요.')}>AI 투명 에셋 재생성</button>}
           <Parts a={a} s={s} l={l} />
           {a.generation && (
             <details>

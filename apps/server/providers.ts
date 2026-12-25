@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import { proposal, apply, uid, hash, type Project } from '../../packages/schema.ts'
 import { atomic, bytes, check, inspect, local, Problem, read } from './storage.ts'
+import { readGeneratedImage } from './image-result.ts'
 
 const windows = process.platform === 'win32'
 function find(name: string) {
@@ -148,7 +149,8 @@ async function session<T>(
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]()
   let id = 0
   const send = (msg: object) => child.stdin.write(JSON.stringify(msg) + '\n')
-  async function next() {
+  const queued: any[] = []
+  async function readNext() {
     for (;;) {
       const line = await lines.next()
       signal.throwIfAborted()
@@ -167,8 +169,16 @@ async function session<T>(
   async function call(method: string, params: object = {}) {
     send({ id: ++id, method, params })
     for (;;) {
-      const m = await next()
-      if (m.id !== id) continue
+      const m = await readNext()
+      if (m.id !== id) {
+        // A fast tool can emit item/started or even item/completed before turn/start replies.
+        // Preserve only turn-scoped notifications and bound the queue.
+        if (method === 'turn/start' && m.method && m.params?.threadId) {
+          if (queued.length >= 4096) throw new Problem('Codex 초기 이벤트 과다')
+          queued.push(m)
+        }
+        continue
+      }
       if (m.error)
         throw new Problem(
           method + ' · ' + (diagnosis(String(m.error.message)) || 'RPC 오류 ' + Number(m.error.code)),
@@ -182,7 +192,7 @@ async function session<T>(
       clientInfo: { name: 'wallpaperdive', title: 'Wallpaperdive', version: '0.2.0' },
     })
     send({ method: 'initialized', params: {} })
-    return await run({ call, next })
+    return await run({ call, next: async () => queued.length ? queued.shift() : readNext() })
   } finally {
     stop()
   }
@@ -528,6 +538,7 @@ export async function productionTurn(
         const threadId = uid.parse(t.thread.id),
           actual = modelId.parse(t.model)
         emit({ status: actual + ' · ' + (q.effort || t.reasoningEffort || '기본 추론') + ' · 요청 중' })
+        const startedAt = Date.now()
         const { turn } = await rpc.call('turn/start', {
           threadId,
           model: actual,
@@ -587,15 +598,9 @@ export async function productionTurn(
             )
           )
             throw new Problem('예상하지 않은 참조 이미지')
-          // Consume inline result bytes only. savedPath/fileId and agent text are never dereferenced.
-          if (typeof item.result !== 'string' || !item.result)
-            throw new Problem(
-              'ImageGen PNG 데이터 없음 · 경로만 제공하는 CLI는 수동 가져오기가 필요합니다',
-            )
-          if (item.result.length > 44739244 || !/^[A-Za-z0-9+/]+={0,2}$/.test(item.result))
-            throw new Problem('ImageGen 출력 인코딩 오류')
-          output = Buffer.from(item.result, 'base64')
-          if (output.toString('base64') !== item.result) throw new Problem('잘린 이미지 데이터')
+          // Only the verified structured result of this turn is allowed. A documented
+          // local artifact fallback is limited to this thread/tool's exact new PNG.
+          output = readGeneratedImage(item, threadId, dir, startedAt)
           emit({ status: 'ImageGen 출력 수신 · 유효성 검사 중' })
         }
         signal.throwIfAborted()

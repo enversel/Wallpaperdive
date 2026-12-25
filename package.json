@@ -13,8 +13,8 @@
     "build": "npm run check && npm run bundle",
     "start": "tsx apps/server/index.ts",
     "dev": "npm run bundle && npm start",
-    "test": "tsx --test tests/*.test.ts",
-    "e2e": "npm run build && tsx tests/browser.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "e2e": "npm run build && node --import tsx tests/browser.ts"
   },
   "dependencies": {
     "lucide-react": "^1.96.0",

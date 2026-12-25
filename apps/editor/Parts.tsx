@@ -457,7 +457,11 @@ function Workshop({
                           + 긴 변에 점
                         </button>
                       </div>
-                      <p>가려진 픽셀은 복원하지 않습니다. 겹치면 앞 파트에만 픽셀을 배정합니다.</p>
+                      <p>가려진 픽셀은 자동 복원하지 않습니다. 겹치면 앞 파트에만 픽셀을 배정합니다.</p>
+                  <button className="outline wide" onClick={()=>{
+                    close()
+                    s.prepareImage(a.id, '배경', '첨부한 원본의 구도와 카메라를 유지하고 움직일 대상 ('+parts.map(v=>v.name).join(', ')+')을 제외한 배경을 시각적으로 복원해 주세요. 가려진 부분은 추정 복원이며 새로운 이미지로 생성합니다.')
+                  }}>AI로 가려진 배경 복원 초안 준비</button>
                       <button className="primary wide" onClick={() => work('split')}>
                         계획 확인 · PNG 분리
                       </button>

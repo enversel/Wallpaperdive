@@ -4,13 +4,13 @@ import sharp from 'sharp'
 import { installFake } from './fakeCodex'
 import { once } from 'node:events'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, readFileSync, readdirSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, readdirSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 
 const dir = mkdtempSync(join(tmpdir(), 'Wallpaperdive 테스트 '))
-const port = '47853',
+const port = process.env.WD_TEST_PORT || '47853',
   url = 'http://127.0.0.1:' + port
 const png = await sharp({ create: { width: 160, height: 240, channels: 4, background: '#00000000' } })
   .composite([
@@ -28,12 +28,23 @@ const server = spawn(process.execPath, ['--import', 'tsx', 'apps/server/index.ts
   stdio: ['ignore', 'pipe', 'inherit'],
 })
 try {
-  await Promise.race([
-    once(server.stdout, 'data'),
-    once(server, 'exit').then(() => {
-      throw Error('test server failed')
-    }),
-  ])
+  // Ignore arbitrary stdout buffering/warnings until the actual server responds.
+  let serverOutput = ''
+  server.stdout.on('data',chunk=>{serverOutput=(serverOutput+String(chunk)).slice(-4000)})
+  let ready = false
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline && server.exitCode === null && server.signalCode === null) {
+    // A port might belong to an unrelated service. Wait for our startup marker first.
+    if(serverOutput.includes('Wallpaperdive '+url)) {
+      try {
+        const response=await fetch(url,{signal:AbortSignal.timeout(1000)})
+        if(response.ok && (await response.text()).includes('name="session"')) {ready=true;break}
+      } catch { /* retry bounded */ }
+    }
+    await new Promise(resolve=>setTimeout(resolve,150))
+  }
+  if(!ready)throw Error('test server not ready at '+url+' · exit='+server.exitCode+' · '+serverOutput)
+
   const browser = await chromium.launch({
     executablePath:
       process.env.CHROMIUM_PATH || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
@@ -190,6 +201,40 @@ try {
     const rigFiles = readdirSync(rigDir)
     assert.ok(!rigFiles.some((f) => f.endsWith('.png') && readFileSync(join(rigDir, f)).equals(png)))
     console.log('Rig guides, mock plan, mask revision, idle, undo/redo and export OK')
+    const importedFolder=join(dir,'we-fixture')
+    mkdirSync(join(importedFolder,'2k'),{recursive:true})
+    mkdirSync(join(importedFolder,'8k'),{recursive:true})
+    writeFileSync(join(importedFolder,'project.json'),JSON.stringify({type:'web',file:'index.html',general:{properties:{
+      wd_clock:{type:'bool',value:true}, unknown:{type:'textinput',value:'never execute'}
+    }}}))
+    writeFileSync(join(importedFolder,'index.html'),'<script>throw Error("must never run")</script>')
+    writeFileSync(join(importedFolder,'2k','usable.png'),await sharp({create:{width:20,height:20,channels:3,background:'#ff00ff'}}).composite([{input:Buffer.from('<svg width="20" height="20"><rect x="6" y="6" width="8" height="8" fill="#123456"/></svg>')}]).png().toBuffer())
+    writeFileSync(join(importedFolder,'8k','broken.png'),'wrong format')
+    writeFileSync(join(importedFolder,'2k','texture.atlas'),'usable.png\nsize: 20,20\nregion\n  bounds: 0,0,20,20')
+    await page.locator('button.project').click()
+    await page.getByText('Wallpaper Engine 폴더 분석',{exact:true}).click()
+    await page.getByLabel('Wallpaper Engine 폴더').setInputFiles(importedFolder)
+    await page.getByText('호환 1개 · 제외 1개',{exact:true}).waitFor()
+    await page.locator('label').filter({hasText:'wd_clock · bool'}).locator('input').check()
+    await click('호환 속성 적용')
+    await click('2K 호환 선택')
+    const total=await page.locator('.layer').count()
+    await page.getByText('라이브러리에만 등록',{exact:true}).locator('input').check()
+    await click('이미지 1개 가져오기')
+    await page.getByText('등록 1개 · 실패 0개',{exact:true}).waitFor()
+    assert.equal(await page.locator('.layer').count(),total)
+    await page.locator('.modal').getByRole('button',{name:'닫기',exact:true}).last().click()
+    await page.getByText('usable.png',{exact:false}).first().waitFor()
+    console.log('Folder preflight, partial compatibility, safe properties and library-only import OK')
+    await page.locator('.assets button').filter({hasText:'usable.png'}).click()
+    await page.getByLabel('에셋 분류').selectOption('캐릭터')
+    await click('단색 배경 제거')
+    await click('배경 제거 미리보기')
+    await page.getByText('투명 미리보기',{exact:true}).waitFor()
+    await click('승인 · 파생 레이어 추가')
+    await page.getByText('투명 픽셀 확인',{exact:false}).first().waitFor()
+    assert.equal(await page.locator('.layer').count(),total+2)
+    console.log('Manual chroma-key preview and original-preserving registration OK')
     await page.close()
     const offline = await browser.newContext({ offline: true })
     const wp = await offline.newPage()
@@ -340,6 +385,10 @@ try {
     await browser.close()
   }
 } finally {
-  server.kill()
-  rmSync(dir, { recursive: true, force: true })
+  if(server.exitCode===null && server.signalCode===null) {
+    const exited=once(server,'exit')
+    server.kill()
+    await Promise.race([exited,new Promise(resolve=>setTimeout(resolve,3000))])
+  }
+  rmSync(dir, { recursive: true, force: true, maxRetries:3, retryDelay:100 })
 }
