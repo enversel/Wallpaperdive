@@ -1,0 +1,36 @@
+{
+  "name": "wallpaperdive",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.17"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "bundle": "vite build && esbuild packages/wallpaper.ts --bundle --platform=browser --target=chrome100 --outfile=dist/runtime.js",
+    "build": "npm run check && npm run bundle",
+    "start": "tsx apps/server/index.ts",
+    "dev": "npm run bundle && npm start",
+    "test": "tsx --test tests/*.test.ts",
+    "e2e": "npm run build && tsx tests/browser.ts"
+  },
+  "dependencies": {
+    "lucide-react": "^1.96.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sharp": "^0.35.6",
+    "tsx": "^4.23.16",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "esbuild": "^0.28.2",
+    "playwright": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

@@ -1,0 +1,436 @@
+import type { Layer, Pose, Project } from './schema'
+
+export function sample(l: Layer, t: number, out: Pose) {
+  const keys = l.keys
+  if (!keys.length) {
+    Object.assign(out, l.pose)
+    if (l.frames > 1) out.frame = (l.pose.frame + Math.floor(t * l.rate)) % l.frames
+    return out
+  }
+  let i = 0
+  while (i < keys.length - 1 && keys[i + 1].time <= t) i++
+  const a = keys[i],
+    b = keys[i + 1] || a
+  let v = a === b || a.ease === 'step' ? 0 : Math.max(0, (t - a.time) / (b.time - a.time))
+  if (a.ease === 'smooth') v = v * v * (3 - 2 * v)
+  out.x = a.x + (b.x - a.x) * v
+  out.y = a.y + (b.y - a.y) * v
+  out.rotation = a.rotation + (b.rotation - a.rotation) * v
+  out.opacity = a.opacity + (b.opacity - a.opacity) * v
+  out.scale = a.scale + (b.scale - a.scale) * v
+  out.frame = a.frame
+  return out
+}
+
+export function layout(w: number, h: number, fit: Project['fit']) {
+  const scale = fit === 'cover' ? Math.max(w / 16, h / 9) : Math.min(w / 16, h / 9)
+  return fit === 'stretch' ? { w, h } : { w: 16 * scale, h: 9 * scale }
+}
+
+export function render(
+  canvas: HTMLCanvasElement,
+  p: Project,
+  src: (id: string) => string,
+  onFrame?: (time: number) => void,
+) {
+  const ctx = canvas.getContext('2d', { alpha: false })!
+  let w = canvas.width,
+    h = canvas.height,
+    design = layout(w, h, p.fit)
+  const cache = new Map<string, HTMLImageElement>()
+  let front = 0,
+    back = 0,
+    opacity = 1
+  let replacement: HTMLImageElement | undefined
+  const hitCanvas = onFrame ? document.createElement('canvas') : null
+  if (hitCanvas) hitCanvas.width = hitCanvas.height = 1
+  const pixel = hitCanvas?.getContext('2d', { willReadFrequently: true })
+  const bounds = new Map<
+    string,
+    {
+      x: number
+      y: number
+      a: number
+      b: number
+      width: number
+      height: number
+      sx: number
+      sy: number
+      sw: number
+      sh: number
+    }
+  >()
+  let alive = true,
+    paused = false,
+    playing = true,
+    editing = false,
+    outline = '',
+    hover = '',
+    fps = 30,
+    raf = 0,
+    timer = 0
+  let stamp = performance.now(),
+    last = -Infinity,
+    elapsed = 0,
+    time = 0
+  let mx = 0,
+    my = 0,
+    tx = 0,
+    ty = 0,
+    peak = 0.001,
+    received = -1e6,
+    signal = 0,
+    level = 0
+  let burstX = 0,
+    burstY = 0,
+    burst = -10
+  let minute = -1,
+    clockText = ''
+  const active = new Map<string, number>()
+  const pose = { x: 0, y: 0, opacity: 1, scale: 1, rotation: 0, frame: 0 }
+  const dots = Array.from({ length: 600 }, (_, i) => ({
+    x: (i * 0.6180339) % 1,
+    y: Math.sin(i * 74) ** 2,
+    scale: 0.35 + (i % 13) / 15,
+  }))
+  const tau = 2 * Math.PI
+  function wake() {
+    if (alive && !paused && !raf) raf = requestAnimationFrame(tick)
+  }
+  function update(next: Project) {
+    p = next
+    front = p.layers.findLastIndex((l) => l.visible)
+    back = p.layers.findIndex((l) => l.visible)
+    design = layout(w, h, p.fit)
+    for (const id of cache.keys())
+      if (!p.layers.some((l) => l.visible && l.assetId === id)) cache.delete(id)
+    for (const l of p.layers) {
+      if (!l.visible || !l.assetId || cache.has(l.assetId)) continue
+      const img = new Image()
+      img.onload = wake
+      img.src = src(l.assetId)
+      cache.set(l.assetId, img)
+    }
+    for (const id of active.keys()) if (!p.layers.some((l) => l.id === id)) active.delete(id)
+    for (const id of bounds.keys()) if (!p.layers.some((l) => l.id === id)) bounds.delete(id)
+    wake()
+  }
+  function resize() {
+    w = canvas.width
+    h = canvas.height
+    design = layout(w, h, p.fit)
+    wake()
+  }
+  function hit(x: number, y: number, select = false) {
+    for (let i = p.layers.length - 1; i >= 0; i--) {
+      const l = p.layers[i],
+        g = bounds.get(l.id)
+      if (!l.visible || !g || (select ? l.locked : l.trigger === 'off')) continue
+      const dx = x - g.x,
+        dy = y - g.y
+      const u = (dx * g.a + dy * g.b) / g.width + l.ax,
+        v = (dy * g.a - dx * g.b) / g.height + l.ay
+      if (select) {
+        if (u < 0 || v < 0 || u >= 1 || v >= 1) continue
+        const image = l.assetId && cache.get(l.assetId)
+        if (image && pixel) {
+          pixel.clearRect(0, 0, 1, 1)
+          pixel.drawImage(
+            image,
+            Math.floor(g.sx + u * g.sw),
+            Math.floor(g.sy + v * g.sh),
+            1,
+            1,
+            0,
+            0,
+            1,
+            1,
+          )
+          if (pixel.getImageData(0, 0, 1, 1).data[3] < 12) continue
+        }
+        return l
+      }
+      const a = ((u - l.hx) * 2) / l.hw,
+        b = ((v - l.hy) * 2) / l.hh
+      if (l.area === 'circle' ? a * a + b * b <= 1 : Math.abs(a) <= 1 && Math.abs(b) <= 1) return l
+    }
+  }
+  function fire(l: Layer | undefined, x: number, y: number) {
+    if (!l || elapsed - (active.get(l.id) ?? -Infinity) < l.cooldown * 1000) return
+    active.set(l.id, elapsed)
+    if (l.action === 'burst') {
+      burst = elapsed
+      burstX = x
+      burstY = y
+    }
+    wake()
+  }
+  function pointer(x: number, y: number, click = false) {
+    if (paused || editing) return
+    const now = performance.now()
+    if (!raf && playing) {
+      elapsed += now - stamp
+      stamp = now
+    }
+    tx = x / w - 0.5
+    ty = y / h - 0.5
+    const target = hit(x, y)
+    if (click && target?.trigger === 'click') fire(target, x, y)
+    if (hover !== (target?.id || '')) {
+      const old = p.layers.find((l) => l.id === hover)
+      if (old?.trigger === 'exit') fire(old, x, y)
+      if (target?.trigger === 'enter') fire(target, x, y)
+      hover = target?.id || ''
+    }
+    if (p.effects.parallax || p.layers.some((l) => l.follow)) wake()
+  }
+  function tick(now: number) {
+    raf = 0
+    if (paused || !alive) return
+    const step = 1000 / fps
+    if (now - last < step - 0.01) {
+      wake()
+      return
+    }
+    // Carry fractional refresh intervals without accumulating rounding drift.
+    last = Number.isFinite(last) ? last + Math.floor((now - last + 0.01) / step) * step : now
+    const dt = Math.max(0, now - stamp)
+    stamp = now
+    if (playing) {
+      elapsed += dt
+      time += dt / 1000
+    }
+    if (time > p.duration) time = p.loop ? time % p.duration : p.duration
+    const f = p.effects
+    const ease = 1 - Math.exp(-dt * 0.009)
+    mx += (tx - mx) * ease
+    my += (ty - my) * ease
+    const tracking = Math.abs(mx - tx) + Math.abs(my - ty) > 0.0001
+    const target = f.audio && now - received < 500 ? signal : 0
+    level += (target - level) * (1 - Math.exp(-dt * (target > level ? 0.03 : 0.008)))
+    let animate = (tracking && !!f.parallax) || !!f.pulse || level > 0.001 || target > 0.001
+    ctx.fillStyle = p.background
+    ctx.fillRect(0, 0, w, h)
+    const wave = Math.sin((tau * time) / p.duration)
+    for (let i = 0; i < p.layers.length; i++) {
+      const l = p.layers[i]
+      if (!l.visible) continue
+      const img =
+        i === back && replacement?.naturalWidth
+          ? replacement
+          : l.assetId
+            ? cache.get(l.assetId)
+            : undefined
+      if (img && !img.naturalWidth) continue
+      sample(l, time, pose)
+      if (
+        ((l.keys.length > 1 || l.frames > 1 || l.motion !== 'none') && (p.loop || time < p.duration)) ||
+        (tracking && l.follow)
+      )
+        animate = true
+      const power = l.amplitude * wave
+      if (l.motion === 'float') pose.y += power * 0.06
+      if (l.motion === 'sway') pose.rotation += power * 10
+      if (l.motion === 'slide') pose.x += power * 0.06
+      if (l.motion === 'breathe') pose.scale *= 1 + power * 0.06
+      let sy = l.motion === 'blink' ? 1 - 0.96 * Math.pow(Math.max(0, wave), 100) : 1
+      const progress = (elapsed - (active.get(l.id) ?? -1e6)) / 650
+      if (progress < 1) {
+        animate = true
+        const v = Math.sin(Math.PI * progress)
+        if (l.action === 'bounce') pose.y -= v * 0.1
+        if (l.action === 'spin') pose.rotation += 360 * progress
+        if (l.action === 'flash') pose.opacity *= 1 - v
+      }
+      const rows = Math.ceil(l.frames / l.columns)
+      const sw = img ? (img.naturalWidth - l.gap * (l.columns - 1)) / l.columns : 16
+      const sh = img ? (img.naturalHeight - l.gap * (rows - 1)) / rows : 9
+      if (sw <= 0 || sh <= 0) continue
+      const size =
+        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * pose.scale
+      const width = p.fit === 'stretch' ? w * pose.scale : sw * size
+      const height = (p.fit === 'stretch' ? h * pose.scale : sh * size) * sy
+      const follow = l.follow + (f.parallax * (i + 1)) / p.layers.length
+      const x = w / 2 + design.w * (pose.x - 0.5 + mx * follow),
+        y = h / 2 + design.h * (pose.y - 0.5 + my * follow),
+        angle = (pose.rotation * tau) / 360
+      let g = bounds.get(l.id)
+      if (!g) {
+        g = { x, y, a: 1, b: 0, width, height, sx: 0, sy: 0, sw, sh }
+        bounds.set(l.id, g)
+      }
+      g.x = x
+      g.y = y
+      g.width = width
+      g.height = height
+      g.a = Math.cos(angle)
+      g.b = Math.sin(angle)
+      ctx.save()
+      ctx.translate(x, y)
+      ctx.rotate(angle)
+      ctx.translate(-width * l.ax, -height * l.ay)
+      ctx.globalAlpha = pose.opacity * (i === front ? opacity : 1)
+      ctx.globalCompositeOperation = l.blend
+      if (img) {
+        ctx.imageSmoothingEnabled = !l.pixel
+        g.sx = (pose.frame % l.columns) * (sw + l.gap)
+        g.sy = Math.floor(pose.frame / l.columns) * (sh + l.gap)
+        g.sw = sw
+        g.sh = sh
+        ctx.drawImage(img, g.sx, g.sy, sw, sh, 0, 0, width, height)
+      } else {
+        ctx.fillStyle = l.color
+        ctx.fillRect(0, 0, width, height)
+      }
+      ctx.restore()
+    }
+    ctx.fillStyle = ctx.strokeStyle = f.tint
+    if (f.pulse || level > 0.001) {
+      ctx.globalAlpha = Math.min(0.55, f.pulse * (1 + Math.sin(elapsed * 0.002)) * 0.12 + level * 0.32)
+      ctx.globalCompositeOperation = 'lighter'
+      ctx.fillRect(0, 0, w, h)
+      ctx.globalCompositeOperation = 'source-over'
+    }
+    if (f.weather !== 'off') {
+      animate = true
+      ctx.globalAlpha = f.strength
+      ctx.beginPath()
+      for (let i = 0; i < f.count; i++) {
+        const d = dots[i],
+          t = elapsed * 0.001 * f.speed * d.scale
+        const x = w * d.x,
+          y = h * ((d.y + t * (f.weather === 'rain' ? 0.6 : 0.054)) % 1)
+        if (f.weather === 'rain') {
+          ctx.moveTo(x, y)
+          ctx.lineTo(x - 4, y + h * 0.026)
+        } else if (f.weather === 'snow') {
+          const a = x + Math.sin(i + t) * w * 0.025
+          ctx.moveTo(a, y)
+          ctx.arc(a, y, Math.max(1, d.scale * h * 0.004), 0, tau)
+        } else {
+          const s = d.scale * (1 + Math.sin(t * 3 + i)) * h * 0.002
+          ctx.rect(x - s, y - 0.5, 2 * s, 1)
+          ctx.rect(x - 0.5, y - s, 1, 2 * s)
+        }
+      }
+      if (f.weather === 'rain') ctx.stroke()
+      else ctx.fill()
+    }
+    const age = (elapsed - burst) / 840
+    if (age >= 0 && age < 1 && burst >= 0) {
+      animate = true
+      ctx.globalAlpha = 1 - age
+      for (let i = 0; i < 28; i++) {
+        const radius = Math.sqrt(age) * h * 0.17 * dots[i].scale
+        ctx.fillRect(burstX + Math.cos(i * 31) * radius, burstY + Math.sin(i * 31) * radius, 4, 4)
+      }
+    }
+    ctx.globalAlpha = 1
+    if (f.clock || f.caption) {
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      if (f.clock) {
+        ctx.font = '600 ' + h * 0.105 + 'px sans-serif'
+        const currentMinute = Math.floor(Date.now() / 60000)
+        if (currentMinute !== minute) {
+          minute = currentMinute
+          clockText = new Date().toTimeString().slice(0, 5)
+        }
+        ctx.fillText(clockText, w * f.cx, h * f.cy)
+      }
+      if (f.caption) {
+        ctx.font = h * 0.03 + 'px sans-serif'
+        ctx.fillText(f.caption, w * f.cx, h * (f.cy + (f.clock ? 0.085 : 0)), w * 0.95)
+      }
+    }
+    if (outline) {
+      const l = p.layers.find((l) => l.id === outline),
+        g = bounds.get(outline)
+      if (l?.visible && g) {
+        ctx.save()
+        ctx.translate(g.x, g.y)
+        ctx.rotate(Math.atan2(g.b, g.a))
+        ctx.translate((l.hx - l.ax) * g.width, (l.hy - l.ay) * g.height)
+        ctx.strokeStyle = '#40ffd4'
+        ctx.lineWidth = 3
+        ctx.beginPath()
+        const a = (l.hw * g.width) / 2,
+          b = (l.hh * g.height) / 2
+        if (l.area === 'circle') ctx.ellipse(0, 0, a, b, 0, 0, tau)
+        else ctx.rect(-a, -b, a * 2, b * 2)
+        ctx.stroke()
+        ctx.restore()
+      }
+    }
+    onFrame?.(time)
+    clearTimeout(timer)
+    if (playing && (animate || (onFrame && (p.loop || time < p.duration)))) wake()
+    else if (f.clock && playing) timer = window.setTimeout(wake, 60005 - (Date.now() % 60000))
+  }
+  update(p)
+  return {
+    update,
+    resize,
+    hit,
+    pointer,
+    opacity(value: number) {
+      opacity = value
+      wake()
+    },
+    image(url: string) {
+      replacement = undefined
+      if (url) {
+        replacement = new Image()
+        replacement.onload = wake
+        replacement.src = url
+      }
+      wake()
+    },
+    guide(id: string, edit: boolean) {
+      outline = id
+      editing = edit
+      wake()
+    },
+    audio(data: number[]) {
+      if (paused || !p.effects.audio) return
+      const now = performance.now()
+      let value = 0
+      for (let i = 0; i < 64; i++) value += Math.max(0, (data[i] + data[i + 64]) / 128)
+      peak = Math.max(0.001, value, peak * Math.exp(-0.0005 * (now - received)))
+      received = now
+      signal = Math.sqrt(value / peak)
+      if (signal || level > 0.001) wake()
+    },
+    limit(value: number) {
+      if (Number.isFinite(value) && value > 0) fps = value
+    },
+    play(v: boolean) {
+      playing = v
+      stamp = performance.now()
+      wake()
+    },
+    seek(t: number) {
+      time = t
+      elapsed = t * 1000
+      active.clear()
+      burst = -10
+      stamp = performance.now()
+      wake()
+    },
+    pause(v: boolean) {
+      if (paused === v) return
+      paused = v
+      cancelAnimationFrame(raf)
+      raf = 0
+      clearTimeout(timer)
+      stamp = performance.now()
+      wake()
+    },
+    destroy() {
+      alive = false
+      cancelAnimationFrame(raf)
+      clearTimeout(timer)
+      cache.clear()
+    },
+  }
+}
