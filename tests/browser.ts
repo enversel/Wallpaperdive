@@ -160,6 +160,36 @@ try {
       /test portrait|generation|references|test-model/,
     )
     console.log('Mock ImageGen preview, reject, approve, undo, redo, refresh and standalone export OK')
+    await click('이미지·에셋')
+    await click('애니메이트')
+    await click('Codex로 파트 분석')
+    await page.getByText('Codex 분석 제안', { exact: false }).waitFor()
+    await click('분리 닫기')
+    await click('애니메이트')
+    await page.getByText('로컬 가이드', { exact: false }).waitFor()
+    if (process.env.WD_CAPTURE)
+      await page.screenshot({ path: join(process.env.WD_CAPTURE, 'parts.png') })
+    await click('계획 확인 · PNG 분리')
+    await page.locator('.part-canvas canvas').waitFor()
+    await click('경계 수정')
+    await click('계획 확인 · PNG 분리')
+    await click('승인 및 등록')
+    assert.equal(await page.locator('.layer').count(), 11)
+    assert.equal(await page.getByLabel('프리셋').inputValue(), 'breathe')
+    await click('실행 취소')
+    assert.equal(await page.locator('.layer').count(), 7)
+    await click('다시 실행')
+    await page.getByText('저장됨', { exact: true }).waitFor()
+    await page.reload()
+    await page.getByText('머리카락', { exact: true }).first().waitFor()
+    await click('애니메이션')
+    assert.equal(await page.getByLabel('프리셋').inputValue(), 'sway')
+    await click('내보내기')
+    await click('전용 폴더에 내보내기')
+    const rigDir = await page.locator('.result code').innerText()
+    const rigFiles = readdirSync(rigDir)
+    assert.ok(!rigFiles.some((f) => f.endsWith('.png') && readFileSync(join(rigDir, f)).equals(png)))
+    console.log('Rig guides, mock plan, mask revision, idle, undo/redo and export OK')
     await page.close()
     const offline = await browser.newContext({ offline: true })
     const wp = await offline.newPage()
@@ -189,6 +219,11 @@ try {
       // Managed browsers can disable file: navigations. Serve only this export from
       // memory, under a nested path, without opening a socket or enabling networking.
       await offline.route('**/*', async (route) => {
+        if (route.request().url().startsWith('https://offline.invalid/rig/')) {
+          const f = route.request().url().split('/').at(-1)!
+          if (!rigFiles.includes(f)) return route.abort()
+          return route.fulfill({ path: join(rigDir, f) })
+        }
         if (route.request().url().startsWith('https://offline.invalid/still/')) {
           const file = route.request().url().split('/').at(-1)!
           if (!['index.html', 'runtime.js', 'scene.js'].includes(file)) return route.abort()
@@ -266,6 +301,39 @@ try {
     const still = await count()
     await wp.waitForTimeout(400)
     assert.equal(await count(), still, 'static scenes must stop drawing')
+    await wp.goto(
+      virtual
+        ? 'https://offline.invalid/rig/index.html'
+        : pathToFileURL(join(rigDir, 'index.html')).href,
+    )
+    await wp.waitForFunction(() => window.scene?.layers.filter((l) => l.rig).length === 3)
+    for (const width of [1920, 2560]) {
+      await wp.setViewportSize({ width, height: 1080 })
+      await wp.waitForTimeout(350)
+      const matrices = await wp.evaluate(async () => {
+        const changes = new Map<string, Set<string>>()
+        const proto = CanvasRenderingContext2D.prototype,
+          original = proto.drawImage
+        proto.drawImage = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+          const src = (args[0] as HTMLImageElement).src
+          if (src) {
+            if (!changes.has(src)) changes.set(src, new Set())
+            changes.get(src)!.add(this.getTransform().toString())
+          }
+          Reflect.apply(original, this, args)
+        }
+        await new Promise((r) => setTimeout(r, 550))
+        proto.drawImage = original
+        return window.scene.layers
+          .filter((l) => l.rig)
+          .map((l) => [...changes].find(([src]) => src.endsWith(l.assetId!))?.[1].size || 0)
+      })
+      assert.ok(
+        matrices.every((n) => n >= 2),
+        'all three rig parts move at ' + width,
+      )
+    }
+    console.log('Offline rig matrices animated at 1920×1080 and 2560×1080')
     assert.deepEqual(errors, [])
     console.log('Offline package, resize, FPS, properties, pause and resume OK')
   } finally {

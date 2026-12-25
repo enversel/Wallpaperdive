@@ -275,7 +275,9 @@ async function populate(
 export function exportScene(p: Project) {
   const { layers, background, effects, properties, duration, loop, fit } = p
   const visible = layers.flatMap(({ name, locked, ...l }, i) =>
-    l.visible ? [{ ...l, follow: l.follow + (effects.parallax * (i + 1)) / layers.length }] : [],
+    l.visible && (!l.rig || layers.find((x) => x.id === l.rig!.parent)?.visible)
+      ? [{ ...l, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
+      : [],
   )
   const scene = {
     layers: visible,

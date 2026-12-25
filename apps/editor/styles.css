@@ -854,3 +854,58 @@ fieldset label,
 .modal label {
   overflow-wrap: anywhere;
 }
+.workshop {
+  width: min(1120px, 94vw);
+  background: var(--panel);
+  border: 1px solid #414750;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.workshop h3 {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.parts-grid {
+  display: grid;
+  grid-template-columns: 1fr 320px;
+  height: min(76vh, 740px);
+}
+.part-canvas {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  padding: 18px;
+  overflow: hidden;
+  background: repeating-conic-gradient(#15191f 0 25%, #1c2128 0 50%) 50%/24px 24px;
+}
+.part-canvas svg {
+  touch-action: none;
+  overflow: visible;
+}
+.part-canvas circle {
+  cursor: grab;
+}
+.part-canvas polygon {
+  cursor: pointer;
+}
+.part-canvas canvas {
+  width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.part-tools {
+  padding: 18px;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+}
+.part-tools input,
+.part-tools select {
+  min-width: 0;
+}
+.warn {
+  color: #ffb979;
+}
+.generated {
+  background: repeating-conic-gradient(#323841 0 25%, #1c2128 0 50%) 50%/20px 20px;
+}

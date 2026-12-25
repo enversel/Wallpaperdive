@@ -9,6 +9,7 @@ import { chat, chats, detect, request } from './providers.ts'
 
 import { preview, stageImage, decide, imageRequest } from './images.ts'
 
+import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 const port = z.coerce
   .number()
   .int()
@@ -67,6 +68,10 @@ const server = http.createServer(async (req, res) => {
           fs.readFileSync('dist' + route),
           route.endsWith('js') ? 'text/javascript' : 'text/css',
         )
+      if (route.startsWith('/part/') && h.cookie?.split('; ').includes('wd=' + assetToken)) {
+        const [, , id, job, key] = route.split('/')
+        return binary(partBytes(id, job, key), 'image/png')
+      }
       if (route.startsWith('/draft/') && h.cookie?.split('; ').includes('wd=' + assetToken)) {
         const [, , id, job] = route.split('/')
         return binary(preview(id, job).data, 'image/png')
@@ -111,7 +116,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
-    if (['/chat', '/generate'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
       const job = new AbortController(),
@@ -122,6 +127,8 @@ const server = http.createServer(async (req, res) => {
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
+        if (route === '/suggest') return send(await suggest(p, input, signal))
+        if (route === '/split') return send(await prepare(p, input))
         res.setHeader('Content-Type', 'application/x-ndjson')
         const emit = (event: object) => res.write(JSON.stringify(event) + '\n')
         emit({ status: '요청 시작' })
@@ -148,6 +155,8 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if (route === '/parts/decide')
+      return send(await finishParts(p, uid.parse(input.job), z.boolean().parse(input.accept)))
     if (route === '/decide')
       return send(await decide(p, uid.parse(input.job), z.boolean().parse(input.accept)))
     if (route === '/duplicate') return send(await create(title.parse(input.title), false, p))
