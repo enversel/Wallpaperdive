@@ -86,8 +86,10 @@ try{
  await gate('rig-split',/분절 윤곽·가림 계획 검토 및 승인/)
  // Build should execute without clicking the build button.
  await gate('rig-approve',/리깅 프리뷰 검토 및 프로젝트 등록 승인/)
- await gate('agent-approve',/선택한 뼈대와 새 애니메이션 제작 요청/)
- await agent.getByAltText('수정 포즈').waitFor()
+ // Approve as soon as the confirmation DOM mounts, before an animation
+ // frame or periodic DOM poll can observe it. Regression for lost fast clicks.
+ await page.evaluate(`(()=>{const approve=()=>{const el=document.querySelector('[data-agent-target="agent-approve"]');if(!el||!el.closest('.dive-agent-confirm')?.textContent?.includes('새 애니메이션 제작 요청'))return false;el.click();return true};if(!approve()){const observer=new MutationObserver(()=>{if(approve())observer.disconnect()});observer.observe(document.body,{childList:true,subtree:true})}})()`)
+ await agent.getByAltText('수정 포즈').waitFor({timeout:30_000}).catch(async e=>{throw Error('모션 미리보기 대기 실패: '+await agentStatus.innerText()+' · '+String(e))})
  await gate('agent-approve',/인사 애니메이션 제안을 승인/)
  await agentStatus.getByText(/계획 실행 완료/).waitFor()
  p=await saved()

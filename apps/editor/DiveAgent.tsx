@@ -96,13 +96,16 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  }
  function currentError(){return workshop()?document.querySelector('.dive-workshop [role=alert]')?.textContent||'':latest.current.error}
  async function humanGate(signal:AbortSignal,id:ActionTarget,reply:Confirmation){
-  progress('waiting',reply.text);setConfirmation(reply);setOpen(true);setHighlight(id)
-  await waitUntil(signal,()=>target(id))
+  signal.throwIfAborted()
+  // Arm the decision before making the confirmation visible. A fast click
+  // (including keyboard activation) can arrive before DOM polling observes it.
   const choice=await new Promise<boolean>((resolve,reject)=>{
    const finish=(yes:boolean)=>{clearTimeout(timer);decision.current=null;signal.removeEventListener('abort',abort);try{guard.current?.();resolve(yes)}catch(e){reject(e)}}
    const abort=()=>{clearTimeout(timer);decision.current=null;reject(Error('작업 취소됨'))}
    const timer=setTimeout(()=>finish(false),900_000)
-   decision.current=finish;signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort()
+   decision.current=finish;signal.addEventListener('abort',abort,{once:true})
+   if(signal.aborted){abort();return}
+   progress('waiting',reply.text);setConfirmation(reply);setOpen(true);setHighlight(id)
   })
   setConfirmation(undefined);setHighlight(undefined)
   if(!choice)throw Error('사용자가 작업 또는 승인을 거절했습니다.')
@@ -112,8 +115,6 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   const initialError=currentError()
   const el=await waitUntil(signal,()=>target(id))
   el.scrollIntoView({block:'center',inline:'nearest'})
-  setOpen(false);setHighlight(id);progress('waiting',description)
-  append({role:'agent',text:description+' 빨간 화살표의 버튼에서 검토하고 진행해 주세요.'})
   let rejected=false,clicked=false
   const observe=(e:MouseEvent)=>{
    const node=e.target instanceof Element?e.target:null
@@ -122,6 +123,8 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    else if(node.closest('[data-agent-reject]')&&((scope==='assistant'&&node.closest('.assistant'))||(scope==='workshop'&&node.closest('.dive-workshop'))))rejected=true
   }
   document.addEventListener('click',observe,true)
+  setOpen(false);setHighlight(id);progress('waiting',description)
+  append({role:'agent',text:description+' 빨간 화살표의 버튼에서 검토하고 진행해 주세요.'})
   try{
    await waitUntil(signal,()=>{
     guard.current?.();if(rejected)throw Error('사용자가 결과를 거절했습니다.')
