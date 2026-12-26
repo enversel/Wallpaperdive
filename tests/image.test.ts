@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, symlinkSync, utimesSync, realpathSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, symlinkSync, utimesSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -74,7 +74,20 @@ test('app-server pagination, selection, attachment isolation, job binding and ex
     })
     return asset!.generation!.job
   }
-  for (const mode of ['path-only', 'no-tool', 'wrong-ref', 'bad-bytes']) await assert.rejects(run(mode))
+  // A cleanup error must not masquerade as rejection of an invalid tool result.
+  for (const [mode, reason] of [
+    ['path-only', /ImageGen PNG 데이터 없음/],
+    ['no-tool', /ImageGen 도구 출력 없음/],
+    ['wrong-ref', /예상하지 않은 참조/],
+    ['bad-bytes', /이미지 형식/],
+  ] as const) await assert.rejects(run(mode), reason)
+  const delayed = await run('delay-close')
+  const marker = join(dir, 'closed.json')
+  assert.ok(existsSync(marker), 'wait for app-server to finish after stdin EOF')
+  const { cwd, attachment } = JSON.parse(readFileSync(marker, 'utf8'))
+  assert.ok(attachment, 'keep the attachment until the child closes')
+  assert.ok(!existsSync(cwd), 'release and remove the job directory before returning')
+  await decide(p, delayed, false)
   await assert.rejects(run('cancel', AbortSignal.timeout(200)))
   for (const mode of ['early-event', 'saved-artifact']) {
     const job = await run(mode)

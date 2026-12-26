@@ -23,8 +23,11 @@ const png = await sharp({ create: { width: 160, height: 240, channels: 4, backgr
   .png()
   .toBuffer()
 installFake(dir, png)
+// Node deduplicates PATH/Path case-insensitively when spawning on Windows.
+// Never let the E2E server find a real Codex executable.
+const isolatedEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== 'PATH'))
 const server = spawn(process.execPath, ['--import', 'tsx', 'apps/server/index.ts'], {
-  env: { ...process.env, PATH: dir, PORT: port, WALLPAPERDIVE_HOME: dir },
+  env: { ...isolatedEnv, PATH: dir, PORT: port, WALLPAPERDIVE_HOME: dir },
   stdio: ['ignore', 'pipe', 'inherit'],
 })
 try {

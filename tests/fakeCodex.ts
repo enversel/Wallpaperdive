@@ -2,15 +2,20 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // Used only on a private PATH. The fake never starts the installed CLI.
-export function installFake(dir: string, png: Buffer, opaque = png) {
+export function installCli(dir: string, script: string) {
   const win = process.platform === 'win32'
   const target = win ? join(dir, 'node_modules', '@openai', 'codex', 'bin') : dir
   mkdirSync(target, { recursive: true })
   if (win) writeFileSync(join(dir, 'codex.cmd'), 'exit 1')
   writeFileSync(
     join(target, win ? 'codex.js' : 'codex'),
-    `#!${process.execPath}
-const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert')
+    `#!${process.execPath}\n${script}`,
+    { mode: 0o755 },
+  )
+}
+
+export function installFake(dir: string, png: Buffer, opaque = png) {
+  installCli(dir, `const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert')
 const send=x=>console.log(JSON.stringify(x))
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
@@ -36,6 +41,13 @@ else if(args[0]==='app-server'){
    if(!text.includes('early-event'))reply({turn:{id:turnId}})
    const item={id:'image',type:'imageGeneration',status:'completed',result:'${png.toString('base64')}'}
    if(text.includes('opaque-test'))item.result='${opaque.toString('base64')}'
+   if(text.includes('delay-close')){
+     const cwd=process.cwd(), input=p.input[1].path
+     process.stdin.once('end',()=>setTimeout(()=>{
+       fs.writeFileSync(require('node:path').join(${JSON.stringify(dir)},'closed.json'),
+         JSON.stringify({cwd,attachment:fs.existsSync(input)}))
+     },150))
+   }
    if(text.includes('cancel'))return
    if(text.includes('path-only')){delete item.result;item.savedPath='../bad.png'}
    if(text.includes('saved-artifact')){
@@ -59,7 +71,5 @@ else if(args[0]==='app-server'){
  }
  })
 }
-`,
-    { mode: 0o755 },
-  )
+`)
 }
