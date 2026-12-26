@@ -24,7 +24,7 @@ const repair=join(dir,'repair.png');writeFileSync(repair,await sharp({create:{wi
 // no real subscription, external model, API key or external upload is used.
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
-writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const instruction=m.message.content[0].text;let result=${JSON.stringify(plan)};if(instruction.startsWith('You are a motion director')){const ctx=JSON.parse(instruction.slice(instruction.lastIndexOf('\\n')+1)),b=ctx.bones.find(x=>x.slots.some(s=>s.startsWith('tail')))||ctx.bones[1],a=ctx.animations.find(x=>x.name==='Idle');result={ops:[{op:'setKeys',bone:b.id,animation:a.id,property:'rotation',keys:[{time:0,value:b.rotation},{time:a.duration/2,value:b.rotation+12},{time:a.duration,value:b.rotation}]}]}}else if(!m.message.content.some(x=>x.type==='image'))throw Error('selected image missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(result)}));}`,{mode:0o755})
+writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const instruction=m.message.content[0].text;let result=${JSON.stringify(plan)};if(instruction.startsWith('You are a motion director')){const ctx=JSON.parse(instruction.slice(instruction.lastIndexOf('\\n')+1)),b=ctx.bones.find(x=>x.slots.some(s=>s.startsWith('tail')))||ctx.bones[1],a=ctx.animations[0];result={ops:[{op:'setKeys',bone:b.id,animation:a.id,property:'rotation',keys:[{time:0,value:b.rotation},{time:a.duration/2,value:b.rotation+12},{time:a.duration,value:b.rotation}]}]}}else if(!m.message.content.some(x=>x.type==='image'))throw Error('selected image missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(result)}));}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
 const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects')},stdio:['ignore','pipe','inherit']})
 try{
@@ -67,11 +67,41 @@ try{
  await click('다시 실행');await page.getByText('저장됨',{exact:true}).waitFor();await page.reload();await page.getByText(/OpenBone · dive-character/).first().waitFor();const restored=(await call('open',{id:projectId})).project
  assert(restored.layers.some((x:any)=>x.boneRig));const backup=await call('backup',{id:projectId,revision:restored.revision});const copy=(await call('import',backup));assert.deepEqual(copy.layers,restored.layers)
  await click('CLI 연결');await page.getByLabel('대화 제공자').selectOption('claude');await click('애니메이션');await page.getByLabel('OpenBone 모션 요청').fill('꼬리의 키프레임 각도를 조정해줘');await click('AI 뼈대·키프레임 제안');await page.getByAltText('수정 포즈').waitFor();await click('모션 수정 승인');await page.getByText('저장됨',{exact:true}).waitFor()
- const modified=(await call('open',{id:projectId})).project;assert.notDeepEqual(modified.layers.find((x:any)=>x.boneRig).boneRig.document,restored.layers.find((x:any)=>x.boneRig).boneRig.document)
+ const idleModified=(await call('open',{id:projectId})).project;assert.notDeepEqual(idleModified.layers.find((x:any)=>x.boneRig).boneRig.document,restored.layers.find((x:any)=>x.boneRig).boneRig.document)
+ await click('상호작용')
+ async function make(name:string,duration:string){
+   await page.getByLabel('새 애니메이션 이름').fill(name);await page.getByLabel('새 애니메이션 길이').fill(duration);await click('+ 애니메이션 추가')
+   const id=await page.getByLabel('대상 애니메이션').inputValue();assert(id.startsWith('wd_action_'))
+   await page.getByText('저장됨',{exact:true}).waitFor()
+   await page.getByLabel('OpenBone 모션 요청').fill(name+' 모션');await click('AI 뼈대·키프레임 제안')
+   await page.getByAltText('수정 포즈').waitFor();await click('모션 수정 승인');await page.getByText('저장됨',{exact:true}).waitFor()
+   return id
+ }
+ const cheer=await make('만세','2'),wave=await make('인사','1.2')
+ await click('+ 클릭 영역 추가');await page.getByLabel('클릭 영역 이름').fill('머리')
+ await page.getByLabel('클릭 애니메이션').selectOption(cheer);await page.getByLabel('클릭 영역 파트').selectOption('face')
+ await click('+ 클릭 영역 추가');await page.getByLabel('클릭 영역 이름').fill('꼬리')
+ await page.getByLabel('클릭 애니메이션').selectOption(wave);await page.getByLabel('클릭 영역 파트').selectOption('tail')
+ await page.getByText('저장됨',{exact:true}).waitFor()
+ const withZones=(await call('open',{id:projectId})).project
+ const zoneLayer=withZones.layers.find((l:any)=>l.boneRig)
+ assert.deepEqual(zoneLayer.rigClickRegions.map((r:any)=>[r.name,r.animation]),[['머리',cheer],['꼬리',wave]])
+ assert(zoneLayer.rigClickRegions[0].hx<zoneLayer.rigClickRegions[1].hx)
+ for(const id of [cheer,wave])assert(zoneLayer.boneRig.document.animations.find((a:any)=>a.id===id).timelines.length>0)
+ assert.deepEqual(zoneLayer.boneRig.document.animations.find((a:any)=>a.name==='Idle'),idleModified.layers.find((x:any)=>x.boneRig).boneRig.document.animations.find((a:any)=>a.name==='Idle'))
+ await click('선택한 애니메이션 삭제');await page.getByText('저장됨',{exact:true}).waitFor()
+ assert.equal((await call('open',{id:projectId})).project.layers.find((l:any)=>l.boneRig).rigClickRegions.length,1)
+ await click('실행 취소');await page.getByText('저장됨',{exact:true}).waitFor()
+ await page.reload();await page.getByText(/OpenBone · dive-character/).first().waitFor();await click('상호작용')
+ const modified=(await call('open',{id:projectId})).project
+ assert.deepEqual(modified.layers.find((l:any)=>l.boneRig).rigClickRegions,zoneLayer.rigClickRegions)
+ // Existing single-character HTML is kept; full export has the new click regions.
+ await click('애니메이션')
  const [review]=await Promise.all([page.waitForEvent('download'),click('캐릭터 단독 HTML 다운로드')]);assert.equal(review.suggestedFilename(),'OpenBone-character.html');assert.match(readFileSync((await review.path())!,'utf8'),/OpenBone and third-party license notices/)
  const exported=await call('export',{id:projectId,revision:modified.revision});const files=readdirSync(exported.dir)
  assert(files.includes('rig-textures.js')&&files.includes('LICENSES.txt')&&files.includes('index.html'));assert(!files.includes('project.json'))
  assert.doesNotMatch(readFileSync(join(exported.dir,'scene.js'),'utf8'),/fixture-claude|머리카락과 꼬리를|https?:|127\.0\.0\.1/)
+ assert.match(readFileSync(join(exported.dir,'scene.js'),'utf8'),/rigClickRegions/)
  const offline=await browser.newPage({viewport:{width:1920,height:1080},offline:true}),external:string[]=[],offlineErrors:string[]=[]
  offline.on('request',r=>{if(/^https?:/.test(r.url()))external.push(r.url())});offline.on('pageerror',e=>offlineErrors.push(e.message))
  await offline.addInitScript(()=>{(window as any).drawCount=0;const method=CanvasRenderingContext2D.prototype.drawImage;CanvasRenderingContext2D.prototype.drawImage=function(...args:any[]){(window as any).drawCount++;return Reflect.apply(method,this,args)}})

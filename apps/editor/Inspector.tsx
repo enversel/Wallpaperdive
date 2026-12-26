@@ -1,5 +1,5 @@
 import { Parts } from './Parts'
-import { DiveButton, BoneControls } from './Dive'
+import { DiveButton, BoneControls, RigMotions, RigClickRegions } from './Dive'
 import { Cutout } from './Cutout'
 import { Simulate } from './Simulate'
 import { useState } from 'react'
@@ -143,7 +143,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           <MousePointerClick />
           마우스 반응
         </h3>
-        {l.boneRig&&<p>OpenBone 상태머신: Idle → Hover → React → Recover. 캐릭터 위에 커서를 올리거나 클릭해 테스트하세요. 자동 반응은 Dive 리깅 옵션에서 수정할 수 있습니다.</p>}
+        {l.boneRig&&<><RigMotions s={s} l={l}/><RigClickRegions s={s} l={l}/><h4>기존 효과 (선택)</h4></>}
         <Options
           label="트리거"
           value={l.trigger}

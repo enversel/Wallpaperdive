@@ -71,6 +71,11 @@ export const boneRig = z.strictObject({
     c.addIssue({code:'custom',message:'OpenBone 장면 형식 또는 크기 제한'})
 })
 export type BoneRig = z.infer<typeof boneRig>
+export const rigClickRegion=z.strictObject({
+  id:uid,name:z.string().trim().min(1).max(80),animation:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),
+  area:z.enum(['rect','circle']),hx:unit,hy:unit,hw:num(.01,1),hh:num(.01,1),cooldown:num(0,30),
+})
+export type RigClickRegion=z.infer<typeof rigClickRegion>
 export const layer = z.strictObject({
   id: uid,
   name: z.string().max(80),
@@ -85,6 +90,7 @@ export const layer = z.strictObject({
     .optional(),
   color,
   boneRig: boneRig.optional(),
+  rigClickRegions:z.array(rigClickRegion).max(16).optional(),
   visible: flag,
   locked: flag,
   pose,
@@ -173,6 +179,11 @@ export const project = z
     for (const l of p.layers) {
       const a = p.assets.find((a) => a.id === l.assetId)
       if (l.assetId && !a) error('연결된 이미지가 없습니다')
+      if(l.rigClickRegions?.length){
+        const clips=l.boneRig?.document.animations
+        if(!l.boneRig||!Array.isArray(clips)||new Set(l.rigClickRegions.map(r=>r.id)).size!==l.rigClickRegions.length||
+          l.rigClickRegions.some(r=>!clips.some(a=>a&&typeof a==='object'&&'id' in a&&a.id===r.animation)))error('OpenBone 클릭 영역 참조 오류')
+      }
       if (l.boneRig) {
         if (!a || l.rig || l.frames !== 1 || l.boneRig.width !== a.width || l.boneRig.height !== a.height ||
             l.boneRig.parts.some(part=>!p.assets.some(x=>x.id===part.assetId && x.width===part.box.width && x.height===part.box.height)))

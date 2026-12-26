@@ -7,6 +7,7 @@ import sharp from 'sharp'
 import {newLayer, type BoneRig} from '../packages/schema.ts'
 import {fixture} from './openbone-fixture.ts'
 import {renderRigPreview} from '../apps/server/openbone.ts'
+import {createRigClip} from '../packages/rig-clips.ts'
 
 const dir=fs.mkdtempSync(join(tmpdir(),'dive-test-'))
 process.env.WALLPAPERDIVE_HOME=dir
@@ -24,6 +25,15 @@ test('AI rig edit broker applies real OpenBone keys, rejects invalid references/
  assert.throws(()=>applyRigProposal(rig,{ops:[{...input.ops[0],keys:[{time:0,value:bone.rotation+900}]}]}))
  assert.throws(()=>applyRigProposal(rig,{ops:[{...input.ops[0],keys:[{time:idle.duration+1,value:bone.rotation}]}]}))
  assert.throws(()=>applyRigProposal(rig,{ops:[{...input.ops[0],script:'outside'}]}))
+ const custom=createRigClip(rig.document,rig.assetIds,'만세',2,'wd_action_test')
+ const customRig={...rig,document:custom.document as unknown as Record<string,unknown>}
+ assert.throws(()=>applyRigProposal(customRig,input,custom.id),/선택한 애니메이션/)
+ assert.throws(()=>applyRigProposal(customRig,{ops:[{op:'pose',bone:bone.id,property:'rotation',value:bone.rotation+5}]},custom.id))
+ const selectedInput={ops:[{...input.ops[0],animation:custom.id,keys:[{time:0,value:bone.rotation},{time:1,value:bone.rotation+25},{time:2,value:bone.rotation}]}]}
+ const changed=applyRigProposal(customRig,selectedInput,custom.id)
+ assert.deepEqual(changed.animations.find(a=>a.id===idle.id),f.document.animations.find(a=>a.id===idle.id))
+ assert.notDeepEqual(await renderRigPreview(custom.document,f.pngs,1,custom.id),await renderRigPreview(changed,f.pngs,1,custom.id))
+
 })
 test('AI restoration staged result is retained before approval, applied only inside accepted mask with provider provenance; no-Codex save/export',async(t)=>{
  const old=process.env.WALLPAPERDIVE_HOME,oldKey=process.env.WALLPAPERDIVE_IMAGE_KEY,originalFetch=globalThis.fetch

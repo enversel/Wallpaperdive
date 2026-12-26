@@ -4,6 +4,9 @@ import sharp from 'sharp'
 import { createRig, exportRigHtml, renderRigPreview } from '../apps/server/openbone'
 import { fixture } from './openbone-fixture'
 import { instantiateRig, validateRigDocument } from '../packages/openbone-runtime'
+import {createRigClip,deleteRigClip,clipTrigger,playableClips,setRigClipKey} from '../packages/rig-clips'
+import {findRigClickRegion} from '../packages/renderer'
+import type {RigClickRegion} from '../packages/schema'
 test('native OpenBone weighted rig, local PNG rendering and movement',async()=>{
  const {document,manifest,preview,pngs}=await fixture()
  assert.equal(document.format,'openbone')
@@ -76,4 +79,41 @@ test('rigging preserves small detached alpha details with native grid fallback',
  const slot=manifest.roles.find(r=>r.part===hair.id)!.slot
  const mesh=Object.values(document.skeleton.skins[0].attachments[slot])[0]
  assert.ok(mesh.type==='mesh'&&mesh.uvs.some((v,i)=>i%2===0&&v===1&&mesh.uvs[i+1]===1))
+})
+
+test('two named native clips enter their own states and return to base; overlap and bounds deterministic',async()=>{
+ const {document,pngs}=await fixture(),ids=[...pngs.keys()],before=JSON.stringify(document)
+ const a=createRigClip(document,ids,'만세',2,'wd_action_cheer')
+ const b=createRigClip(a.document,ids,'인사',1.2,'wd_action_wave')
+ assert.equal(JSON.stringify(document),before,'never mutate previously approved document')
+ assert.deepEqual(playableClips(b.document).map(v=>v.name),['React','만세','인사'])
+ const root=b.document.skeleton.bones[0]
+ const edited=setRigClipKey(b.document,ids,a.id,root.id,'rotation',.4,root.rotation+20)
+ assert.equal(edited.animations.find(v=>v.id===a.id)!.timelines[0].keys[0].value,root.rotation+20)
+ assert.deepEqual(edited.animations.find(v=>v.id===b.id),b.document.animations.find(v=>v.id===b.id))
+ assert.throws(()=>setRigClipKey(b.document,ids,a.id,root.id,'rotation',3,10))
+ assert.throws(()=>createRigClip(b.document,ids,'만세',2))
+ assert.throws(()=>createRigClip(b.document,ids,'invalid',13))
+ const zone=(name:string,clip:string,hx:number,hy:number,hw=.2,hh=.2):RigClickRegion=>({id:crypto.randomUUID(),name,animation:clip,area:'circle',hx,hy,hw,hh,cooldown:.4})
+ const head=zone('head',a.id,.5,.25),hand=zone('hand',b.id,.75,.6)
+ assert.equal(findRigClickRegion([head,hand],.5,.25)?.animation,a.id)
+ assert.equal(findRigClickRegion([head,hand],.75,.6)?.animation,b.id)
+ assert.equal(findRigClickRegion([head,hand],.9,.9),undefined)
+ assert.equal(findRigClickRegion([head,{...hand,hx:.5,hy:.25}],.5,.25)?.id,hand.id)
+ const player=instantiateRig(b.document,ids),state=()=>Object.values(player.stateMachine!.activeStates)[0]
+ player.stateMachine!.setBool('hovered',true)
+ player.stateMachine!.fire(clipTrigger(a.id));player.advance(.05)
+ assert.equal(state(),clipTrigger(a.id),'custom trigger before simultaneous hover')
+ for(let i=0;i<150;i++)player.advance(1/60)
+ assert.equal(state(),'Hover')
+ player.stateMachine!.fire(clipTrigger(b.id));player.advance(.05)
+ assert.equal(state(),clipTrigger(b.id))
+ player.stateMachine!.setBool('hovered',false)
+ for(let i=0;i<100;i++)player.advance(1/60)
+ assert.equal(state(),'Idle');player.dispose()
+ const removed=deleteRigClip(b.document,ids,a.id)
+ assert.deepEqual(playableClips(removed).map(v=>v.name),['React','인사'])
+ assert.throws(()=>deleteRigClip(b.document,ids,b.document.animations[0].id))
+ const tampered=structuredClone(b.document);tampered.stateMachines[0].layers[0].states.find(s=>s.animation===a.id)!.onComplete=undefined
+ assert.throws(()=>validateRigDocument(tampered,ids))
 })

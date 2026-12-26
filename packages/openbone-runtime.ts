@@ -5,6 +5,7 @@ import { OpenBoneInstance } from '@openbone/runtime'
 import { CanvasRenderer } from '@openbone/render-canvas'
 import { WebGLRenderer } from '@openbone/render-webgl'
 import { validateRigDocument } from './openbone-contract'
+import {clipTrigger,playableClips} from './rig-clips'
 export {validateRigDocument,OPENBONE_VERSION} from './openbone-contract'
 
 type PointerType='move'|'down'|'up'
@@ -29,6 +30,7 @@ export interface RigPlayer{
  pointer(type:PointerType,x:number,y:number):void
  setHover(value:boolean):void
  click():void
+ playClip(animation:string):boolean
  resize(width:number,height:number):void
  pause():void
  resume():void
@@ -108,7 +110,7 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
     // Gate pointer gestures before forwarding to native listeners, not just manual click().
     // Always release a forwarded press, even if another gesture fired during the hold.
     if(e.type==='down'){
-     if(acceptedDown||elapsed-lastClick<.4||Object.values(player.states).some(s=>s==='React'||s==='Recover'))continue
+     if(acceptedDown||elapsed-lastClick<.4||Object.values(player.states).some(s=>s!=='Idle'&&s!=='Hover'))continue
      acceptedDown=true
     }
     if(e.type==='up'){
@@ -136,8 +138,15 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
   },
   setHover(value){if(!disposed&&!paused)instance.stateMachine?.setBool('hovered',value)},
   click(){
-   if(disposed||paused||elapsed-lastClick<.4||Object.values(player.states).some(s=>s==='React'||s==='Recover'))return
+   if(disposed||paused||elapsed-lastClick<.4||Object.values(player.states).some(s=>s!=='Idle'&&s!=='Hover'))return
    lastClick=elapsed;instance.stateMachine?.fire('interact')
+  },
+  playClip(animation){
+   const clip=playableClips(doc).find(a=>a.id===animation)
+   if(!clip||disposed||paused||elapsed-lastClick<.4||Object.values(player.states).some(s=>s!=='Idle'&&s!=='Hover'))return false
+   lastClick=elapsed
+   instance.stateMachine?.fire(clip.name==='React'?'interact':clipTrigger(clip.id))
+   return true
   },
   resize(width,height){
    if(disposed||!Number.isFinite(width)||!Number.isFinite(height))return

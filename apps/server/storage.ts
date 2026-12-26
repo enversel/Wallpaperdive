@@ -4,6 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import sharp from 'sharp'
 import { validateRigDocument } from '../../packages/openbone-contract.ts'
+import {playableClips} from '../../packages/rig-clips.ts'
 import {
   asset,
   hash,
@@ -88,6 +89,7 @@ export function validateProjectRigs(p:Project) {
     try{
       const d=validateRigDocument(rig.document,rig.assetIds)
       if(d.width!==rig.width||d.height!==rig.height||!d.stateMachines.some(m=>m.name===rig.stateMachine))throw Error('rig artboard or state machine mismatch')
+      if(layer.rigClickRegions?.some(r=>!playableClips(d).some(a=>a.id===r.animation)))throw Error('unplayable click animation')
       const ids=new Set(d.images.map(a=>a.src))
       if(ids.size!==rig.assetIds.length||rig.assetIds.some(id=>!ids.has(id))||d.images.some(a=>!p.assets.some(x=>x.id===a.src&&x.width===a.width&&x.height===a.height)))throw Error('rig texture metadata mismatch')
     }catch(error){throw new Problem('OpenBone 데이터 검증 실패 · '+(error as Error).message.slice(0,180))}
@@ -301,7 +303,7 @@ export function exportScene(p: Project) {
   const { layers, background, effects, properties, duration, loop, fit } = p
   const visible = layers.flatMap(({ name, locked, ...l }, i) =>
     l.visible && (!l.rig || layers.find((x) => x.id === l.rig!.parent)?.visible)
-      ? [{ ...l, boneRig:l.boneRig?.enabled?{...l.boneRig,parts:[],plan:undefined}:undefined, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
+      ? [{ ...l, boneRig:l.boneRig?.enabled?{...l.boneRig,parts:[],plan:undefined}:undefined, rigClickRegions:l.boneRig?.enabled?l.rigClickRegions:undefined, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
       : [],
   )
   const scene = {

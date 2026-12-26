@@ -10,9 +10,16 @@ import { pathToFileURL } from 'node:url'
 import { fixture } from './openbone-fixture'
 import { exportRigHtml } from '../apps/server/openbone'
 import type { RigPlayer } from '../packages/openbone-runtime'
+import {createRigClip,clipTrigger} from '../packages/rig-clips'
+import {newLayer,blank,type Project} from '../packages/schema'
+import {DocumentStore} from '@openbone/core'
 declare global { interface Window { rig:RigPlayer; rigError?:string } }
-const {document:rigDoc,pngs}=await fixture()
-const bundle=await build({stdin:{contents:"import {loadRig} from './packages/openbone-runtime';window.loadRig=loadRig",resolveDir:process.cwd()},bundle:true,platform:'browser',target:'chrome100',write:false})
+const f=await fixture(),{document:rigDoc,pngs}=f
+const a=createRigClip(rigDoc,[...pngs.keys()],'Cheer',1.2,'wd_action_cheer'),b=createRigClip(a.document,[...pngs.keys()],'Wave',.75,'wd_action_wave')
+const store=new DocumentStore(b.document),root=store.doc.skeleton.bones[0]
+for(const [id,duration,delta] of [[a.id,1.2,15],[b.id,.75,-15]] as const)store.apply('setKeys',{animation:id,target:'bone',id:root.id,property:'x',keys:[{time:0,value:root.x},{time:duration/2,value:root.x+delta},{time:duration,value:root.x}],replace:true})
+const customDoc=store.doc
+const bundle=await build({stdin:{contents:"import {loadRig} from './packages/openbone-runtime';window.loadRig=loadRig;import {setRigLoader} from './packages/renderer';import {bootWallpaper} from './packages/wallpaper-host';window.startHost=()=>{setRigLoader(async (...args)=>window.rig=await loadRig(...args));bootWallpaper()}",resolveDir:process.cwd()},bundle:true,platform:'browser',target:'chrome100',write:false})
 const dir=await mkdtemp(join(tmpdir(),'wd-bone-browser-'))
 try{
  for(const [id,png] of pngs)await writeFile(join(dir,id),png)
@@ -22,6 +29,15 @@ try{
  window.loadRig(${JSON.stringify(rigDoc)},id=>images[id]).then(rig=>window.rig=rig,e=>window.rigError=String(e))
  </script>`)
  await writeFile(join(dir,'standalone.html'),await exportRigHtml(rigDoc,pngs))
+ const rigLayer=newLayer();rigLayer.pose.scale=1;rigLayer.assetId=f.parts[0].asset.id
+ const scene={...blank('region test'),schemaVersion:2,fit:'stretch',effects:{...blank('region test').effects,weather:'off',clock:false},layers:[{
+  ...rigLayer,boneRig:{engine:'openbone',engineVersion:'0.6.0',width:120,height:120,assetIds:[...pngs.keys()],document:customDoc,stateMachine:'Character',enabled:true,parts:[]},
+  rigClickRegions:[{id:crypto.randomUUID(),name:'Head',animation:a.id,area:'circle',hx:.5,hy:.25,hw:.2,hh:.2,cooldown:3},{id:crypto.randomUUID(),name:'Hand',animation:b.id,area:'rect',hx:.75,hy:.6,hw:.2,hh:.2,cooldown:.4}]
+ }]} as unknown as Project
+ await writeFile(join(dir,'host.html'),`<!doctype html><style>body{margin:0}canvas{display:block}</style><canvas></canvas><script src="./runtime.js"></script><script>
+ window.scene=${JSON.stringify(scene)};window.rigTextures=${JSON.stringify(Object.fromEntries([...pngs].map(([id,png])=>[id,'data:image/png;base64,'+png.toString('base64')])))};window.startHost()
+ </script>`)
+
  for(const disabled of [false,true]){
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),args:disabled?['--disable-webgl']:['--enable-unsafe-swiftshader']})
   try{
@@ -62,6 +78,20 @@ try{
    assert.deepEqual(moved,{hover:'Hover',react:'React',idle:'Idle',seekState:'Idle',size:[240,180],ready:false})
    assert.deepEqual(external,[]);assert.deepEqual(errors,[])
    console.log('Offline host runtime:',initial.backend,'passed')
+   await page.setViewportSize({width:400,height:400});await page.goto(pathToFileURL(join(dir,'host.html')).href)
+   await page.waitForFunction(()=>window.rig?.ready);await page.waitForTimeout(150)
+   const state=()=>page.evaluate(()=>Object.values(window.rig.states)[0])
+   await page.mouse.click(200,100)
+   await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(a.id))
+   await page.mouse.click(300,240);assert.equal(await state(),clipTrigger(a.id),'running clip cannot be interrupted')
+   await page.waitForFunction(()=>['Idle','Hover'].includes(Object.values(window.rig.states)[0]??''))
+   await page.mouse.click(200,100);await page.waitForTimeout(120);assert.ok(['Idle','Hover'].includes((await state())??''),'head region cooldown prevents repeat')
+   await page.mouse.click(300,240);await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(b.id))
+   await page.waitForFunction(()=>['Idle','Hover'].includes(Object.values(window.rig.states)[0]??''))
+   await page.mouse.click(20,20);await page.waitForTimeout(120);assert.ok(['Idle','Hover'].includes((await state())??''),'unmapped region has no reaction')
+   assert.deepEqual(external,[]);assert.deepEqual(errors,[])
+   console.log('Offline host left-click zones, independent cooldown, two custom native clips and return passed',initial.backend)
+
    if(!disabled){
     await page.goto(pathToFileURL(join(dir,'standalone.html')).href)
     const canvas=page.locator('canvas').first()

@@ -3,12 +3,13 @@ import { createPortal } from 'react-dom'
 import { WandSparkles, X } from 'lucide-react'
 import { semanticPlan, decompositionRoles, type SemanticPlan,type SemanticPart,type SemanticPoint } from '../../packages/decomposition'
 import { guides } from '../../packages/parts'
-import { project, type Asset,type BoneRig,type Layer,type Project,type Effects } from '../../packages/schema'
+import { project, type Asset,type BoneRig,type Layer,type Project,type Effects,type RigClickRegion } from '../../packages/schema'
 import { render } from '../../packages/renderer'
 import { validateRigDocument } from '../../packages/openbone-runtime'
 import type { DecompositionView } from '../server/decomposition'
 import { api, post, locationOf, type Studio } from './studio'
-import { Check, Icon } from './controls'
+import { Check, Icon,Field } from './controls'
+import {createRigClip,deleteRigClip,MAX_CUSTOM_CLIPS,isCustomClip,playableClips,setRigClipKey,type ClipProperty} from '../../packages/rig-clips'
 
 type Motion={idleDuration:number;sway:number;blink:boolean;reaction:boolean}
 type RigDraft={job:string;bone:BoneRig;stats:Record<string,number>;warnings:string[]}
@@ -22,7 +23,7 @@ function replaceRig(p:Project,l:Layer,bone:BoneRig,assets:Asset[],effect?:Partia
  // Keep the original image and create one independently movable character group.
  // Re-editing an approved rig replaces only that group, not the original layer.
  const id=l.boneRig?l.id:crypto.randomUUID()
- const rigLayer:Layer={...l,id,name:l.boneRig?l.name:'OpenBone · '+l.name.slice(0,65),boneRig:bone,rig:undefined,visible:true,frames:1,columns:1,gap:0,motion:'none',trigger:'off',keys:l.keys.map(k=>({...k,frame:0})),pose:{...l.pose,frame:0}}
+ const rigLayer:Layer={...l,id,name:l.boneRig?l.name:'OpenBone · '+l.name.slice(0,65),boneRig:bone,rigClickRegions:undefined,rig:undefined,visible:true,frames:1,columns:1,gap:0,motion:'none',trigger:'off',keys:l.keys.map(k=>({...k,frame:0})),pose:{...l.pose,frame:0}}
  const layers=p.layers.flatMap(v=>v.id===l.id ? l.boneRig?[rigLayer]:[{...l,visible:false},rigLayer] : [v])
  return {next:project.parse({...p,schemaVersion:2,assets:[...all.values()],layers,effects:{...p.effects,...effect}}),id}
 }
@@ -32,12 +33,13 @@ function RigPreview({scene,src}:{scene:Project,src:(id:string)=>string}){
  function pointer(e:React.MouseEvent<HTMLCanvasElement>,click=false){const c=e.currentTarget,r=c.getBoundingClientRect();player.current?.pointer((e.clientX-r.left)*c.width/r.width,(e.clientY-r.top)*c.height/r.height,click)}
  return <canvas ref={canvas} width={768} height={432} aria-label="OpenBone 반응형 미리보기" onMouseMove={e=>pointer(e)} onClick={e=>pointer(e,true)} onMouseLeave={()=>player.current?.pointer(-100,-100)}/>
 }
+function hasCustomRig(l:Layer){const a=l.boneRig?.document.animations;return !!l.rigClickRegions?.length||Array.isArray(a)&&a.some(v=>v&&typeof v==='object'&&'id'in v&&typeof v.id==='string'&&v.id.startsWith('wd_action_'))}
 export function DiveButton({s,a,l}:{s:Studio,a:Asset,l:Layer}){
  const [show,setShow]=useState(false),[brief,setBrief]=useState('')
- useEffect(()=>{if(s.diveIntent?.layerId===l.id&&!l.locked){setBrief(s.diveIntent.brief);setShow(true);s.setDiveIntent(undefined)}},[s.diveIntent,l.id,l.locked])
+ useEffect(()=>{if(s.diveIntent?.layerId===l.id&&!l.locked){if(!hasCustomRig(l)||confirm('재리깅하면 사용자 애니메이션과 클릭 영역이 초기화됩니다. 계속할까요?')){setBrief(s.diveIntent.brief);setShow(true)}s.setDiveIntent(undefined)}},[s.diveIntent,l.id,l.locked])
  if(l.rig||l.locked||l.frames!==1||s.p.layers.some(x=>x.rig?.parent===l.id))return null
  if(a.category!=='캐릭터'&&!l.boneRig)return null
- return <><button className="outline wide" onClick={()=>{setBrief('');setShow(true)}}><WandSparkles/>{l.boneRig?'Dive 리깅 다시 편집':'Dive 자동 리깅'}</button>{show&&createPortal(<DiveWorkshop s={s} a={a} l={l} initialBrief={brief} close={()=>setShow(false)}/>,document.body)}</>
+ return <><button className="outline wide" onClick={()=>{if(hasCustomRig(l)&&!confirm('재리깅하면 사용자 애니메이션과 클릭 영역이 초기화됩니다. 계속할까요?'))return;setBrief('');setShow(true)}}><WandSparkles/>{l.boneRig?'Dive 리깅 다시 편집':'Dive 자동 리깅'}</button>{show&&createPortal(<DiveWorkshop s={s} a={a} l={l} initialBrief={brief} close={()=>setShow(false)}/>,document.body)}</>
 }
 function DiveWorkshop({s,a,l,initialBrief,close}:{s:Studio,a:Asset,l:Layer,initialBrief:string,close:()=>void}){
  const [base]=useState(s.data.current),[brief,setBrief]=useState(initialBrief),[parts,setParts]=useState<SemanticPart[]>(()=>l.boneRig?.plan?.parts??[])
@@ -124,14 +126,93 @@ function DiveWorkshop({s,a,l,initialBrief,close}:{s:Studio,a:Asset,l:Layer,initi
 }
 
 export function BoneControls({s,l}:{s:Studio,l:Layer}){
- const rig=l.boneRig,[selected,setSelected]=useState(''),[exporting,setExporting]=useState(false),[requestText,setRequestText]=useState(''),[working,setWorking]=useState(false)
- const [proposal,setProposal]=useState<{base:BoneRig;baseProject:Project;document:Record<string,unknown>;original:string;preview:string;proposal:unknown;time:number}>()
+ const rig=l.boneRig,[selected,setSelected]=useState(''),[exporting,setExporting]=useState(false)
  if(!rig)return null
  let doc:ReturnType<typeof validateRigDocument>;try{doc=validateRigDocument(rig.document,rig.assetIds)}catch{return <p className="warn">리깅 형식을 다시 확인하세요.</p>}
  const bone=doc.skeleton.bones.find(x=>x.id===selected)||doc.skeleton.bones[0]
  function editBone(field:'x'|'y'|'rotation',value:number){if(!bone||!Number.isFinite(value)||Math.abs(value)>10000)return;try{const d=structuredClone(doc),b=d.skeleton.bones.find(x=>x.id===bone.id)!;b[field]=value;validateRigDocument(d,rig!.assetIds);s.edit({boneRig:{...rig!,document:d as unknown as Record<string,unknown>}},l.id,'bone-'+bone.id+'-'+field)}catch(e){s.report(e)}}
- const textReady=!!s.activeProvider?.ready&&s.activeProvider.capabilities.text==='ready'&&s.provider!=='mock'&&s.provider!=='manual'
- async function propose(){if(!textReady||!requestText.trim()||!rig)return;if(!confirm(s.provider+'에 현재 뼈대와 타임라인 데이터 및 요청 문구를 전송합니다. 그림 파일은 전송하지 않습니다.'))return;setWorking(true);setProposal(undefined);const baseProject=s.data.current;try{const result=await api('dive/rig-edit',{...(await s.flush()),layer:l.id,provider:s.provider,model:s.model,effort:s.effort,prompt:requestText,confirmed:true});validateRigDocument(result.document,rig.assetIds);setProposal({base:rig,baseProject,...result})}catch(e){s.report(e)}finally{setWorking(false)}}
  async function exportHtml(){setExporting(true);try{const res=await post('dive/standalone',{...(await s.flush()),layer:l.id});if(!res.ok)throw Error((await res.json()).error);const u=URL.createObjectURL(await res.blob()),link=document.createElement('a');link.href=u;link.download='OpenBone-character.html';link.click();setTimeout(()=>URL.revokeObjectURL(u),1000)}catch(e){s.report(e)}finally{setExporting(false)}}
- return <><h4>OpenBone 2D 리깅</h4><button className="outline wide" disabled={exporting} onClick={exportHtml}>캐릭터 단독 HTML 다운로드</button><p>단독 검수용 HTML입니다. 전체 월페이퍼는 상단 내보내기로 제작합니다.</p><Check text="메쉬 애니메이션 켜기" value={rig.enabled} set={enabled=>s.edit({boneRig:{...rig,enabled}})}/><p>{doc.skeleton.bones.length}개 뼈대 · {doc.animations.length}개 애니메이션 · {rig.stateMachine}</p><label className="row">뼈대<select aria-label="OpenBone 뼈대" value={bone?.id||''} onChange={e=>setSelected(e.target.value)}>{doc.skeleton.bones.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>{bone&&(['x','y','rotation'] as const).map(field=><label key={field} className="row">{field}<input type="number" min={-10000} max={10000} step={.5} value={bone[field]} onChange={e=>editBone(field,+e.target.value)}/></label>)}<p>뼈대의 기본 pose를 편집합니다. 재리깅 시 자동으로 다시 계산되며 이전 버전은 실행 취소/백업으로 복원할 수 있습니다.</p><h4>AI OpenBone 모션 수정</h4><p>{s.provider} · 검증된 뼈대/키프레임 명령만 사용</p><textarea aria-label="OpenBone 모션 요청" maxLength={4000} value={requestText} onChange={e=>setRequestText(e.target.value)} placeholder="예: 꼬리 흔들림을 더 부드럽게 바꿔줘"/><button className="outline wide" disabled={!textReady||working||!requestText.trim()||l.locked} onClick={propose}>{working?'AI 모션 계산 중':'AI 뼈대·키프레임 제안'}</button>{proposal&&<div className="result"><p>{proposal.time.toFixed(2)}초 동일 프레임 비교</p><div className="pair"><img alt="기존 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.original}/><img alt="수정 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.preview}/></div><details><summary>OpenBone 명령</summary><code>{JSON.stringify(proposal.proposal,null,2)}</code></details><button className="primary" disabled={proposal.base!==rig||proposal.baseProject!==s.data.current||l.locked} onClick={()=>{s.edit({boneRig:{...rig,document:proposal.document}},l.id);setProposal(undefined)}}>모션 수정 승인</button><button onClick={()=>setProposal(undefined)}>거절</button></div>}</>
+ return <>
+  <h4>OpenBone 2D 리깅</h4><button className="outline wide" disabled={exporting} onClick={exportHtml}>캐릭터 단독 HTML 다운로드</button>
+  <p>단독 검수용 HTML입니다. 사용자 클릭 영역은 전체 월페이퍼 내보내기에서 작동합니다.</p>
+  <Check text="메쉬 애니메이션 켜기" value={rig.enabled} set={enabled=>s.edit({boneRig:{...rig,enabled}})}/>
+  <p>{doc.skeleton.bones.length}개 뼈대 · {doc.animations.length}개 애니메이션 · {rig.stateMachine}</p>
+  <label className="row">뼈대<select aria-label="OpenBone 뼈대" value={bone?.id||''} onChange={e=>setSelected(e.target.value)}>{doc.skeleton.bones.map(b=><option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
+  {bone&&(['x','y','rotation'] as const).map(field=><label key={field} className="row">{field}<input type="number" min={-10000} max={10000} step={.5} value={bone[field]} onChange={e=>editBone(field,+e.target.value)}/></label>)}
+  <p>뼈대의 기본 pose를 편집합니다. 재리깅 시 자동으로 다시 계산되며 사용자 애니메이션과 클릭 연결은 초기화됩니다. 실행 취소/백업으로 복원할 수 있습니다.</p>
+  <RigMotions s={s} l={l}/>
+ </>
+}
+export function RigMotions({s,l}:{s:Studio,l:Layer}){
+ const rig=l.boneRig,[choice,choose]=useState(''),[newName,setNewName]=useState(''),[duration,setDuration]=useState(2)
+ const [requestText,setRequestText]=useState(''),[working,setWorking]=useState(false)
+ const [manualBone,chooseManualBone]=useState(''),[manualProperty,chooseManualProperty]=useState<ClipProperty>('rotation'),[keyTime,setKeyTime]=useState(0),[keyValue,setKeyValue]=useState<number|undefined>()
+ const [proposal,setProposal]=useState<{base:BoneRig;baseProject:Project;document:Record<string,unknown>;original:string;preview:string;proposal:unknown;time:number}>()
+ if(!rig)return null
+ let doc:ReturnType<typeof validateRigDocument>;try{doc=validateRigDocument(rig.document,rig.assetIds)}catch{return <p className="warn">리깅 형식을 다시 확인하세요.</p>}
+ const clip=doc.animations.find(a=>a.id===choice)??doc.animations.find(a=>a.name==='Idle')??doc.animations[0]
+ const manual=doc.skeleton.bones.find(b=>b.id===manualBone)??doc.skeleton.bones[0]
+ const textReady=!!s.activeProvider?.ready&&s.activeProvider.capabilities.text==='ready'&&s.provider!=='mock'&&s.provider!=='manual'
+ const limit=doc.animations.filter(isCustomClip).length>=MAX_CUSTOM_CLIPS
+ function add(){try{const result=createRigClip(rig!.document,rig!.assetIds,newName,duration);s.edit({boneRig:{...rig!,document:result.document as unknown as Record<string,unknown>}},l.id);choose(result.id);setNewName('');setProposal(undefined)}catch(e){s.report(e)}}
+ function remove(){if(!isCustomClip(clip)||!confirm('이 애니메이션과 연결된 클릭 영역을 삭제할까요? 실행 취소로 복구할 수 있습니다.'))return;try{const document=deleteRigClip(rig!.document,rig!.assetIds,clip.id);s.edit({boneRig:{...rig!,document:document as unknown as Record<string,unknown>},rigClickRegions:l.rigClickRegions?.filter(r=>r.animation!==clip.id)},l.id);choose('');setProposal(undefined)}catch(e){s.report(e)}}
+ async function propose(){
+  if(!textReady||!requestText.trim()||!rig||working||l.locked)return
+  if(!confirm(s.provider+'에 현재 뼈대와 선택한 모션 타임라인 및 요청 문구를 전송합니다. 그림 파일은 전송하지 않습니다.'))return
+  setWorking(true);setProposal(undefined);const baseProject=s.data.current
+  try{const result=await api('dive/rig-edit',{...(await s.flush()),layer:l.id,provider:s.provider,model:s.model,effort:s.effort,animation:clip.id,prompt:requestText,confirmed:true});validateRigDocument(result.document,rig.assetIds);setProposal({base:rig,baseProject,...result})}catch(e){s.report(e)}finally{setWorking(false)}
+ }
+ function previewClip(){if(!s.renderer.current?.testRigClip(l.id,clip.id))s.report(Error('캐릭터 레이어를 활성화하고 재생 상태에서 현재 반응이 끝난 후 다시 시도하세요.'))}
+ return <>
+  <h4>애니메이션 라이브러리</h4>
+  <label className="row">이름<input aria-label="새 애니메이션 이름" maxLength={80} value={newName} placeholder="예: 만세" onChange={e=>setNewName(e.target.value)}/></label>
+  <label className="row">길이 (초)<input aria-label="새 애니메이션 길이" type="number" min={.2} max={12} step={.1} value={duration} onChange={e=>setDuration(+e.target.value)}/></label>
+  <button className="outline wide" disabled={!newName.trim()||limit||l.locked||working} onClick={add}>+ 애니메이션 추가</button>
+  <label className="row">대상 애니메이션<select aria-label="대상 애니메이션" disabled={working} value={clip.id} onChange={e=>{choose(e.target.value);setProposal(undefined)}}>{doc.animations.map(a=><option key={a.id} value={a.id}>{a.name} · {a.duration}초</option>)}</select></label>
+  <p>{doc.animations.filter(isCustomClip).length}/{MAX_CUSTOM_CLIPS}개 사용자 모션 · {clip.timelines.length}개 타임라인</p>
+  {playableClips(doc).some(a=>a.id===clip.id)&&<button className="outline wide" onClick={previewClip}>선택한 애니메이션 재생</button>}
+  {isCustomClip(clip)&&<button className="outline wide" disabled={l.locked||working} onClick={remove}>선택한 애니메이션 삭제</button>}
+  <details><summary>수동 키프레임 편집 (AI 없이)</summary>
+   <label className="row">뼈대<select aria-label="수동 키프레임 뼈대" value={manual.id} onChange={e=>{chooseManualBone(e.target.value);setKeyValue(undefined)}}>{doc.skeleton.bones.map(b=><option key={b.id} value={b.id}>{b.name} · {doc.skeleton.slots.filter(s=>s.bone===b.id).map(s=>s.name).join(', ')}</option>)}</select></label>
+   <label className="row">속성<select aria-label="수동 키프레임 속성" value={manualProperty} onChange={e=>{chooseManualProperty(e.target.value as ClipProperty);setKeyValue(undefined)}}>{(['rotation','x','y','scaleX','scaleY'] as const).map(k=><option key={k} value={k}>{k}</option>)}</select></label>
+   <label className="row">시간(초)<input aria-label="수동 키프레임 시간" type="number" min={0} max={clip.duration} step={.05} value={keyTime} onChange={e=>setKeyTime(+e.target.value)}/></label>
+   <label className="row">절대값<input aria-label="수동 키프레임 값" type="number" step={.1} value={keyValue??manual[manualProperty]} onChange={e=>setKeyValue(+e.target.value)}/></label>
+   <button className="outline wide" disabled={l.locked||working} onClick={()=>{try{const document=setRigClipKey(rig.document,rig.assetIds,clip.id,manual.id,manualProperty,keyTime,keyValue??manual[manualProperty]);s.edit({boneRig:{...rig,document:document as unknown as Record<string,unknown>}},l.id);setProposal(undefined)}catch(e){s.report(e)}}}>키프레임 추가·갱신</button>
+   <p>동일 시간 키는 교체됩니다. 다른 애니메이션이나 기본 자세를 바꾸지 않습니다.</p>
+  </details>
+  <h4>AI OpenBone 모션 수정</h4><p>{s.provider} · 선택한 애니메이션의 키프레임만 바꿉니다.</p>
+  <textarea aria-label="OpenBone 모션 요청" maxLength={4000} value={requestText} onChange={e=>setRequestText(e.target.value)} placeholder="예: 양팔을 올려 만세하고 기본 자세로 돌아오기"/>
+  <button className="outline wide" disabled={!textReady||working||!requestText.trim()||l.locked} onClick={propose}>{working?'AI 모션 계산 중':'AI 뼈대·키프레임 제안'}</button>
+  {proposal&&<div className="result"><p>{clip.name} · {proposal.time.toFixed(2)}초 동일 프레임 비교</p><div className="pair"><img alt="기존 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.original}/><img alt="수정 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.preview}/></div><details><summary>OpenBone 명령</summary><code>{JSON.stringify(proposal.proposal,null,2)}</code></details><button className="primary" disabled={proposal.base!==rig||proposal.baseProject!==s.data.current||l.locked} onClick={()=>{s.edit({boneRig:{...rig,document:proposal.document}},l.id);setProposal(undefined)}}>모션 수정 승인</button><button onClick={()=>setProposal(undefined)}>거절</button></div>}
+ </>
+}
+export function RigClickRegions({s,l}:{s:Studio,l:Layer}){
+ const rig=l.boneRig,[selected,pick]=useState('')
+ if(!rig)return null
+ let doc:ReturnType<typeof validateRigDocument>;try{doc=validateRigDocument(rig.document,rig.assetIds)}catch{return null}
+ const clips=playableClips(doc),zones=l.rigClickRegions??[],zone=zones.find(r=>r.id===selected)??zones[0]
+ const a=s.p.assets.find(a=>a.id===l.assetId)
+ function patch(q:Partial<RigClickRegion>,group=''){if(!zone||l.locked)return;s.edit({rigClickRegions:zones.map(r=>r.id===zone.id?{...r,...q}:r)},l.id,group)}
+ function add(){
+  const clip=clips.findLast(isCustomClip)??clips[0];if(!clip||zones.length>=16||l.locked)return
+  const id=crypto.randomUUID();s.edit({rigClickRegions:[...zones,{id,name:'반응 영역 '+(zones.length+1),animation:clip.id,area:'circle',hx:.5,hy:.5,hw:.2,hh:.2,cooldown:.4}]},l.id);pick(id)
+ }
+ function fromPart(id:string){const part=rig!.parts.find(p=>p.id===id);if(!part)return;const b=part.box;patch({hx:(b.x+b.width/2)/rig!.width,hy:(b.y+b.height/2)/rig!.height,hw:Math.max(.01,b.width/rig!.width),hh:Math.max(.01,b.height/rig!.height)})}
+ return <>
+  <h4>OpenBone 좌클릭 애니메이션</h4>
+  <p>영역마다 다른 애니메이션을 재생하고 끝나면 Idle/Hover로 복귀합니다. 겹치면 마지막에 추가한 영역이 우선합니다. 영역을 등록하면 기본 자동 클릭 대신 지정 영역만 작동합니다.</p>
+  <button className="outline wide" disabled={!clips.length||zones.length>=16||l.locked} onClick={add}>+ 클릭 영역 추가</button>
+  {!clips.length&&<p>애니메이션을 먼저 추가해 주세요.</p>}
+  <div className="chips">{zones.map(r=><button key={r.id} className={r.id===zone?.id?'on':''} onClick={()=>pick(r.id)}>{r.name}</button>)}</div>
+  {zone&&<>
+   <label className="row">영역 이름<input aria-label="클릭 영역 이름" maxLength={80} value={zone.name} onChange={e=>patch({name:e.target.value||'반응 영역'})}/></label>
+   <label className="row">실행 애니메이션<select aria-label="클릭 애니메이션" value={zone.animation} onChange={e=>patch({animation:e.target.value})}>{clips.map(a=><option key={a.id} value={a.id}>{a.name} · {a.duration}초</option>)}</select></label>
+   <label className="row">파트 위치<select aria-label="클릭 영역 파트" value="" onChange={e=>fromPart(e.target.value)}><option value="">선택하면 영역 위치 자동 설정</option>{rig.parts.filter(p=>p.role!=='base').map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
+   <label className="row">모양<select value={zone.area} onChange={e=>patch({area:e.target.value as RigClickRegion['area']})}><option value="rect">사각형</option><option value="circle">타원</option></select></label>
+   {a&&<div className="rig-region-preview" style={{aspectRatio:rig.width+'/'+rig.height}} aria-label="클릭 영역 미리보기" onClick={e=>{const b=e.currentTarget.getBoundingClientRect();patch({hx:Math.max(0,Math.min(1,(e.clientX-b.left)/b.width)),hy:Math.max(0,Math.min(1,(e.clientY-b.top)/b.height))})}}><img src={locationOf(s.p,a.id)} alt="원본 캐릭터"/>{zones.map(r=><span key={r.id} style={{left:r.hx*100+'%',top:r.hy*100+'%',width:r.hw*100+'%',height:r.hh*100+'%',borderRadius:r.area==='circle'?'50%':'0',borderColor:r.id===zone.id?'#56e6c4':'#d39967'}}/>)}</div>}
+   {(['hx','hy','hw','hh'] as const).map((k,i)=><Field key={k} label={['영역 중심 X','영역 중심 Y','영역 너비','영역 높이'][i]} min={i<2?0:1} n={zone[k]*100} set={n=>patch({[k]:n/100},'rig-region-'+zone.id+'-'+k)} slider/>)}
+   <Field label="영역 재실행 대기" n={zone.cooldown} max={30} step={.1} suffix="초" set={v=>patch({cooldown:v})}/>
+   <button className="outline wide" disabled={l.locked} onClick={()=>{s.edit({rigClickRegions:zones.filter(r=>r.id!==zone.id)},l.id);pick('')}}>클릭 영역 삭제</button>
+  </>}
+ </>
 }

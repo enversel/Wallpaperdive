@@ -31,12 +31,12 @@ const animation = z.strictObject({id:identifier,name,duration:z.number().min(.1)
 const input = z.strictObject({id:identifier,name,type:z.enum(['bool','trigger']),default:z.boolean()})
 const state = z.strictObject({id:identifier,name,type:z.literal('animation'),animation:identifier,loop:z.boolean(),speed:z.number().min(.1).max(2),x:num,y:num,onComplete:identifier.nullable().optional()})
 const transition = z.strictObject({id:identifier,from:identifier,to:identifier,conditions:z.array(z.strictObject({input:identifier,op:z.literal('=='),value:z.boolean()})).max(1),duration:z.number().min(0).max(.5),curve:curve.optional(),exitTime:z.number().min(0).max(1).nullable()})
-const machine = z.strictObject({id:identifier,name,inputs:z.array(input).min(2).max(2),bindings:none,layers:z.array(z.strictObject({id:identifier,name,entry:identifier,states:z.array(state).min(1).max(6),transitions:z.array(transition).max(12),blend:z.literal('add').optional()})).min(1).max(2),listeners:z.array(z.strictObject({id:identifier,name,slot:identifier,event:z.enum(['enter','exit','click']),actions:z.array(z.discriminatedUnion('type',[z.strictObject({type:z.literal('setInput'),input:identifier,value:z.boolean()}),z.strictObject({type:z.literal('fireTrigger'),input:identifier})])).length(1)})).max(3),scripts:none})
+const machine = z.strictObject({id:identifier,name,inputs:z.array(input).min(2).max(10),bindings:none,layers:z.array(z.strictObject({id:identifier,name,entry:identifier,states:z.array(state).min(1).max(12),transitions:z.array(transition).max(32),blend:z.literal('add').optional()})).min(1).max(2),listeners:z.array(z.strictObject({id:identifier,name,slot:identifier,event:z.enum(['enter','exit','click']),actions:z.array(z.discriminatedUnion('type',[z.strictObject({type:z.literal('setInput'),input:identifier,value:z.boolean()}),z.strictObject({type:z.literal('fireTrigger'),input:identifier})])).length(1)})).max(3),scripts:none})
 const documentSchema = z.strictObject({
   format:z.literal('openbone'),version:z.literal(1),name,width:dim,height:dim,originX:num,originY:num,background:z.null(),fps:z.literal(30),textureFilter:z.enum(['linear','nearest']).optional(),
   images:z.array(z.strictObject({id:identifier,name,src:hash,width:dim,height:dim})).min(1).max(RIG_MAX_PARTS),
   skeleton:z.strictObject({bones:z.array(bone).min(2).max(80),slots:z.array(slot).min(1).max(RIG_MAX_PARTS),skins:z.array(skin).length(1),ik:none,transform:none,path:none,physics:none}),
-  events:none,animations:z.array(animation).min(1).max(6),stateMachines:z.array(machine).length(1),scripts:none
+  events:none,animations:z.array(animation).min(1).max(12),stateMachines:z.array(machine).length(1),scripts:none
 })
 const unique = (list:readonly {id:string}[]) => new Set(list.map(o=>o.id)).size===list.length
 /** Parse, budget, and check all references; throws instead of sanitizing an invalid rig silently. */
@@ -77,6 +77,22 @@ export function validateRigDocument(document:unknown,assetIds:readonly string[])
     if(!unique(l.states)||!unique(l.transitions)||!ids.has(l.entry)||l.states.some(s=>!animIds.has(s.animation)||(s.onComplete&&!ids.has(s.onComplete)))||
       l.transitions.some(t=>!ids.has(t.from)||!ids.has(t.to)||t.conditions.some(c=>!sm.inputs.some(i=>i.id===c.input))))throw Error('상태 머신 연결 오류')
     if(l.states.some(s=>s.onComplete===s.id)||l.transitions.some(t=>t.from===t.to))throw Error('상태 머신 순환 전이 오류')
+  }
+  const extras=d.animations.filter(a=>a.id.startsWith('wd_action_'))
+  if(extras.length>8||new Set(d.animations.map(a=>a.name.toLowerCase())).size!==d.animations.length)throw Error('사용자 애니메이션 한도')
+  if(extras.length||sm.inputs.length>2){
+    if(sm.layers.length!==1||sm.inputs.length!==extras.length+2)throw Error('사용자 애니메이션 상태 수 오류')
+    const l=sm.layers[0],builtin=['Idle','Hover','React','Recover']
+    if(l.states.length!==extras.length+4||builtin.some(n=>!l.states.some(s=>s.name===n)))throw Error('기본 상태 누락')
+    const recovery=l.states.find(s=>s.name==='Recover')!
+    for(const a of extras){
+      const tag='wd_clip_'+a.id,input=sm.inputs.find(i=>i.name===tag&&i.type==='trigger')
+      const st=l.states.find(s=>s.name===tag&&s.animation===a.id&&!s.loop&&s.onComplete===recovery.id)
+      if(!input||!st||a.name.length>80||builtin.includes(a.name))throw Error('사용자 애니메이션 전이 오류')
+      const entering=l.transitions.filter(t=>t.to===st.id)
+      if(entering.length!==2||['Idle','Hover'].some(n=>!entering.some(t=>t.from===l.states.find(s=>s.name===n)?.id&&t.conditions.length===1&&t.conditions[0].input===input.id&&t.conditions[0].value&&t.exitTime===null)))throw Error('사용자 클릭 전이 오류')
+      if(l.transitions.some(t=>t.from===st.id||t.conditions.some(c=>c.input===input.id)&&t.to!==st.id)||sm.listeners.some(v=>v.actions.some(act=>act.input===input.id)))throw Error('사용자 클릭 트리거 연결 오류')
+    }
   }
   const parsed=d as OpenBoneDocument
   const errors=validate(parsed).filter(i=>i.level==='error')

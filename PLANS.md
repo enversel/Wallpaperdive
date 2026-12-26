@@ -672,3 +672,9 @@ OpenBone `export_file`의 `format: web`, `singleFile: true`는 캐릭터 단독 
 | D5 | 스키마 v2의 승인 rig와 v1 이전 프로젝트 호환, undo/redo/save/load/backup, native standalone HTML 다운로드, 통합 WE용 별도 FPS-aware runtime. 상대 파일/data URI로 file:// 환경에서 WebGL2 및 Canvas2D 검증. 최종 출력은 렌더용 승인 텍스처만 포함 | Windows 실제 게임 엔진 장시간 성능 미검증. 자동 atlas pack/다중 해상도 최적화와 .skel 등 변환, 소리·전체 2.5D 자유 얼굴 방향은 범위 밖. 최대 3개 visible rig 및 픽셀/메쉬 상한 |
 
 단계별 테스트와 사용자용 안내는 [docs/TESTING.md](docs/TESTING.md), [docs/DIVE.md](docs/DIVE.md), [docs/PROVIDERS.md](docs/PROVIDERS.md)를 따른다. Windows 사용자 구독을 동의 없이 사용하지 않는다. 나머지 CLI의 미지원 기능이 존재하더라도 수동 및 독립 이미지 제공자 경로는 차단하지 않는다. main / 기존 작업 브랜치는 변경하지 않으며 실기 확인 후 별도 머지한다.
+
+## 20. Windows 실기 후속: 사용자 정의 애니메이션과 영역별 반응 (2026-12-26)
+
+- 실제 사용자가 투명 캐릭터 생성, 의미 분절, Idle/눈깜빡임/꼬리·옷·머리카락 움직임과 합성을 확인했다. 분리된 시트를 넣었을 때 자동 조립할 수 없는 점은 별도 후속 과제다.
+- 기존 4개 기본 상태는 유지. OpenBone의 실제 createAnimation/addInput/addState/addTransition과 기존 setKeys를 사용하여 0.2~12초 사용자 클립 최대 8개, 독립 좌클릭 영역 최대 16개를 등록한다. 클릭은 우선순위/재실행 대기/동작 종료 후 복귀 조건을 준수하며 기존 효과와 분리한다. AI는 직접 고른 애니메이션만 수정하고 다른 클립과 setup pose는 건드리지 않는다. 텍스트 AI 없이 수동 키 편집도 제공.
+- 결과물의 저장/백업·재로드, 다중 클릭·쿨다운·중첩·실제 OpenBone 상태 전이 및 offline WE 호스트를 자동 검증한다. 실제 사용자 PC·AI 계정 및 WE 실기 완료 전 main 반영 금지. 전체 내보내기에 영역 매핑 포함, 공식 단독 HTML은 기본 native 검수용으로 유지.

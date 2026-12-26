@@ -1,4 +1,4 @@
-import type { Layer, Pose, Project } from './schema'
+import type { Layer, Pose, Project, RigClickRegion } from './schema'
 
 // Installed only in the editor and rig-capable export bundle. Ordinary scenes
 // never import OpenBone or start an additional animation loop.
@@ -8,6 +8,7 @@ export interface FrameRig {
   draw(): void
   pointer(type: 'move' | 'down' | 'up', x: number, y: number): void
   resize(width:number,height:number): void
+  playClip?(animation:string):boolean
   dispose(): void
   reset?(): void
   seek?(seconds:number): void
@@ -19,6 +20,13 @@ let loadBoneRig: RigLoader | undefined
 export function setRigLoader(loader: RigLoader) { loadBoneRig = loader }
 
 
+export function inRegion(u:number,v:number,r:{area:'rect'|'circle';hx:number;hy:number;hw:number;hh:number}){
+    const a=(u-r.hx)*2/r.hw,b=(v-r.hy)*2/r.hh
+    return r.area==='circle'?a*a+b*b<=1:Math.abs(a)<=1&&Math.abs(b)<=1
+  }
+export function findRigClickRegion(zones:readonly RigClickRegion[],u:number,v:number){
+ return zones.findLast(r=>inRegion(u,v,r))
+}
 export function sample(l: Layer, t: number, out: Pose) {
   const keys = l.keys
   if (!keys.length) {
@@ -121,6 +129,7 @@ export function render(
   let minute = -1,
     clockText = ''
   const active = new Map<string, number>()
+  const regionActive=new Map<string,number>()
   const pose = { x: 0, y: 0, opacity: 1, scale: 1, rotation: 0, frame: 0 }
   const parentPose = { ...pose }
   const dots = Array.from({ length: 600 }, (_, i) => ({
@@ -148,6 +157,8 @@ export function render(
       cache.set(l.assetId, img)
     }
     for (const id of active.keys()) if (!p.layers.some((l) => l.id === id)) active.delete(id)
+    const regionKeys=new Set(p.layers.flatMap(l=>(l.rigClickRegions??[]).map(r=>l.id+':'+r.id)))
+    for(const k of regionActive.keys())if(!regionKeys.has(k))regionActive.delete(k)
     for (const id of bounds.keys()) if (!p.layers.some((l) => l.id === id)) bounds.delete(id)
     wake()
   }
@@ -156,6 +167,11 @@ export function render(
     h = canvas.height
     design = layout(w, h, p.fit)
     wake()
+  }
+  function localPoint(l:Layer,x:number,y:number){
+    const g=bounds.get(l.id);if(!g)return
+    const dx=x-g.x,dy=y-g.y
+    return {u:(dx*g.a+dy*g.b)/g.width+l.ax,v:(dy*g.a-dx*g.b)/g.height+l.ay}
   }
   function hit(x: number, y: number, select = false) {
     for (let i = p.layers.length - 1; i >= 0; i--) {
@@ -193,9 +209,7 @@ export function render(
         return l
       }
       if(l.boneRig?.enabled && u>=0 && u<1 && v>=0 && v<1) return l
-      const a = ((u - l.hx) * 2) / l.hw,
-        b = ((v - l.hy) * 2) / l.hh
-      if (l.area === 'circle' ? a * a + b * b <= 1 : Math.abs(a) <= 1 && Math.abs(b) <= 1) return l
+      if (inRegion(u,v,l)) return l
     }
   }
   function fire(l: Layer | undefined, x: number, y: number) {
@@ -229,16 +243,28 @@ export function render(
         const v=(dy*g.a-dx*g.b)/g.height+rigTarget.ay
         const rx=u*bone.width,ry=v*bone.height
         player.pointer('move',rx,ry)
-        if(click){player.pointer('down',rx,ry);player.pointer('up',rx,ry)}
+        if(click){
+          // The last-added region wins overlaps; never also fire native React.
+          const zones=rigTarget.rigClickRegions??[]
+          const zone=findRigClickRegion(zones,u,v)
+          if(zones.length){
+            if(zone){
+              const key=rigTarget.id+':'+zone.id
+              if(elapsed-(regionActive.get(key)??-Infinity)>=zone.cooldown*1000&&player.playClip?.(zone.animation))regionActive.set(key,elapsed)
+            }
+          }else{player.pointer('down',rx,ry);player.pointer('up',rx,ry)}
+        }
         wake()
       }
     }
-    if (click && target?.trigger === 'click') fire(target, x, y)
-    if (hover !== (target?.id || '')) {
+    const local=target&&localPoint(target,x,y)
+    const effectTarget=target&&local&&target.trigger!=='off'&&inRegion(local.u,local.v,target)?target:undefined
+    if (click && effectTarget?.trigger === 'click') fire(effectTarget, x, y)
+    if (hover !== (effectTarget?.id || '')) {
       const old = p.layers.find((l) => l.id === hover)
       if (old?.trigger === 'exit') fire(old, x, y)
-      if (target?.trigger === 'enter') fire(target, x, y)
-      hover = target?.id || ''
+      if (effectTarget?.trigger === 'enter') fire(effectTarget, x, y)
+      hover = effectTarget?.id || ''
     }
     if (p.effects.parallax || p.layers.some((l) => l.follow)) wake()
   }
@@ -458,15 +484,20 @@ export function render(
         ctx.save()
         ctx.translate(g.x, g.y)
         ctx.rotate(Math.atan2(g.b, g.a))
-        ctx.translate((l.hx - l.ax) * g.width, (l.hy - l.ay) * g.height)
-        ctx.strokeStyle = '#40ffd4'
-        ctx.lineWidth = 3
-        ctx.beginPath()
-        const a = (l.hw * g.width) / 2,
-          b = (l.hh * g.height) / 2
-        if (l.area === 'circle') ctx.ellipse(0, 0, a, b, 0, 0, tau)
-        else ctx.rect(-a, -b, a * 2, b * 2)
-        ctx.stroke()
+        const zones=[...(l.trigger!=='off'?[{...l,name:'기존 반응'}]:[]),...(l.boneRig?.enabled?l.rigClickRegions??[]:[])]
+        for(const zone of zones){
+          ctx.save()
+          ctx.translate((zone.hx-l.ax)*g.width,(zone.hy-l.ay)*g.height)
+          ctx.strokeStyle='#40ffd4';ctx.lineWidth=3
+          ctx.beginPath()
+          const a=zone.hw*g.width/2,b=zone.hh*g.height/2
+          if(zone.area==='circle')ctx.ellipse(0,0,a,b,0,0,tau)
+          else ctx.rect(-a,-b,a*2,b*2)
+          ctx.stroke()
+          ctx.fillStyle='#40ffd4';ctx.font='14px sans-serif';ctx.textAlign='center'
+          ctx.fillText(zone.name,0,-b-6)
+          ctx.restore()
+        }
         ctx.restore()
       }
     }
@@ -512,6 +543,7 @@ export function render(
     limit(value: number) {
       if (Number.isFinite(value) && value > 0) fps = value
     },
+    testRigClip(layer:string,animation:string){const r=rigs.get(layer)?.player;const result=!!r?.playClip?.(animation);if(result)wake();return result},
     rigStatus(){const r=[...rigs.values()];return {ready:r.filter(x=>x.player).length,loading:r.filter(x=>!x.player&&!x.failed).length,failed:r.filter(x=>x.failed).length}},
     play(v: boolean) {
       playing = v
@@ -522,7 +554,7 @@ export function render(
     seek(t: number) {
       time = t
       elapsed = t * 1000
-      active.clear()
+      active.clear();regionActive.clear()
       for(const r of rigs.values()) {if(r.player?.seek)r.player.seek(t);else r.player?.reset?.()}
       burst = -10
       stamp = performance.now()

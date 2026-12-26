@@ -916,3 +916,7 @@ fieldset label,
 .dive-workshop .part-canvas img { object-fit: contain; max-width: 100%; max-height: 62vh; }
 .dive-workshop .part-canvas canvas { max-width: 100%; max-height: 62vh; height: auto; }
 .dive-workshop .part-tools .result { margin: 8px 0; padding: 10px; }
+
+.rig-region-preview{position:relative;width:100%;max-height:320px;overflow:hidden;background:#151d29;cursor:crosshair;margin:8px 0}
+.rig-region-preview img{width:100%;height:100%;object-fit:fill;display:block;pointer-events:none}
+.rig-region-preview span{position:absolute;transform:translate(-50%,-50%);border:2px solid;pointer-events:none;background:#56e6c418;box-sizing:border-box}

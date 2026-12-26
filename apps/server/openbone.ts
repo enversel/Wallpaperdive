@@ -221,15 +221,16 @@ function checkedPngs(document:unknown,pngs:ReadonlyMap<string,Buffer>){
  return d
 }
 /** Headless native OpenBone frame preview using its official CanvasRenderer. No external paths. */
-export async function renderRigPreview(document:unknown,pngs:ReadonlyMap<string,Buffer>,time=0,state:'Idle'|'Hover'|'React'='Idle'):Promise<Buffer>{
+export async function renderRigPreview(document:unknown,pngs:ReadonlyMap<string,Buffer>,time=0,state:string='Idle'):Promise<Buffer>{
  const d=checkedPngs(document,pngs)
- if(!Number.isFinite(time)||time<0||time>12||!['Idle','Hover','React'].includes(state))throw Error('미리보기 시간 오류')
+ const clip=d.animations.find(a=>a.id===state||a.name===state)
+ if(!Number.isFinite(time)||time<0||time>12||!clip||time>clip.duration)throw Error('미리보기 시간 오류')
  const images=new Map(await Promise.all(d.images.map(async a=>[a.id,await loadImage(pngs.get(a.src)!)] as const)))
  const scale=Math.min(1,1024/Math.max(d.width,d.height))
  const canvas=createCanvas(Math.max(1,Math.round(d.width*scale)),Math.max(1,Math.round(d.height*scale)))
  const instance=new OpenBoneInstance(d)
  // Individual native clips for QA; interaction simulation separately uses the real state machine.
- instance.play(state,state!=='React')
+ instance.play(clip.id,['Idle','Hover'].includes(clip.name))
  let remaining=time
  while(remaining>1e-9){const dt=Math.min(1/30,remaining);instance.advance(dt);remaining-=dt}
  instance.advance(0)
