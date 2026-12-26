@@ -13,7 +13,7 @@ import { root, resolveStorageRoot, Problem } from './storage.ts'
  */
 export type LogLevel = 'off'|'errors'|'normal'|'debug'
 const phases = [
- 'server-start','server-error','request-start','request-end','request-error','input-validated',
+ 'server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
  'provider-selected','provider-start','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'sheet-prepare','sheet-part','sheet-composite','assembly-plan-validated','assembly-components',
@@ -29,7 +29,7 @@ const routes = new Set([
  '/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
  '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
- '/dive/sheet-analyze','/dive/sheet-prepare',
+ '/dive/sheet-analyze','/dive/sheet-prepare','/dive/sheet-recover','/diagnostic/client-error',
 ])
 const previewRoutes = ['/assets/','/image/','/part/','/draft/','/dive-part/','/dive-composite/','/dive-sheet-preview/','/dive-repair-preview/','/dive-rig-preview/','/dive-rig-image/'] as const
 const outcomes = new Set(['ok','error','cancelled','rejected','start','warning'])
@@ -37,9 +37,9 @@ const reasons = new Set([
  'invalid-input','invalid-image','no-alpha','opaque-output','alpha-halo','alpha-empty','alpha-fringe',
  'sheet-connected','component-count','components-empty','component-assignment','invalid-plan','invalid-hierarchy','empty-mask',
  'invalid-rig','validation-failed','revision-mismatch','expired','provider-unavailable','provider-timeout','provider-refused',
- 'provider-quota','provider-format','storage-unavailable','budget-exceeded','cancelled','unsupported','unknown',
+ 'provider-quota','provider-format','studio-render','dive-render','storage-unavailable','budget-exceeded','cancelled','unsupported','unknown',
 ])
-const knownErrorNames = new Set(['Error','Problem','AssemblyInputError','ZodError','TypeError','SyntaxError','RangeError','AbortError','TimeoutError','AggregateError'])
+const knownErrorNames = new Set(['Error','Problem','AssemblyInputError','ZodError','TypeError','SyntaxError','ReferenceError','RangeError','AbortError','TimeoutError','AggregateError'])
 const knownErrorCodes = new Set([
  'ENOENT','EACCES','EPERM','ENOSPC','EBUSY','EMFILE','ENFILE','EINVAL','EISDIR','ENOTDIR','EEXIST','ELOOP','EXDEV','EROFS','ENAMETOOLONG',
  'EPIPE','ETIMEDOUT','ECONNRESET','ECONNREFUSED','EHOSTUNREACH','ENETUNREACH','EADDRINUSE','EAI_AGAIN','ENOTFOUND',

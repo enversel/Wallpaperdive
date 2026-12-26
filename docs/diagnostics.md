@@ -59,3 +59,9 @@ Remove-Item Env:WALLPAPERDIVE_LOG -ErrorAction SilentlyContinue
 ---
 
 The logfile is local to the selected storage directory; it is not uploaded. It retains an active file and three bounded rotated files. Set `WALLPAPERDIVE_LOG` before server startup to `errors`, `normal` (default), `debug`, or `off`. Logs omit prompts, model messages, tokens, paths, identifiers and image bytes. Share the most recent file plus a short reproduction sequence if you want help diagnosing an issue.
+
+## 편집 화면 오류 및 복원 초안
+
+편집 화면 또는 Dive 작업실의 렌더링 오류는 복구 버튼을 보여 주고 `client-error` 단계에 화면 분류와 허용된 오류 이름만 기록합니다. 오류 메시지·브라우저 스택·사용자 데이터는 전송하지 않습니다.
+
+독립 복원 시트 승인 및 유효한 조립 계획 분석/합성 후 마지막 프로젝트 로컬 복구본을 기록합니다. 저장된 장면은 최종 리깅 승인까지 변경되지 않습니다. 예기치 않은 새로고침이나 서버 재시작 뒤 원본 캐릭터를 선택하고 Dive 작업실 → 독립 시트 조립 → **최근 복원 시트·조립 초안 복구**를 눌러 복구합니다. 모델 호출 없이 PNG와 검증된 계획을 다시 검토할 수 있습니다. 다른 원본을 선택했거나 명시적으로 시트를 거절했다면 해당 복구본을 적용하지 않습니다. 프로젝트 이동용 백업이나 Wallpaper Engine 내보내기에 임시 초안은 포함되지 않으므로 중요한 시트는 PNG도 별도로 보관하세요.

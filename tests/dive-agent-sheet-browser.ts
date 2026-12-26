@@ -58,6 +58,7 @@ try{
   await state('sheet-plan').waitFor()
   await page.evaluate(()=>{const w=window as any;Date.now=w.originalDateNow;delete w.originalDateNow})
   await gate('sheet-prepare',/파트 위치·가림·관절 계획 합성 승인/)
+  await gate('rig-build',/합성 결과 검수 및 OpenBone 리깅 승인/)
   await gate('rig-approve',/리깅 프리뷰 검토 및 프로젝트 등록 승인/)
   const approveMotion=async(desc:RegExp)=>{await status.getByText(desc).waitFor({timeout:30_000});await agent.locator('[data-agent-target="agent-approve"]').click()}
   await approveMotion(/기존 Idle 애니메이션 수정 요청/)

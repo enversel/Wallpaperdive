@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
 import sharp from 'sharp'
 import { z } from 'zod'
-import { hash, uid, provenance, type Asset, type Project } from '../../packages/schema.ts'
-import { assemblyPlan, recognizeSheetComponents, extractComponents, placedPart, validateAssembly, type Inventory } from '../../packages/assembly.ts'
+import { asset as assetSchema, hash, uid, provenance, type Asset, type Project } from '../../packages/schema.ts'
+import { assemblyPlan, recognizeSheetComponents, extractComponents, placedPart, validateAssembly, type Inventory, type AssemblyPlan } from '../../packages/assembly.ts'
 import { keyBackground } from '../../packages/matte.ts'
-import { bytes, check, inspect, Problem, store } from './storage.ts'
+import { atomic, bytes, check, inspect, local, read, Problem, store } from './storage.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
 import { prepareAssemblyDecomposition } from './decomposition.ts'
 import {logEvent} from './diagnostics.ts'
@@ -13,8 +14,33 @@ import {expired,refresh,retainUntilIdle} from './draft-lifetime.ts'
 const ref=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
 const jobRef=ref.extend({job:uid})
 const selection={model:request.shape.model,effort:request.shape.effort}
-type Sheet={job:string;project:string;revision:number;source:string;asset:Asset;data:Buffer;raw?:{asset:Asset;data:Buffer};approved:boolean;busy:boolean;expires:number;inventory?:Inventory}
+type Sheet={job:string;project:string;revision:number;source:string;asset:Asset;data:Buffer;raw?:{asset:Asset;data:Buffer};approved:boolean;busy:boolean;expires:number;inventory?:Inventory;recoverySaved?:boolean}
 const pending=new Map<string,Sheet>(),ttl=15*60*1000
+// One bounded, project-local recovery checkpoint. It is not a registered
+// scene layer, export, history entry or approval of a rig. Only an explicitly
+// approved sheet and validated assembly geometry are persisted.
+const recoveryName='dive-recovery.json'
+const recoverySchema=z.strictObject({version:z.literal(1),source:hash,sheet:assetSchema,plan:assemblyPlan.optional()})
+function readRecovery(id:string){
+ if(!fs.existsSync(local(id,recoveryName)))return undefined
+ return recoverySchema.parse(JSON.parse(read(180_000,id,recoveryName).toString()))
+}
+function checkpoint(d:Sheet,plan?:AssemblyPlan){
+ try{
+  const previous=readRecovery(d.project)
+  const previousPlan=previous?.source===d.source&&previous.sheet.id===d.asset.id?previous.plan:undefined
+  const value=recoverySchema.parse({version:1,source:d.source,sheet:d.asset,plan:plan??previousPlan})
+  atomic(JSON.stringify(value),d.project,recoveryName)
+  d.recoverySaved=true;logEvent('sheet-checkpoint',{outcome:'ok',stats:{parts:value.plan?.parts.length??0}})
+ }catch(error){d.recoverySaved=false;logEvent('sheet-checkpoint',{outcome:'error',reason:'storage-unavailable',error})}
+}
+function discardRecovery(d:Sheet){
+ try{
+  const current=readRecovery(d.project)
+  if(current?.source===d.source&&current.sheet.id===d.asset.id)fs.unlinkSync(local(d.project,recoveryName))
+ }catch(error){logEvent('sheet-checkpoint',{outcome:'error',reason:'storage-unavailable',error})}
+}
+
 function source(p:Project,q:z.infer<typeof ref>){
  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
  const a=p.assets.find(a=>a.id===q.asset)
@@ -27,7 +53,7 @@ function find(p:Project,q:z.infer<typeof jobRef>){
  if(!d||d.project!==p.id||d.revision!==p.revision||d.source!==q.asset||expired(d))throw new Problem('파트 시트 미리보기 만료 또는 프로젝트 변경')
  return d
 }
-function publicView(d:Sheet){return {job:d.job,asset:d.asset,approved:d.approved,components:d.inventory?.components??[],cleanup:d.inventory?.cleanup}}
+function publicView(d:Sheet){return {job:d.job,asset:d.asset,approved:d.approved,components:d.inventory?.components??[],cleanup:d.inventory?.cleanup,recoverySaved:d.recoverySaved}}
 async function decode(data:Buffer,asset:Asset){
  const {data:rgba,info}=await sharp(data,{limitInputPixels:12_000_000,failOn:'warning'}).autoOrient().toColourspace('srgb').ensureAlpha().raw().toBuffer({resolveWithObject:true})
  if(info.width!==asset.width||info.height!==asset.height||info.channels!==4)throw new Problem('파트 시트 크기 또는 형식 오류')
@@ -42,6 +68,7 @@ async function stage(p:Project,q:z.infer<typeof ref>,data:Buffer,generation?:{pr
  source(p,q)
  const job=randomUUID(),a=await inspectSheet(data,'복원-파트시트-'+job.slice(0,8)+'.png',generation?'AI 독립 복원 시트':'직접 가져온 복원 시트')
  if(a.id===q.asset)throw new Problem('원본과 시트가 동일합니다.')
+ if(existing&&(a.id!==existing.id||a.width!==existing.width||a.height!==existing.height||a.bytes!==existing.bytes||a.transparent!==existing.transparent))throw new Problem('저장된 시트 데이터가 일치하지 않습니다.')
  const asset:Asset=existing??{...a,derivedFrom:q.asset,...(generation?{generation:provenance.parse({job,...generation,references:[q.asset],output:a.id})}:{})}
  const d:Sheet={job,project:p.id,revision:p.revision,source:q.asset,asset,data,approved:false,busy:false,expires:Date.now()+ttl}
  check(p)
@@ -73,6 +100,17 @@ export async function reopenAssemblySheet(p:Project,input:unknown){
  if(!a)throw new Problem('저장된 복원 시트가 없습니다.')
  return stage(p,q,bytes(p.id,a.id),undefined,a)
 }
+export async function recoverAssemblySheet(p:Project,input:unknown){
+ const q=ref.parse(input),original=source(p,q)
+ const saved=readRecovery(p.id)
+ if(!saved||saved.source!==q.asset||!saved.sheet.id.endsWith('.png'))throw new Problem('선택한 원본의 복구 가능한 최근 시트가 없습니다.')
+ const staged=await stage(p,q,bytes(p.id,saved.sheet.id),undefined,saved.sheet)
+ await approveAssemblySheet(p,{...q,job:staged.job,accept:true})
+ const d=find(p,{...q,job:staged.job})
+ if(saved.plan&&d.inventory)validateAssembly(saved.plan,d.inventory,original.width,original.height)
+ logEvent('sheet-recovery',{outcome:'ok',stats:{parts:saved.plan?.parts.length??0,components:d.inventory?.components.length??0}})
+ return {...publicView(d),plan:saved.plan}
+}
 export function assemblySheetPreview(id:string,job:string){const d=pending.get(uid.parse(job));if(!d||d.project!==uid.parse(id)||expired(d))throw new Problem('파트 시트 만료');refresh(d,ttl);return d.data}
 export async function keyAssemblySheet(p:Project,input:unknown){
  const q=jobRef.extend({color:z.string().regex(/^#[0-9a-f]{6}$/i),tolerance:z.number().min(0).max(100)}).parse(input),d=find(p,q)
@@ -90,9 +128,9 @@ export async function keyAssemblySheet(p:Project,input:unknown){
  }finally{refresh(d,ttl);d.busy=false}
 }
 export async function approveAssemblySheet(p:Project,input:unknown){
- const q=jobRef.extend({accept:z.boolean()}).parse(input),d=find(p,q)
+ const q=jobRef.extend({accept:z.boolean(),discard:z.boolean().optional()}).parse(input),d=find(p,q)
  if(d.busy)throw new Problem('파트 시트를 처리 중입니다.')
- if(!q.accept){pending.delete(q.job);logEvent('draft-rejected',{outcome:'rejected'});return {ok:true}}
+ if(!q.accept){if(q.discard)discardRecovery(d);pending.delete(q.job);logEvent('draft-rejected',{outcome:'rejected'});return {ok:true}}
  if(d.approved){refresh(d,ttl);return publicView(d)}
  if(!d.asset.transparent)throw new Problem('투명한 여백을 가진 시트를 선택하거나 단색 배경을 제거해 주세요.')
  d.busy=true
@@ -107,6 +145,7 @@ export async function approveAssemblySheet(p:Project,input:unknown){
  if(find(p,q)!==d)throw new Problem('시트가 변경되었습니다.')
  if(stored.id!==d.asset.id)throw new Problem('시트 검증 실패')
  d.inventory=inventory;d.approved=true
+ checkpoint(d)
  logEvent('sheet-approval',{outcome:'ok',stats:{components:inventory.components.length}})
  return publicView(d)
  }finally{refresh(d,ttl);d.busy=false}
@@ -138,8 +177,9 @@ export async function analyzeAssemblySheet(p:Project,input:unknown,signal:AbortS
  if(find(p,q)!==d)throw new Problem('시트가 변경되었습니다.')
  const plan=parseAssemblyResponse(answer)
  validateAssembly(plan,d.inventory,a.width,a.height)
+ checkpoint(d,plan)
  logEvent('sheet-plan',{provider:q.provider,outcome:'ok',stats:{parts:plan.parts.length,ignored:plan.ignored.length,components:d.inventory.components.length}})
- return {plan}
+ return {plan,recoverySaved:d.recoverySaved}
  }finally{refresh(d,ttl);d.busy=false}
 }
 export async function prepareAssemblySheet(p:Project,input:unknown){
@@ -150,6 +190,7 @@ export async function prepareAssemblySheet(p:Project,input:unknown){
  try{
  const original=source(p,q),rgba=await decode(d.data,d.asset)
  const {plan,converted,geometry}=validateAssembly(q.plan,d.inventory,original.width,original.height)
+ checkpoint(d,plan)
  logEvent('sheet-prepare',{outcome:'start',stats:{parts:geometry.length,components:d.inventory.components.length,sourceWidth:original.width,sourceHeight:original.height,sheetWidth:d.asset.width,sheetHeight:d.asset.height}})
  const warnings=['독립 복원 시트의 추정 이미지입니다. 원본과 완전히 같은 픽셀 또는 동일 외형을 보장하지 않습니다. 가려진 그림은 AI/사용자가 추정했습니다.']
  if(d.inventory.cleanup)warnings.push('미세 알파 정리: '+d.inventory.cleanup.omittedPixels+'px 제외, '+d.inventory.cleanup.fringePixels+'px 경계 복원. 원본 시트는 보존됩니다.')

@@ -1,3 +1,4 @@
+import {EditorErrorBoundary} from './EditorErrorBoundary'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
@@ -470,4 +471,4 @@ function App() {
     <p>{error || '프로젝트를 여는 중…'}</p>
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<EditorErrorBoundary scope="studio"><App /></EditorErrorBoundary>)

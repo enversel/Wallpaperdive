@@ -174,19 +174,19 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   const initialError=currentError()
   const el=await waitUntil(signal,()=>target(id))
   el.scrollIntoView({block:'center',inline:'nearest'})
-  let rejected=false,clicked=false,started=false,approvalDeadline=Date.now()+900_000
+  let rejected=false,reediting=false,clicked=false,started=false,approvalDeadline=Date.now()+900_000
   const observe=(e:MouseEvent)=>{
    const node=e.target instanceof Element?e.target:null
    if(!node)return
    if(node.closest(targetSelector(id))){try{guard.current?.()}catch{e.preventDefault();e.stopImmediatePropagation();rejected=true;return}clicked=true;gateOwned.current=true}
-   else if(node.closest('[data-agent-reject]')&&((scope==='assistant'&&node.closest('.assistant'))||(scope==='workshop'&&node.closest('.dive-workshop'))))rejected=true
+   else if(node.closest('[data-agent-reject]')&&((scope==='assistant'&&node.closest('.assistant'))||(scope==='workshop'&&node.closest('.dive-workshop')))){rejected=true;reediting=node.closest('[data-agent-reject]')?.getAttribute('data-agent-reject')==='reedit'}
   }
   document.addEventListener('click',observe,true)
   setOpen(false);setHighlight(id);progress('waiting',description)
   append({role:'agent',text:description+' 빨간 화살표의 버튼에서 검토하고 진행해 주세요.'})
   try{
    await waitUntil(signal,()=>{
-    guard.current?.();if(rejected)throw Error('사용자가 결과를 거절했습니다.')
+    guard.current?.();if(rejected)throw Error(reediting?'사용자가 조립 결과를 보류하고 직접 수정합니다. 현재 작업실과 시트는 유지됩니다.':'사용자가 결과를 거절했습니다.')
     if(done()&&clicked)return true
     if(scope==='workshop'&&!workshop())throw Error('제작 작업실이 닫혔습니다.')
     if(scope==='assistant'&&!state('.assistant.open'))throw Error('이미지 도우미가 닫혔습니다.')
@@ -239,7 +239,8 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
    await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')
   }
-  await autoClick(signal,'rig-build',()=>rigState('rig')||!!target('rig-approve'),'OpenBone 뼈대 및 움직임 프리뷰 생성 중')
+  if(step.method==='restored_sheet')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
+  else await autoClick(signal,'rig-build',()=>rigState('rig')||!!target('rig-approve'),'OpenBone 뼈대 및 움직임 프리뷰 생성 중')
   const oldIds=new Set(latest.current.data.current.layers.map(v=>v.id))
   await uiGate(signal,'rig-approve','리깅 프리뷰 검토 및 프로젝트 등록 승인',()=>!workshop()&&latest.current.data.current.layers.some(v=>!oldIds.has(v.id)&&v.boneRig&&v.id===latest.current.selected),'workshop')
  }

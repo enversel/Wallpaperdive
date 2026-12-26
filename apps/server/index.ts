@@ -16,7 +16,7 @@ import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import { prepareDecomposition, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
 import { planDiveAgent } from './dive-agent.ts'
-import { generateAssemblySheet, importAssemblySheet, reopenAssemblySheet, assemblySheetPreview, keyAssemblySheet, approveAssemblySheet, analyzeAssemblySheet, prepareAssemblySheet } from './assembly.ts'
+import { generateAssemblySheet, importAssemblySheet, reopenAssemblySheet, recoverAssemblySheet, assemblySheetPreview, keyAssemblySheet, approveAssemblySheet, analyzeAssemblySheet, prepareAssemblySheet } from './assembly.ts'
 import { analyzeDive, textDirectDive, repairDive, approveRepair, repairPreview, prepareRig, decideRig, rigPreview, rigPartBytes, standaloneRig } from './dive.ts'
 const port = z.coerce
   .number()
@@ -152,6 +152,11 @@ const server = http.createServer(async (req, res) => {
     }
     const input = JSON.parse(data.toString())
     if(input&&typeof input==='object'&&'provider' in input)logEvent('provider-selected',{provider:input?.provider})
+    if(route==='/diagnostic/client-error'){
+      const detail=z.strictObject({scope:z.enum(['studio','dive-workshop']),name:z.enum(['Error','TypeError','RangeError','SyntaxError','AbortError','ReferenceError'])}).parse(input)
+      logEvent('client-error',{outcome:'error',reason:detail.scope==='studio'?'studio-render':'dive-render',error:{name:detail.name}})
+      return send({diagnostic:trace.id.slice(0,8)})
+    }
     if (route === '/list')
       return send({ projects: list(), imageAPI: !!process.env.WALLPAPERDIVE_IMAGE_KEY })
     if (route === '/create') return send(await create(title.parse(input.title), input.sample === true))
@@ -218,6 +223,7 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if (route === '/dive/sheet-recover') return send(await recoverAssemblySheet(p,input))
     if (route === '/dive/sheet-reopen') return send(await reopenAssemblySheet(p,input))
     if (route === '/dive/sheet-key') return send(await keyAssemblySheet(p,input))
     if (route === '/dive/sheet-approve') return send(await approveAssemblySheet(p,input))

@@ -6,7 +6,7 @@ import type {Asset,BoneRig} from '../../packages/schema'
 import type {DecompositionView} from '../server/decomposition'
 import {locationOf,post,type Studio} from './studio'
 
-type SheetView={job:string;asset:Asset;approved:boolean;components:Component[];cleanup?:AlphaCleanup}
+type SheetView={job:string;asset:Asset;approved:boolean;components:Component[];cleanup?:AlphaCleanup;recoverySaved?:boolean}
 type Ref={id:string;revision:number}
 type Run=(label:string,fn:(ref:Ref,signal:AbortSignal)=>Promise<void>)=>Promise<void>
 const colors=['#56e6c4','#ffb979','#ae98ff','#72c9ff','#ff88a6','#e9ec85','#e39fea','#85ea81']
@@ -24,17 +24,18 @@ export function AssemblySheet({s,a,brief,setBrief,pixel,busy,error,run,fail,onBa
    setSheet(await json('dive/sheet-generate',{...ref,asset:a.id,provider:s.imageProvider,model:s.imageModel,effort:s.imageEffort,resolution,brief,confirmed:true},signal));setView('sheet')
  })}
  function reopen(){if(!previous)return;void run('저장된 복원 시트 열기',async(ref,signal)=>{setSheet(await json('dive/sheet-reopen',{...ref,asset:a.id,sheet:previous.sheetAssetId},signal));setView('sheet')})}
+ function recover(){void run('최근 복원 시트·조립 초안 복구',async(ref,signal)=>{const v=await json('dive/sheet-recover',{...ref,asset:a.id},signal);setSheet(v);setPlan(v.plan?assemblyPlan.parse(v.plan):undefined);pick(0);setView(v.plan?'placement':'sheet')})}
  function importFile(file:File){if(file.size>32*1024**2){fail('PNG 최대 32 MiB');return}void run('복원 파트 시트 가져오기',async(ref,signal)=>{
    const qs=new URLSearchParams({id:ref.id,revision:String(ref.revision),asset:a.id,confirmed:'true'}),r=await post('dive/sheet-import?'+qs,file,signal),v=await r.json();if(!r.ok)throw Error(v.error)
    setSheet(v);setView('sheet')
  })}
  function key(){if(!sheet)return;void run('시트의 단색 배경 제거',async(ref,signal)=>{setSheet(await json('dive/sheet-key',{...ref,asset:a.id,job:sheet.job,color,tolerance},signal))})}
  function approve(accept:boolean){if(!sheet)return;void run(accept?'파트 시트 조각 확인':'시트 거절',async(ref,signal)=>{
-  const result=await json('dive/sheet-approve',{...ref,asset:a.id,job:sheet.job,accept},signal)
+  const result=await json('dive/sheet-approve',{...ref,asset:a.id,job:sheet.job,accept,discard:!accept},signal)
   setSheet(accept?result:undefined);if(accept&&previous?.sheetAssetId===sheet.asset.id){setPlan(previous.plan);pick(0);setView('placement')}else{setPlan(undefined);setView('sheet')}
  })}
  function analyze(){if(!sheet?.approved||!canVision)return;if(!confirm(s.provider+'에 원본 캐릭터와 승인된 파트 시트를 전송합니다. 언어 모델이 부위별 조각, 위치·회전, 관절, 부모 순서의 조립 계획을 제안합니다. 사용량이 발생할 수 있습니다.'))return
-  void run('AI 독립 파트 조립 계획 분석',async(ref,signal)=>{const v=await json('dive/sheet-analyze',{...ref,asset:a.id,job:sheet.job,provider:s.provider,model:s.model,effort:s.effort,brief,confirmed:true},signal);setPlan(assemblyPlan.parse(v.plan));pick(0);setView('placement')})
+  void run('AI 독립 파트 조립 계획 분석',async(ref,signal)=>{const v=await json('dive/sheet-analyze',{...ref,asset:a.id,job:sheet.job,provider:s.provider,model:s.model,effort:s.effort,brief,confirmed:true},signal);setPlan(assemblyPlan.parse(v.plan));setSheet(old=>old?{...old,recoverySaved:v.recoverySaved}:old);pick(0);setView('placement')})
  }
  function manual(){if(!sheet?.approved)return;const parts=sheet.components.slice(0,Math.min(32,sheet.components.length)).map((c,i):AssemblyPlan['parts'][number]=>({id:'part_'+c.id,name:'조각 '+c.id,role:'other',side:'center',parentId:null,zOrder:i+1,components:[c.id],rotation:0,target:{x:.3,y:.3,width:.4,height:.4},pivot:[.5,.5]}));setPlan({parts,ignored:sheet.components.slice(parts.length).map(c=>c.id)});pick(0);setView('placement')}
  function patch(values:Partial<AssemblyPlan['parts'][number]>){setPlan(v=>v&&({...v,parts:v.parts.map((part,i)=>i===selected?{...part,...values}:part)}))}
@@ -60,7 +61,7 @@ export function AssemblySheet({s,a,brief,setBrief,pixel,busy,error,run,fail,onBa
    <button className="outline" onClick={onBack}>기존 원본 다각형 분절로 돌아가기</button>
    {!sheet?<><p>이미지 제공자: {s.imageProvider} · {canImage?'참조 이미지 생성 준비':'직접 PNG 가져오기 가능'}</p>
     <label className="row">시트 요청 크기<select value={resolution} onChange={e=>setResolution(e.target.value)}>{(image?.resolutions?.length?image.resolutions:['1536×1024']).map(v=><option key={v}>{v}</option>)}</select></label>
-    {previous&&<button className="outline wide" onClick={reopen}>저장된 복원 시트·조립 계획 다시 열기</button>}<button className="primary wide" data-agent-target="sheet-generate" disabled={!canImage} onClick={generate}>AI 복원 파트 시트 생성</button>
+    <button className="outline wide" onClick={recover}>최근 복원 시트·조립 초안 복구</button>{previous&&<button className="outline wide" onClick={reopen}>저장된 복원 시트·조립 계획 다시 열기</button>}<button className="primary wide" data-agent-target="sheet-generate" disabled={!canImage} onClick={generate}>AI 복원 파트 시트 생성</button>
     <label className="outline">독립 파트 시트 PNG 가져오기<input hidden type="file" accept="image/png" aria-label="복원 파트 시트 PNG" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)importFile(f)}}/></label>
    </>:!sheet.approved?<><h4>01　생성/가져온 후보 검수</h4><p>{sheet.asset.width}×{sheet.asset.height} · {sheet.asset.transparent?'투명 영역 확인됨':'불투명 시트 — 투명 정리 필요'}</p>
     <details open={!sheet.asset.transparent}><summary>시트 단색 배경 제거 (필요할 때)</summary><p>완전히 단색인 배경만 선택하세요. 가장자리에 연결된 색상만 제거합니다. 격자나 접촉하는 파트는 새 시트가 필요할 수 있습니다.</p><label className="row">배경색<input type="color" value={color} onChange={e=>setColor(e.target.value)}/></label><label className="row">허용 오차<input type="number" min={0} max={100} value={tolerance} onChange={e=>setTolerance(+e.target.value)}/></label><button onClick={key}>시트 단색 배경 제거</button></details>
@@ -92,7 +93,7 @@ export function AssemblySheet({s,a,brief,setBrief,pixel,busy,error,run,fail,onBa
     </>}
    </>}
    </fieldset>
-   {sheet&&<a className="outline wide" href={sheetUrl} download="Restored_Parts.png">복원 시트 PNG 다운로드</a>}
+   {sheet?.approved&&sheet.recoverySaved===false&&<p className="warn">자동 복구 저장에 실패했습니다. 아래 PNG를 다운로드해 보관하세요.</p>}{sheet?.approved&&sheet.recoverySaved===true&&<p>승인 시트와 검증된 조립 초안은 프로젝트 로컬 복구본에 보존됩니다.</p>}{sheet&&<a className="outline wide" href={sheetUrl} download="Restored_Parts.png">복원 시트 PNG 다운로드</a>}
    {busy&&<p>{busy}<JobElapsed active={!!busy}/> <button data-agent-cancel="true" onClick={stop}>중지</button></p>}{error&&<p className="warn" role="alert">{error}</p>}
   </section>
  </>
