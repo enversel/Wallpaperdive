@@ -1,3 +1,6 @@
+import fs from 'node:fs'
+import {logEvent} from './diagnostics.ts'
+import {visibleOnly,mergeAnchoredOcclusion} from '../../packages/anchored.ts'
 import {expired,refresh,retainUntilIdle} from './draft-lifetime.ts'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
@@ -7,7 +10,7 @@ import {
   semanticPlan, splitSemantic, mergeHidden, measureDecomposition, compositeParts, MAX_SOURCE_PIXELS,
   type Box, type DecomposedPart, type DecompositionQA, type SemanticPlan,
 } from '../../packages/decomposition.ts'
-import { bytes, check, inspect, load, Problem, store } from './storage.ts'
+import { atomic,bytes,check,inspect,load,local,Problem,read,store } from './storage.ts'
 import type { AssemblyPlan } from '../../packages/assembly.ts'
 
 export const decompositionRequest = z.strictObject({
@@ -15,6 +18,7 @@ export const decompositionRequest = z.strictObject({
   revision: z.int().min(0),
   asset: hash,
   plan: semanticPlan,
+  anchored:z.boolean().optional(),
 })
 const sourceIdentity = z.strictObject({
   id: uid,
@@ -53,6 +57,7 @@ export interface DecompositionView {
   parts: DecompositionPartView[]
   qa: DecompositionQA
   assembly?: {sheet: Asset; ignoredPixels: number; plan: AssemblyPlan}
+  anchored?:{phase:'cut'|'occlusion';visiblePlan:SemanticPlan;includeBase:boolean;recoverySaved?:boolean}
 }
 type Draft = {
   project: string
@@ -67,12 +72,30 @@ type Draft = {
   busy: boolean
   expires: number
   assembly?: DecompositionView['assembly']
+  anchored?:DecompositionView['anchored']
+  anchorRepairs?:AnchorRepairRecord[]
 }
 const drafts = new Map<string,Draft>()
 const TTL = 15*60*1000
 const MAX_DRAFTS = 2
 const MAX_ENCODED_BYTES = 64*1024**2
 const MAX_PENDING_BYTES = 300*1024**2
+const anchorRecoveryName='anchor-recovery.json'
+const anchorRepairRecord=z.strictObject({partId:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),asset:hash,placement:placementSchema.optional()})
+type AnchorRepairRecord=z.infer<typeof anchorRepairRecord>
+const anchorRecoverySchema=z.strictObject({version:z.literal(1),source:hash,phase:z.enum(['cut','occlusion']),visiblePlan:semanticPlan,plan:semanticPlan,repairs:z.array(anchorRepairRecord).max(32)})
+function checkpointAnchor(d:Draft){
+ if(!d.anchored)return
+ try{
+  const record=anchorRecoverySchema.parse({version:1,source:d.source.id,phase:d.anchored.phase,visiblePlan:d.anchored.visiblePlan,plan:d.plan,repairs:d.anchorRepairs??[]})
+  const json=JSON.stringify(record)
+  if(Buffer.byteLength(json)>600_000)throw new Problem('원본 좌표 복구 계획 크기 한도 초과')
+  atomic(json,d.project,anchorRecoveryName)
+  d.anchored.recoverySaved=true
+  logEvent('anchor-checkpoint',{outcome:'ok',stats:{parts:d.plan.parts.length,outputCount:record.repairs.length}})
+ }catch(error){d.anchored.recoverySaved=false;logEvent('anchor-checkpoint',{outcome:'error',reason:'storage-unavailable',error})}
+}
+
 
 function sourceAsset(p:Project,input:unknown) {
   const q=sourceIdentity.parse(input)
@@ -165,7 +188,7 @@ function lookup(projectId:string,job:string,verifyCurrent=true) {
 }
 function publicView(job:string,d:Draft):DecompositionView {
   return {
-    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),
+    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),anchored:d.anchored&&structuredClone(d.anchored),
     parts:d.chunks.map(c=>{
       const {rgba:_rgba,visibleMask:_visibleMask,repairMask:_repairMask,...metadata}=c.raw
       return {...structuredClone(metadata),asset:structuredClone(c.asset),repairSource:c.repairSource,repairPlacement:c.repairPlacement&&{...c.repairPlacement}}
@@ -182,6 +205,12 @@ export async function withDecompositionDraft<T>(id:string,job:string,run:(draft:
   try{return await run(publicView(job,d))}
   finally{refresh(d,TTL);d.busy=false}
 }
+export async function decompositionForegroundBytes(id:string,job:string){
+ const d=lookup(id,job)
+ if(!d.anchored)throw new Problem('원본 좌표 고정 분절만 지원합니다.')
+ const parts=d.chunks.filter(c=>d.anchored!.includeBase||c.raw.id!=='base').map(c=>c.raw)
+ return rgbaPng(compositeParts(d.source.width,d.source.height,parts),d.source.width,d.source.height)
+}
 export function decompositionBytes(id:string,job:string,partId:string,kind:'image'|'mask'|'repairMask'='image'):Buffer {
   const d=lookup(id,job)
   const c=d.chunks.find(v=>v.raw.id===partId)
@@ -195,11 +224,24 @@ let preparing=false
 export async function prepareDecomposition(p:Project,input:unknown) {
   const q=decompositionRequest.parse(input)
   const source=sourceAsset(p,{id:q.id,revision:q.revision,asset:q.asset})
+  const plan=q.anchored?visibleOnly(q.plan):q.plan
+  return prepareOriginalDraft(p,source,plan,q.anchored?{phase:'cut',visiblePlan:plan,includeBase:source.transparent===true}:undefined)
+}
+export async function prepareAnchoredOcclusion(p:Project,input:unknown){
+  const q=z.strictObject({id:uid,revision:z.int().nonnegative(),job:uid,order:z.unknown(),confirmed:z.literal(true)}).parse(input)
+  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
+  return withDecompositionDraft(p.id,q.job,async d=>{
+    if(d.anchored?.phase!=='cut')throw new Problem('먼저 원본 좌표 분절을 승인하세요.')
+    const plan=mergeAnchoredOcclusion(d.anchored.visiblePlan,q.order)
+    return prepareOriginalDraft(p,d.source,plan,{phase:'occlusion',visiblePlan:d.anchored.visiblePlan,includeBase:d.anchored.includeBase})
+  })
+}
+async function prepareOriginalDraft(p:Project,source:Asset,plan:SemanticPlan,anchored?:DecompositionView['anchored'],persist=true){
   if(preparing)throw new Problem('다른 분할 작업 계산 중입니다.')
   preparing=true
   try {
     const rgba=await decode(bytes(p.id,source.id),source)
-    const result=splitSemantic(rgba,source.width,source.height,q.plan)
+    const result=splitSemantic(rgba,source.width,source.height,plan,anchored?.phase==='occlusion'?anchored.visiblePlan:undefined)
     const chunks:Chunk[]=[]
     let size=0
     for(const part of result.parts) {
@@ -211,16 +253,17 @@ export async function prepareDecomposition(p:Project,input:unknown) {
     const composite=await rgbaPng(compositeParts(source.width,source.height,result.parts),source.width,source.height)
     check(p)
     const job=randomUUID()
-    const draft:Draft={project:p.id,revision:p.revision,source,plan:q.plan,rgba,chunks,
+    const draft:Draft={project:p.id,revision:p.revision,source,plan,rgba,chunks,anchored,
       initialWarnings:result.qa.warnings,qa:result.qa,composite,busy:false,expires:Date.now()+TTL}
     retain(job,draft)
+    if(persist)checkpointAnchor(draft)
     return publicView(job,draft)
   } finally { preparing=false }
 }
 
 /** Verified repair bytes can be passed by the host after the user's explicit image generation approval.
  * They never depend on a model-controlled path. Registered local PNGs are also accepted. */
-export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedImage?:Buffer) {
+export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedImage?:Buffer,persistAnchor=true) {
   const q=decompositionRepairRequest.parse(input)
   if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
   if(Boolean(q.repairAsset)===Boolean(verifiedImage))throw new Problem('등록된 PNG 또는 승인받은 복원 결과 하나를 선택하세요.')
@@ -255,8 +298,33 @@ export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedI
     check(p)
     if(drafts.get(q.job)!==d||expired(d))throw new Problem('분리 미리보기가 만료됐습니다.')
     d.chunks=chunks;d.qa=qa;d.composite=composite
+    if(d.anchored&&persistAnchor){
+      try{
+       const saved=p.assets.find(a=>a.id===verified.id)??await store(p.id,data,'anchor-approved-repair.png','원본 좌표 승인 복원 입력')
+       d.anchorRepairs=[...(d.anchorRepairs??[]).filter(r=>r.partId!==q.partId),{partId:q.partId,asset:saved.id,placement:q.placement}]
+       checkpointAnchor(d)
+      }catch(error){d.anchored.recoverySaved=false;logEvent('anchor-checkpoint',{outcome:'error',reason:'storage-unavailable',error})}
+    }
     return publicView(q.job,d)
   }finally{refresh(d,TTL);d.busy=false}
+}
+
+export async function recoverAnchoredDraft(p:Project,input:unknown){
+ const q=sourceIdentity.parse(input),source=sourceAsset(p,q)
+ if(!fs.existsSync(local(p.id,anchorRecoveryName)))throw new Problem('이 프로젝트의 원본 좌표 고정 복구본이 없습니다.')
+ const saved=anchorRecoverySchema.parse(JSON.parse(read(600_000,p.id,anchorRecoveryName).toString()))
+ if(saved.source!==source.id)throw new Problem('선택한 원본과 최근 좌표 고정 복구본이 다릅니다.')
+ const first=visibleOnly(saved.visiblePlan)
+ const plan=saved.phase==='cut'?first:mergeAnchoredOcclusion(first,{parts:saved.plan.parts.map(({id,parentId,zOrder,pivot,joint,occludedBy,repairPoints,repairHoles})=>({id,parentId,zOrder,pivot,joint,occludedBy,repairPoints,repairHoles}))})
+ let result=await prepareOriginalDraft(p,source,plan,{phase:saved.phase,visiblePlan:first,includeBase:source.transparent===true},false)
+ try{
+  for(const r of saved.repairs){
+   result=await mergeDecompositionRepair(p,{id:p.id,revision:p.revision,job:result.job,partId:r.partId,confirmed:true,placement:r.placement},bytes(p.id,r.asset),false)
+  }
+  const d=lookup(p.id,result.job);d.anchorRepairs=saved.repairs;if(d.anchored)d.anchored.recoverySaved=true;result=publicView(result.job,d)
+  logEvent('anchor-recover',{outcome:'ok',stats:{parts:result.parts.length,outputCount:saved.repairs.length}})
+  return result
+ }catch(error){drafts.delete(result.job);throw error}
 }
 
 /** Commit content-addressed PNG assets only after explicit acceptance.

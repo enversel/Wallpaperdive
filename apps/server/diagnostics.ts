@@ -16,7 +16,7 @@ const phases = [
  'server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
  'provider-selected','provider-start','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
- 'sheet-prepare','sheet-part','sheet-composite','sheet-review','assembly-plan-validated','assembly-components',
+ 'sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
  'rig-prepare','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
@@ -29,9 +29,9 @@ const routes = new Set([
  '/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
  '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
- '/dive/sheet-analyze','/dive/sheet-review','/dive/sheet-prepare','/dive/sheet-recover','/diagnostic/client-error',
+ '/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare','/dive/sheet-recover','/diagnostic/client-error',
 ])
-const previewRoutes = ['/assets/','/image/','/part/','/draft/','/dive-part/','/dive-composite/','/dive-sheet-preview/','/dive-repair-preview/','/dive-rig-preview/','/dive-rig-image/'] as const
+const previewRoutes = ['/assets/','/image/','/part/','/draft/','/dive-part/','/dive-composite/','/dive-foreground/','/dive-anchor-map/','/dive-sheet-preview/','/dive-repair-preview/','/dive-rig-preview/','/dive-rig-image/'] as const
 const outcomes = new Set(['ok','error','cancelled','rejected','start','warning'])
 const reasons = new Set([
  'invalid-input','invalid-image','no-alpha','opaque-output','alpha-halo','alpha-empty','alpha-fringe',

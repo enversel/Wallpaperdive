@@ -489,7 +489,8 @@ export async function productionTurn(
   emit: (e: object) => void,
   transient?:ReadonlyMap<string,Buffer>,
 ) {
-  if (image&&transient?.size)throw new Problem('임시 첨부는 비전 검토 전용입니다')
+  // Transient reviewed buffers are server-created, content-addressed, and
+  // validated by attachedAssets for both vision and masked image repair.
   if (!authenticated || authenticated !== JSON.stringify(codex()))
     throw new Problem('CLI 탐지를 먼저 실행하세요')
   const choice = models.find((m) => m.model === q.model)
@@ -653,8 +654,8 @@ export async function analyzeVision(p: Project,q: Selection & {provider?:Convers
  signal.throwIfAborted();check(p)
  return result
 }
-export async function produceImage(p:Project,q:ImageSelection,instruction:string,signal:AbortSignal,emit:(e:object)=>void) {
- if(q.provider==='codex')return productionTurn(p,q,instruction,true,signal,emit)
+export async function produceImage(p:Project,q:ImageSelection,instruction:string,signal:AbortSignal,emit:(e:object)=>void,transient?:ReadonlyMap<string,Buffer>) {
+ if(q.provider==='codex')return productionTurn(p,q,instruction,true,signal,emit,transient)
  emit({status:q.provider+' · 별도 API 이미지 요청 중'})
- return directImage(p,q,instruction,signal)
+ return directImage(p,q,instruction,signal,transient)
 }

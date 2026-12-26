@@ -208,10 +208,19 @@ export interface Decomposition {
   qa: DecompositionQA
 }
 
-export function splitSemantic(rgba: Uint8Array, width: number, height: number, input: unknown): Decomposition {
+export function splitSemantic(rgba: Uint8Array, width: number, height: number, input: unknown, lockedVisible?:SemanticPlan): Decomposition {
   assertSource(rgba, width, height)
   const plan = semanticPlan.parse(input)
   const ordered = plan.parts.slice().sort((a,b) => a.zOrder - b.zOrder)
+  // A later occlusion pass may change z-order, but it may not steal any of
+  // the visible pixels assigned during the reviewed original-canvas cut.
+  const locked=lockedVisible?semanticPlan.parse(lockedVisible):undefined
+  if(locked){
+    const byId=new Map(ordered.map(p=>[p.id,p]))
+    if(locked.parts.length!==ordered.length||locked.parts.some(p=>{const next=byId.get(p.id);return !next||JSON.stringify([p.points,p.holes??[]])!==JSON.stringify([next.points,next.holes??[]])}))
+      throw Error('승인된 원본 좌표/윤곽을 변경할 수 없습니다.')
+  }
+  const cutOrder=locked?locked.parts.slice().sort((a,b)=>a.zOrder-b.zOrder):ordered
   const n = width * height
   let scans = 0
   for (const p of ordered) {
@@ -226,11 +235,11 @@ export function splitSemantic(rgba: Uint8Array, width: number, height: number, i
   const owners = new Uint8Array(n), overlap = new Uint8Array(n)
   const labels = new Map(ordered.map((p,i) => [p.id, i+1]))
   let overlapPixels = 0
-  ordered.forEach((p,i) => scan(p.points, p.holes ?? [], width, height, (x,y) => {
+  cutOrder.forEach(p => scan(p.points, p.holes ?? [], width, height, (x,y) => {
     const k = y * width + x
     if (!rgba[4*k+3]) return
     if (owners[k] && !overlap[k]) { overlap[k] = 1; overlapPixels++ }
-    owners[k] = i+1
+    owners[k] = labels.get(p.id)!
   }))
   const extents = Array.from({length:ordered.length+1}, empty)
   const counts = new Uint32Array(ordered.length+1)

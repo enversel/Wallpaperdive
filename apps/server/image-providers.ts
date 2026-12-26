@@ -46,8 +46,8 @@ async function boundedJson(res:Response) {
  try{for(;;){const {done,value}=await reader.read();if(done)break;if((size+=value.length)>60*1024**2)throw new Problem('이미지 API 출력 크기 초과');chunks.push(value)}return JSON.parse(Buffer.concat(chunks).toString('utf8'))}
  catch(e){await reader.cancel().catch(()=>{});throw e instanceof Problem?e:new Problem('이미지 API 응답 형식 오류')}
 }
-export async function directImage(p:Project,q:ImageSelection,prompt:string,signal:AbortSignal) {
- const refs=attachedAssets(p,q)
+export async function directImage(p:Project,q:ImageSelection,prompt:string,signal:AbortSignal,transient?:ReadonlyMap<string,Buffer>) {
+ const refs=attachedAssets(p,q,transient)
  const info=imageProviders(false,'').find(x=>x.id===q.provider)
  if(!info?.ready||!(info.resolutions as readonly string[]).includes(q.resolution)||q.effort||(q.model&&q.model!==info.model))throw new Problem('선택한 이미지 API 또는 해상도와 모델을 확인하세요')
  const limited=AbortSignal.any([signal,AbortSignal.timeout(180000)])

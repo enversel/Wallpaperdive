@@ -13,8 +13,9 @@ import { chat, chats, detect, request } from './providers.ts'
 import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from './images.ts'
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
-import { prepareDecomposition, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
+import { prepareDecomposition, prepareAnchoredOcclusion, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
+import {inferAnchoredOcclusion,anchoredOwnershipMap} from './anchored.ts'
 import { reviewAssemblySheet } from './assembly-review.ts'
 import { planDiveAgent } from './dive-agent.ts'
 import {interveneDiveAgent} from './dive-intervention.ts'
@@ -85,6 +86,10 @@ const server = http.createServer(async (req, res) => {
       if (h.cookie?.split('; ').includes('wd=' + assetToken)) {
         const m=route.match(/^\/dive-part\/([a-z0-9-]+)\/([a-z0-9-]+)\/([\w-]+)\/(image|mask|repairMask)$/i)
         if(m){const [,id,job,key,kind]=m;return binary(decompositionBytes(id,job,key,z.enum(['image','mask','repairMask']).parse(kind)),'image/png')}
+        const ownership=route.match(/^\/dive-anchor-map\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
+        if(ownership)return binary((await anchoredOwnershipMap(ownership[1],ownership[2])).guide,'image/png')
+        const foreground=route.match(/^\/dive-foreground\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
+        if(foreground)return binary(await decompositionForegroundBytes(foreground[1],foreground[2]),'image/png')
         const composite=route.match(/^\/dive-composite\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
         if(composite)return binary(decompositionCompositeBytes(composite[1],composite[2]),'image/png')
         const sheet=route.match(/^\/dive-sheet-preview\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
@@ -168,10 +173,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
-    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/sheet-prepare'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
-      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review'].includes(route)
+      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
@@ -190,6 +195,9 @@ const server = http.createServer(async (req, res) => {
         if (route === '/dive/agent-intervene') return send(await interveneDiveAgent(p,input,signal))
         if (route === '/dive/rig-edit') return send(await proposeRigEdit(p,input,signal))
         if (route === '/dive/prepare') return send(await prepareDecomposition(p,input))
+        if(route==='/dive/anchor-order')return send(await inferAnchoredOcclusion(p,input,signal))
+        if(route==='/dive/anchor-apply')return send(await prepareAnchoredOcclusion(p,input))
+        if(route==='/dive/anchor-recover')return send(await recoverAnchoredDraft(p,input))
         if (route === '/dive/repair') return send(await repairDive(p,input,signal))
         if (route === '/dive/manual-repair') return send(await mergeDecompositionRepair(p,input))
         if (route === '/dive/rig') {logEvent('rig-prepare',{outcome:'start'});const result=await prepareRig(p,input);logEvent('rig-validation',{outcome:'ok',stats:{bones:result.stats.bones,slots:result.stats.slots,triangles:result.stats.triangles, warnings:result.warnings.length}});return send(result)}
