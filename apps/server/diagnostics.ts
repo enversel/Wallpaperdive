@@ -16,7 +16,7 @@ const phases = [
  'server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
- 'decomposition-plan','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
+ 'decomposition-plan','sam-predict','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
  'rig-prepare','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
@@ -26,7 +26,7 @@ const providers = new Set(['codex','api','gemini-api','claude','gemini','grok','
 const routes = new Set([
  '/', '/list','/create','/import','/save','/detect','/upload','/inspect-image','/open','/restore','/duplicate','/export','/backup',
  '/chat','/generate','/suggest','/split','/decide','/parts/decide','/draft/key','/draft/reset',
- '/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
+ '/dive/engines','/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
  '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
  '/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare','/dive/sheet-recover','/diagnostic/client-error',
@@ -51,7 +51,7 @@ const knownErrorCodes = new Set([
 const allowedStats = [
  'width','height','bytes','inputBytes','outputBytes','sourceWidth','sourceHeight','sheetWidth','sheetHeight',
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
- 'removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','ignoredPixels','sourcePixels','assignedPixels',
+ 'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','ignoredPixels','sourcePixels','assignedPixels',
  'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent',
  'partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate',
 ] as const

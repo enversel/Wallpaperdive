@@ -1,7 +1,7 @@
 name: Windows regression
 on:
   push:
-    branches: [codex/parts-idle, Dive]
+    branches: [codex/parts-idle, Dive, SAM]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -35,7 +35,7 @@ jobs:
           $env:CHROMIUM_PATH = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
           npm.cmd run e2e
       - name: Dive provider-independent UI, native OpenBone and offline export
-        if: github.ref_name == 'Dive' || github.head_ref == 'Dive'
+        if: github.ref_name == 'Dive' || github.head_ref == 'Dive' || github.ref_name == 'SAM' || github.head_ref == 'SAM'
         run: |
           $env:CHROMIUM_PATH = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
           npm.cmd run e2e:dive

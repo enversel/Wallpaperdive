@@ -14,7 +14,7 @@ export { validateRigDocument } from '../../packages/openbone-contract'
 const normalPoint=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
 const dim=z.int().min(1).max(RIG_MAX_DIMENSION)
 const partSchema=z.object({
-  id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),name:z.string().min(1).max(100),role:z.enum(['base','hair','front_hair','back_hair','face','eye','brow','mouth','neck','chest','torso','sleeve','upper_arm','forearm','hand','hips','skirt','leg','boot','tail','accessory','cloth','foreground','other']),side:z.enum(['left','right','center']),
+  id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),name:z.string().min(1).max(100),role:z.enum(['base','hair','front_hair','back_hair','face','eye','brow','mouth','neck','chest','torso','sleeve','upper_arm','forearm','hand','hips','skirt','leg','thigh','shin','foot','boot','tail','accessory','cloth','foreground','other']),side:z.enum(['left','right','center']),
   parentId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).nullable(),zOrder:z.number().int().min(-1).max(100),pivot:normalPoint,joint:normalPoint.optional(),
   box:z.strictObject({x:z.int().min(0).max(RIG_MAX_DIMENSION),y:z.int().min(0).max(RIG_MAX_DIMENSION),width:dim,height:dim}),
   asset:z.object({id:z.string().regex(/^[a-f0-9]{64}\.png$/),width:dim,height:dim}),
@@ -87,7 +87,7 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
  // body during a pose change. Reject that new rig without invalidating old
  // saved projects or the original image; the semantic plan can be corrected.
  const central=new Set(['neck','chest','torso','hips','face'])
- const limb=new Set(['sleeve','upper_arm','forearm','hand','leg','boot','tail'])
+ const limb=new Set(['sleeve','upper_arm','forearm','hand','leg','thigh','shin','foot','boot','tail'])
  const partById=new Map(parts.map(p=>[p.id,p]))
  for(const part of parts){
   let parent=part.parentId?partById.get(part.parentId):undefined

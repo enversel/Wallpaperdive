@@ -6,7 +6,7 @@ import {withDecompositionDraft,getDecompositionDraft,decompositionBytes} from '.
 import {bytes,check,inspect,Problem} from './storage.ts'
 import {analyzeVision,request} from './providers.ts'
 import {logEvent} from './diagnostics.ts'
-const query=z.strictObject({id:uid,revision:z.int().nonnegative(),job:uid,provider:request.shape.provider.exclude(['mock']),model:request.shape.model,effort:request.shape.effort,confirmed:z.literal(true),brief:z.string().max(4000)})
+const query=z.strictObject({id:uid,revision:z.int().nonnegative(),job:uid,provider:request.shape.provider.exclude(['mock']),model:request.shape.model,effort:request.shape.effort,confirmed:z.literal(true),samReviewed:z.literal(true).optional(),brief:z.string().max(4000)})
 // Every colored pixel is a pixel actually assigned to that part in first pass.
 export async function anchoredOwnershipMap(id:string,job:string,d=getDecompositionDraft(id,job),signal?:AbortSignal){
  if(!d.anchored)throw new Problem('원본 좌표 고정 분절만 지원합니다.')
@@ -32,6 +32,7 @@ export async function inferAnchoredOcclusion(p:Project,input:unknown,signal:Abor
  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
  return withDecompositionDraft(p.id,q.job,async d=>{
   if(d.anchored?.phase!=='cut')throw new Problem('먼저 원본 위치에서 보이는 파트를 분절하세요.')
+  if(d.anchored.sam&&!q.samReviewed)throw new Problem('실제 SAM 마스크 검수가 필요합니다.')
   const source=p.assets.find(a=>a.id===d.source.id)
   if(!source)throw new Problem('원본 누락')
   const w=source.width,h=source.height,{guide,legend}=await anchoredOwnershipMap(p.id,q.job,d,signal)
@@ -40,7 +41,7 @@ export async function inferAnchoredOcclusion(p:Project,input:unknown,signal:Abor
   const context={...p,assets:[...p.assets.filter(a=>a.id!==guideAsset.id),guideAsset]}
   const instructions=[
    'You are a second-stage occlusion and joint planner. Attachment 1 is the source image. Attachment 2 is the actual first-pass visible ownership mask, on exactly the same canvas, with one RGB color per part and dark gray unassigned pixels. Use the legend to identify every part by its exact ID. The visible source pixels and outlines are already cut and LOCKED; do not move, resize, rotate, add or remove visible parts or change visible polygons. Do not generate images.',
-   'Determine true front-to-back drawing order and valid parent hierarchy/side/pivot and joint in normalized source coordinates [0,1]; never parent a central torso/face/hips/neck to a limb. Independent accessories/props must not be descendants of unrelated limbs. Source viewed from the front: use the character’s left/right, preserve the pose.',
+   'Keep draw order independent of hierarchy; thighs, shins and feet can have different depth relative to props, even when connected anatomically. In SAM mode polygons are rough hints, rely on actual ownership mask. Determine true front-to-back drawing order and valid parent hierarchy/side/pivot and joint in normalized source coordinates [0,1]; never parent a central torso/face/hips/neck to a limb. Independent accessories/props must not be descendants of unrelated limbs. Source viewed from the front: use the character’s left/right, preserve the pose.',
    'For each visibly cut part with a genuinely occluded extension, propose repairPoints polygon and occludedBy existing IDs whose zOrder is greater than the hidden part. Only areas actually covered by those foreground pixels are eligible; do not replace visible art, claim empty background, invent new completely invisible parts, or include arbitrary unrelated regions. Use small anatomically appropriate overlaps at joints. Omit repairPoints/occludedBy if no recovery is needed.',
    'Return every existing semantic part ID exactly once. The second stage can modify only the fields in this schema: '+JSON.stringify(z.toJSONSchema(anchoredOcclusion)),
    JSON.stringify({sourceSize:[w,h],colorLegend:legend,visiblePlan:d.anchored.visiblePlan,brief:q.brief}),

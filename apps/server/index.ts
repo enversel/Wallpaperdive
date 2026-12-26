@@ -13,6 +13,8 @@ import { chat, chats, detect, request } from './providers.ts'
 import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from './images.ts'
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
+import {listSegmentationEngines} from './sam.ts'
+import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
 import {inferAnchoredOcclusion,anchoredOwnershipMap} from './anchored.ts'
@@ -173,6 +175,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
+    if (route === '/dive/engines') return send(await listSegmentationEngines())
     if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
@@ -180,7 +183,7 @@ const server = http.createServer(async (req, res) => {
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
-        signal = requestSignal(job.signal,requestDeadline(route,input?.provider,modelRequest))
+        signal = requestSignal(job.signal,route==='/dive/prepare'&&input?.samEngine?undefined:requestDeadline(route,input?.provider,modelRequest))
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
@@ -194,7 +197,7 @@ const server = http.createServer(async (req, res) => {
         if (route === '/dive/agent-plan') return send(await planDiveAgent(p,input,signal))
         if (route === '/dive/agent-intervene') return send(await interveneDiveAgent(p,input,signal))
         if (route === '/dive/rig-edit') return send(await proposeRigEdit(p,input,signal))
-        if (route === '/dive/prepare') return send(await prepareDecomposition(p,input))
+        if (route === '/dive/prepare') return send(await prepareDecomposition(p,input,signal))
         if(route==='/dive/anchor-order')return send(await inferAnchoredOcclusion(p,input,signal))
         if(route==='/dive/anchor-apply')return send(await prepareAnchoredOcclusion(p,input))
         if(route==='/dive/anchor-recover')return send(await recoverAnchoredDraft(p,input))
@@ -235,6 +238,7 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if (route === '/dive/normalize-alpha') return send(await normalizeSourceAlpha(p,input))
     if (route === '/dive/sheet-recover') return send(await recoverAssemblySheet(p,input))
     if (route === '/dive/sheet-reopen') return send(await reopenAssemblySheet(p,input))
     if (route === '/dive/sheet-key') return send(await keyAssemblySheet(p,input))

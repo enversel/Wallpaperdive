@@ -58,6 +58,7 @@ const (
 	idCheck   = 101
 	idRun     = 102
 	idFolder  = 103
+	idEngines = 104
 	wsChild   = 0x40000000
 	wsVisible = 0x10000000
 	wsTabstop = 0x00010000
@@ -88,11 +89,14 @@ type browseInfo struct {
 type jobResult struct {
 	kind, text, details string
 	update              *Update
+	engines             *engineCatalog
+	preferredEngine     string
 	err                 error
 }
 type app struct {
 	root                                                      string
-	hwnd, check, run, folder, rootLabel, status, detail, font uintptr
+	hwnd, check, run, folder, engineButton, engineLabel, rootLabel, status, detail, font uintptr
+	engines                                                   *engineDialog
 	busy, serverRunning                                       bool
 	scale                                                     float64
 	results                                                   chan jobResult
@@ -138,9 +142,11 @@ func (a *app) buttons() {
 	}
 	enabled.Call(a.check, b)
 	enabled.Call(a.run, b)
+	enabled.Call(a.engineButton, b)
 }
 func (a *app) setRoot(root string) {
 	a.root = root
+	writeText(a.engineLabel, "모델 설치 상태는 선택 창에서 확인")
 	if root != "" {
 		writeText(a.rootLabel, "프로젝트: "+root)
 		writeText(a.status, "준비됨. 업데이트를 확인하거나 실행하세요.")
@@ -151,6 +157,9 @@ func (a *app) setRoot(root string) {
 	a.buttons()
 }
 func (a *app) choose() {
+	if a.busy || a.serverRunning || a.engines != nil {
+		return
+	}
 	var display, pathbuf [260]uint16
 	folderTitle := utf16("start.bat이 있는 Wallpaperdive 폴더 선택")
 	bi := browseInfo{Owner: a.hwnd, DisplayName: uintptr(unsafe.Pointer(&display[0])), Title: uintptr(unsafe.Pointer(folderTitle)), Flags: 0x41}
@@ -176,7 +185,7 @@ func (a *app) choose() {
 }
 func (a *app) emit(r jobResult) { a.results <- r; postMessage.Call(a.hwnd, wmResult, 0, 0) }
 func (a *app) begin(status string, task func(string)) {
-	if a.busy || a.serverRunning || a.root == "" {
+	if a.busy || a.serverRunning || a.root == "" || a.engines != nil {
 		return
 	}
 	a.busy = true
@@ -291,6 +300,10 @@ func (a *app) runServer() {
 	})
 }
 func (a *app) process(r jobResult) {
+	if strings.HasPrefix(r.kind, "engine-") {
+		a.processEngine(r)
+		return
+	}
 	if r.kind == "progress" {
 		writeText(a.status, r.text)
 		return
@@ -363,6 +376,9 @@ func windowProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 				case idRun:
 					a.runServer()
 					return 0
+				case idEngines:
+					a.openEngines()
+					return 0
 				case idFolder:
 					a.choose()
 					return 0
@@ -376,6 +392,11 @@ func windowProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 			}
 			return 0
 		case wmClose:
+			if a.engines != nil {
+				// The owned dialog must close first, preserving any install work.
+				postMessage.Call(a.engines.hwnd, wmClose, 0, 0)
+				return 0
+			}
 			if a.busy {
 				a.messageBox("설치/업데이트 작업이 끝날 때까지 기다려 주세요.", "진행 중", 0x40)
 				return 0
@@ -432,7 +453,7 @@ func createApp() (*app, error) {
 		return nil, fmt.Errorf("창 클래스 생성 실패: %v", e)
 	}
 	current = a
-	hwnd, _, e := createWindow.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(utf16("Wallpaperdive · 서버 실행기"))), 0x00CA0000, 0x80000000, 0x80000000, a.px(640), a.px(390), 0, 0, hinst, 0)
+	hwnd, _, e := createWindow.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(utf16("Wallpaperdive · 서버 실행기"))), 0x00CA0000, 0x80000000, 0x80000000, a.px(640), a.px(444), 0, 0, hinst, 0)
 	if hwnd == 0 {
 		return nil, fmt.Errorf("실행기 창 생성 실패: %v", e)
 	}
@@ -444,9 +465,11 @@ func createApp() (*app, error) {
 	a.folder = a.control("BUTTON", "폴더 선택", wsTabstop, 492, 42, 110, 30, idFolder)
 	a.check = a.control("BUTTON", "업데이트 확인", wsTabstop, 20, 83, 282, 45, idCheck)
 	a.run = a.control("BUTTON", "실행", wsTabstop|1, 320, 83, 282, 45, idRun)
-	a.status = a.control("STATIC", "준비 중…", 0, 20, 143, 585, 44, 0)
-	a.detail = a.control("EDIT", "", 0x00800000|wsVScroll|0x0004|0x0800, 20, 191, 582, 137, 0)
-	if a.check == 0 || a.run == 0 || a.folder == 0 || a.status == 0 || a.detail == 0 || a.rootLabel == 0 {
+	a.engineButton = a.control("BUTTON", "분절 엔진 선택 / 다운로드", wsTabstop, 20, 141, 282, 38, idEngines)
+	a.engineLabel = a.control("STATIC", "", 0, 320, 150, 282, 32, 0)
+	a.status = a.control("STATIC", "준비 중…", 0, 20, 192, 585, 44, 0)
+	a.detail = a.control("EDIT", "", 0x00800000|wsVScroll|0x0004|0x0800, 20, 240, 582, 137, 0)
+	if a.check == 0 || a.run == 0 || a.folder == 0 || a.status == 0 || a.detail == 0 || a.rootLabel == 0 || a.engineButton == 0 || a.engineLabel == 0 {
 		destroyWindow.Call(hwnd)
 		return nil, fmt.Errorf("실행기 컨트롤을 만들지 못했습니다.")
 	}

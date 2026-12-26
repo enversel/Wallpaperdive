@@ -46,7 +46,7 @@ export function mergeAnchoredOcclusion(first:SemanticPlan,input:unknown):Semanti
  if(byId.size!==visible.parts.length||order.parts.length!==visible.parts.length||visible.parts.some(p=>!byId.has(p.id)))throw Error('가림 분석은 승인한 모든 기존 파트 ID를 정확히 한 번 포함해야 합니다.')
  const merged=semanticPlan.parse({parts:visible.parts.map(p=>({...p,...byId.get(p.id)!}))})
  const byParent=new Map(merged.parts.map(p=>[p.id,p]))
- const central=new Set(['neck','chest','torso','hips','face']),limb=new Set(['sleeve','upper_arm','forearm','hand','leg','boot','tail'])
+ const central=new Set(['neck','chest','torso','hips','face']),limb=new Set(['sleeve','upper_arm','forearm','hand','leg','thigh','shin','foot','boot','tail'])
  for(const p of merged.parts){
   let parent=p.parentId
   while(parent&&parent!=='base'){

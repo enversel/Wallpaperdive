@@ -15,7 +15,7 @@
     "dev": "npm run bundle && npm start",
     "test": "node --import tsx --test tests/*.test.ts",
     "e2e": "npm run build && node --import tsx tests/browser.ts",
-    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/dive-browser.ts && node --import tsx tests/assembly-browser.ts && node --import tsx tests/dive-agent-browser.ts && node --import tsx tests/dive-agent-sheet-browser.ts && node --import tsx tests/anchored-browser.ts"
+    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/dive-browser.ts && node --import tsx tests/assembly-browser.ts && node --import tsx tests/dive-agent-browser.ts && node --import tsx tests/dive-agent-sheet-browser.ts && node --import tsx tests/anchored-browser.ts && node --import tsx tests/sam-browser.ts"
   },
   "dependencies": {
     "@napi-rs/canvas": "0.1.100",

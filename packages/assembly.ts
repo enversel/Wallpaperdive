@@ -139,7 +139,7 @@ export function validateAssembly(input:unknown,inventory:Inventory,width:number,
  if(problems.length)throw new AssemblyInputError('모든 시트 조각은 정확히 한 파트 또는 제외 목록에 지정해야 합니다. · '+problems.join(' / '))
  if(plan.parts.length<2)throw new AssemblyInputError('조립 파트는 두 개 이상이어야 합니다.')
  const byId=new Map(plan.parts.map(p=>[p.id,p]))
- const limb=new Set(['sleeve','upper_arm','forearm','hand','leg','boot','tail'])
+ const limb=new Set(['sleeve','upper_arm','forearm','hand','leg','thigh','shin','foot','boot','tail'])
  const central=new Set(['neck','chest','torso','hips','face'])
  for(const p of plan.parts){
   let parent=p.parentId,seen=new Set([p.id])

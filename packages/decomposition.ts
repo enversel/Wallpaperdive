@@ -7,7 +7,7 @@ import { z } from 'zod'
  */
 export const decompositionRoles = [
   'hair', 'front_hair', 'back_hair', 'face', 'eye', 'brow', 'mouth', 'neck', 'chest', 'torso',
-  'sleeve', 'upper_arm', 'forearm', 'hand', 'hips', 'skirt', 'leg', 'boot', 'tail',
+  'sleeve', 'upper_arm', 'forearm', 'hand', 'hips', 'skirt', 'leg', 'thigh', 'shin', 'foot', 'boot', 'tail',
   'accessory', 'cloth', 'foreground', 'other',
 ] as const
 const unit = z.number().min(0).max(1)
@@ -210,7 +210,16 @@ export interface Decomposition {
   qa: DecompositionQA
 }
 
-export function splitSemantic(rgba: Uint8Array, width: number, height: number, input: unknown, lockedVisible?:SemanticPlan): Decomposition {
+/** One byte per original canvas pixel; 0 is preserved source residual, and
+ * 1..N identify the exact stable IDs from the approved visible plan array.
+ * The masks are already resolved by the raster engine, never rasterized from
+ * approximate VLM hint polygons. */
+export interface RasterOwnership {
+  ids:string[]
+  owners:Uint8Array
+  overlapPixels:number
+}
+export function splitSemantic(rgba: Uint8Array, width: number, height: number, input: unknown, lockedVisible?:SemanticPlan, raster?:RasterOwnership): Decomposition {
   assertSource(rgba, width, height)
   const plan = semanticPlan.parse(input)
   const ordered = plan.parts.slice().sort((a,b) => a.zOrder - b.zOrder)
@@ -226,23 +235,37 @@ export function splitSemantic(rgba: Uint8Array, width: number, height: number, i
   const n = width * height
   let scans = 0
   for (const p of ordered) {
-    const b = bounds(p.points, width, height)
-    scans += b.width * b.height
+    if(!raster){const b = bounds(p.points, width, height)
+    scans += b.width * b.height}
     if (p.repairPoints) {
       const r = bounds(p.repairPoints, width, height)
       scans += 2 * r.width * r.height
     }
   }
   if (scans > MAX_SCAN_PIXELS) throw Error('분할 영역 합계가 너무 큽니다. 이미지 또는 파트를 줄여 주세요.')
-  const owners = new Uint8Array(n), overlap = new Uint8Array(n)
+  const owners = new Uint8Array(n)
   const labels = new Map(ordered.map((p,i) => [p.id, i+1]))
   let overlapPixels = 0
-  cutOrder.forEach(p => scan(p.points, p.holes ?? [], width, height, (x,y) => {
-    const k = y * width + x
-    if (!rgba[4*k+3]) return
-    if (owners[k] && !overlap[k]) { overlap[k] = 1; overlapPixels++ }
-    owners[k] = labels.get(p.id)!
-  }))
+  if(raster){
+    if(raster.owners.length!==n||raster.ids.length!==ordered.length||new Set(raster.ids).size!==ordered.length||
+      raster.ids.some(id=>!labels.has(id))||!Number.isSafeInteger(raster.overlapPixels)||raster.overlapPixels<0||raster.overlapPixels>n)
+      throw Error('승인된 SAM 픽셀 배정 데이터가 일치하지 않습니다.')
+    const translate=[0,...raster.ids.map(id=>labels.get(id)!)]
+    for(let i=0;i<n;i++){
+      const owner=raster.owners[i]
+      if(owner>ordered.length||owner&&!rgba[i*4+3])throw Error('SAM 픽셀 배정 범위 오류')
+      owners[i]=translate[owner]
+    }
+    overlapPixels=raster.overlapPixels
+  }else{
+    const overlap=new Uint8Array(n)
+    cutOrder.forEach(p => scan(p.points, p.holes ?? [], width, height, (x,y) => {
+      const k = y * width + x
+      if (!rgba[4*k+3]) return
+      if (owners[k] && !overlap[k]) { overlap[k] = 1; overlapPixels++ }
+      owners[k] = labels.get(p.id)!
+    }))
+  }
   const extents = Array.from({length:ordered.length+1}, empty)
   const counts = new Uint32Array(ordered.length+1)
   let sourceVisiblePixels = 0

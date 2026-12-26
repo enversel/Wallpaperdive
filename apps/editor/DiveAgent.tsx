@@ -30,7 +30,7 @@ function clampPosition(p:WindowPosition,rect:{width:number;height:number}):Windo
 }
 type WindowDrag={pointer:number;x:number;y:number;start:WindowPosition;moving:boolean}
 const phase={connection:0,assets:1,animation:2,interaction:3,effects:4,export:5}
-type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
+type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
 const targetSelector=(id:ActionTarget)=>'[data-agent-target="'+id+'"]'
 function visible(el:Element|null):el is HTMLElement {
  return el instanceof HTMLElement&&el.isConnected&&!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'
@@ -349,14 +349,14 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    if(!sheetReached('sheet-plan'))await uiGate(signal,'sheet-analyze','원본과 시트를 선택한 비전 모델에 전송 승인',()=>sheetReached('sheet-plan'),'workshop',true)
    await uiGate(signal,'sheet-prepare','파트 위치·가림·관절 계획 합성 승인',()=>sheetState('sheet-composite')||!!target('rig-build'),'workshop')
    await uiGate(signal,'sheet-review','원본과 실제 합성 결과 AI 비교 검수 승인',()=>sheetState('sheet-reviewed'),'workshop')
-  }else if(step.method==='anchored'){
-   await autoClick(signal,'anchor-start',()=>state('.dive-workshop[data-agent-anchor-mode="on"]'),'원본 위치 고정 방식 선택')
+  }else if(step.method==='anchored'||step.method==='sam'){
+   await autoClick(signal,step.method==='sam'?'sam-start':'anchor-start',()=>state(step.method==='sam'?'.dive-workshop[data-agent-sam-mode="on"]':'.dive-workshop[data-agent-anchor-mode="on"]'),'원본 위치 고정 방식 선택')
    if(!anchorReached('anchor-cut')){
     await uiGate(signal,'rig-analyze','보이는 원본 파트 분절 분석 승인',()=>rigState('analyzed')||anchorReached('anchor-cut'),'workshop',true)
     if(!anchorReached('anchor-cut'))await uiGate(signal,'rig-split','원본 위치 고정 분절 검수 승인',()=>anchorReached('anchor-cut'),'workshop',true)
    }
    if(!anchorReached('anchor-occlusion')){
-    if(!anchorReached('anchor-order-ready'))await uiGate(signal,'anchor-order','고정 분절 기준 가림·관절 분석 승인',()=>anchorReached('anchor-order-ready'),'workshop',true)
+    if(!anchorReached('anchor-order-ready'))await uiGate(signal,'anchor-order',step.method==='sam'?'실제 SAM 마스크 검수 및 가림·관절 분석 승인':'고정 분절 기준 가림·관절 분석 승인',()=>anchorReached('anchor-order-ready'),'workshop',true)
     if(!anchorReached('anchor-occlusion'))await uiGate(signal,'anchor-apply','가림 순서와 숨은 영역 마스크 승인',()=>anchorReached('anchor-occlusion'),'workshop',true)
    }
    if(!anchorReached('anchor-ready'))await uiGate(signal,'anchor-finish','필요한 숨은 영역만 AI 또는 파일로 복원한 뒤 검수 완료 승인',()=>anchorReached('anchor-ready'),'workshop',true)
@@ -364,7 +364,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
    await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')
   }
-  if(step.method==='restored_sheet'||step.method==='anchored')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
+  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
   else await autoClick(signal,'rig-build',()=>rigState('rig')||!!target('rig-approve'),'OpenBone 뼈대 및 움직임 프리뷰 생성 중')
   const oldIds=new Set(latest.current.data.current.layers.map(v=>v.id))
   await uiGate(signal,'rig-approve','리깅 프리뷰 검토 및 프로젝트 등록 승인',()=>!workshop()&&latest.current.data.current.layers.some(v=>!oldIds.has(v.id)&&v.boneRig&&v.id===latest.current.selected),'workshop')

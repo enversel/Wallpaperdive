@@ -6,11 +6,30 @@ import { api, locationOf, type Studio } from './studio'
 
 export function Cutout({ s, a, l }: { s: Studio; a: Asset; l: Layer }) {
   const [open, show] = useState(false)
-  if (a.transparent || !['캐릭터','모브'].includes(a.category || '') || l.rig || l.frames !== 1 || s.p.layers.some(x=>x.rig?.parent===l.id)) return null
+  if (!['캐릭터','모브'].includes(a.category || '') || l.rig || l.boneRig || l.frames !== 1 || s.p.layers.some(x=>x.rig?.parent===l.id)) return null
+  if(a.transparent)return <NormalizeAlpha s={s} a={a} l={l}/>
   return <>
     <button className="outline wide" onClick={()=>show(true)}>단색 배경 제거</button>
     {open && createPortal(<Editor s={s} a={a} l={l} close={()=>show(false)}/>,document.body)}
   </>
+}
+// Only a separately approved, derived copy; the original layer remains available.
+function NormalizeAlpha({s,a,l}:{s:Studio;a:Asset;l:Layer}){
+ const [busy,setBusy]=useState(false),[message,setMessage]=useState('')
+ async function normalize(){
+  if(busy||!confirm('AI 생성 PNG의 거의 불투명한 내부(알파 250~254)만 255로 보정한 작업 사본을 만들까요? RGB, 낮은 알파, 가장자리 및 원본 파일은 보존됩니다. 사본은 원본 대신 표시되며 되돌릴 수 있습니다.'))return
+  const base=s.data.current
+  setBusy(true);setMessage('')
+  try{
+   if(base.layers.length>=64||base.assets.length>=128||base.assets.reduce((n,x)=>n+x.width*x.height,0)+a.width*a.height>200_000_000)throw Error('레이어 또는 에셋 한도 초과')
+   const ref=await s.flush()
+   const result:{changed:number;asset:Asset|null}=await api('dive/normalize-alpha',{...ref,asset:a.id,confirmed:true})
+   if(s.data.current!==base)throw Error('장면이 변경되었습니다. 다시 시작하세요.')
+   if(!result.asset){setMessage('보정할 거의 불투명한 내부 픽셀이 없습니다.');return}
+   s.register([result.asset],l,false,[],true)
+  }catch(e){setMessage((e as Error).message)}finally{setBusy(false)}
+ }
+ return <><button className="outline wide" disabled={busy} onClick={normalize}>{busy?'알파 보정 중…':'가림 복원용 불투명 내부 보정 사본'}</button>{message&&<p className="warn" role="status">{message}</p>}</>
 }
 function Editor({s,a,l,close}:{s:Studio;a:Asset;l:Layer;close:()=>void}) {
   const [color,setColor]=useState('#ff00ff'),[tolerance,setTolerance]=useState(30),
