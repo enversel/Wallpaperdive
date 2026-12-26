@@ -4,6 +4,8 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { uid, project } from '../../packages/schema.ts'
+import { AssemblyInputError } from '../../packages/assembly.ts'
+import {beginDiagnosticRequest,withDiagnosticRequest,endDiagnosticRequest,logEvent} from './diagnostics.ts'
 import { bytes, check, create, exportScene, inspectMetadata, list, load, Problem, read, save, store } from './storage.ts'
 import { chat, chats, detect, request } from './providers.ts'
 
@@ -29,6 +31,10 @@ const title = z.string().trim().min(1).max(128)
 let busy = false,
   imports = 0
 const server = http.createServer(async (req, res) => {
+  const trace=beginDiagnosticRequest(req.method,req.url)
+  res.once('finish',()=>endDiagnosticRequest(trace,res.statusCode))
+  res.once('close',()=>endDiagnosticRequest(trace,res.statusCode,!res.writableFinished))
+  return withDiagnosticRequest(trace,async()=>{
   const send = (data: unknown) => {
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify(data))
@@ -144,6 +150,7 @@ const server = http.createServer(async (req, res) => {
       )
     }
     const input = JSON.parse(data.toString())
+    if(input&&typeof input==='object'&&'provider' in input)logEvent('provider-selected',{provider:input?.provider})
     if (route === '/list')
       return send({ projects: list(), imageAPI: !!process.env.WALLPAPERDIVE_IMAGE_KEY })
     if (route === '/create') return send(await create(title.parse(input.title), input.sample === true))
@@ -156,6 +163,9 @@ const server = http.createServer(async (req, res) => {
     if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
+      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze'].includes(route)
+      let modelFailed=false
+      if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
         signal = AbortSignal.any([
           job.signal,
@@ -175,7 +185,7 @@ const server = http.createServer(async (req, res) => {
         if (route === '/dive/prepare') return send(await prepareDecomposition(p,input))
         if (route === '/dive/repair') return send(await repairDive(p,input,signal))
         if (route === '/dive/manual-repair') return send(await mergeDecompositionRepair(p,input))
-        if (route === '/dive/rig') return send(await prepareRig(p,input))
+        if (route === '/dive/rig') {logEvent('rig-prepare',{outcome:'start'});const result=await prepareRig(p,input);logEvent('rig-validation',{outcome:'ok',stats:{bones:result.stats.bones,slots:result.stats.slots,triangles:result.stats.triangles, warnings:result.warnings.length}});return send(result)}
         if (route === '/split') return send(await prepare(p, input))
         res.setHeader('Content-Type', 'application/x-ndjson')
         const emit = (event: object) => res.write(JSON.stringify(event) + '\n')
@@ -184,11 +194,18 @@ const server = http.createServer(async (req, res) => {
           if (route === '/generate') await stageImage(p, imageRequest.parse(input), signal, emit)
           else await chat(p, request.parse(input), signal, emit)
         } catch (err) {
-          emit({ error: err instanceof Problem ? err.message : '작업 중단 또는 시간 초과' })
+          modelFailed=true
+          logEvent('provider-error',{error:err,provider:input?.provider,outcome:'error'})
+          emit({ error: err instanceof Problem||err instanceof AssemblyInputError ? err.message : '작업 중단 또는 시간 초과 · 진단 ID '+trace.id.slice(0,8) })
         }
         res.end()
         return
+      } catch(error) {
+        modelFailed=true
+        if(modelRequest)logEvent('provider-error',{provider:input?.provider,error,outcome:'error'})
+        throw error
       } finally {
+        if(modelRequest&&!modelFailed)logEvent('provider-complete',{provider:input?.provider,outcome:'ok'})
         busy = false
       }
     }
@@ -208,7 +225,7 @@ const server = http.createServer(async (req, res) => {
     if (route === '/dive/sheet-approve') return send(await approveAssemblySheet(p,input))
     if (route === '/dive/repair-decide') return send(await approveRepair(p,input))
     if (route === '/dive/standalone') {res.setHeader('Content-Disposition','attachment; filename="OpenBone-character.html"');return binary(await standaloneRig(p,input),'text/html; charset=utf-8')}
-    if (route === '/dive/decide') return send(await decideRig(p,input))
+    if (route === '/dive/decide') {const result=await decideRig(p,input);logEvent(input.accept===true?'rig-approved':'draft-rejected',{outcome:input.accept===true?'ok':'rejected'});return send(result)}
     if (route === '/dive/finish') return send(await finishDecomposition(p,uid.parse(input.job),z.boolean().parse(input.accept)))
     if (route === '/parts/decide')
       return send(await finishParts(p, uid.parse(input.job), z.boolean().parse(input.accept)))
@@ -229,26 +246,32 @@ const server = http.createServer(async (req, res) => {
     }
     throw new Problem('지원하지 않는 작업')
   } catch (e) {
+    logEvent('request-error',{error:e,outcome:'error'})
     res.statusCode = 400
     send({
       error:
-        e instanceof Problem
+        e instanceof Problem || e instanceof AssemblyInputError
           ? e.message
           : e instanceof z.ZodError
             ? '입력값을 확인하세요 · ' + e.issues[0]?.path.join('.')
-            : '파일이나 프로젝트를 처리할 수 없습니다. 저장 폴더와 파일을 확인하세요.',
+            : '파일이나 프로젝트를 처리할 수 없습니다. 저장 폴더와 로그를 확인하세요. · 진단 ID '+trace.id.slice(0,8),
+      requestId:trace.id,
     })
   }
+  })
 })
-server.on('error', () => {
+server.on('error', (error) => {
+  logEvent('server-error',{error,outcome:'error'})
   console.error('포트 사용 중입니다. 기존 창을 확인하거나 PORT를 변경하세요. ' + origin)
   process.exitCode = 1
 })
 server.listen(port, '127.0.0.1', () => {
   try { list() } catch (error) {
+    logEvent('server-error',{error,reason:'storage-unavailable',outcome:'error'})
     console.error(error instanceof Problem ? error.message : '저장 폴더 초기화 실패')
     server.close(); process.exitCode=1; return
   }
+  logEvent('server-start',{outcome:'ok'})
   console.log('Wallpaperdive ' + origin + ' · Ctrl+C 종료')
   if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [origin])
 })

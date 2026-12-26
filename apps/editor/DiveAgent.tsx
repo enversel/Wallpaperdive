@@ -1,6 +1,6 @@
-import {useEffect,useRef,useState} from 'react'
+import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent as ReactPointerEvent,type KeyboardEvent as ReactKeyboardEvent} from 'react'
 import {createPortal} from 'react-dom'
-import {ChevronDown,ChevronUp,Send,Square,WandSparkles} from 'lucide-react'
+import {ChevronDown,ChevronUp,GripVertical,Send,Square,WandSparkles} from 'lucide-react'
 import {parseAgentPlan,type AgentPlan,type AgentStep} from '../../packages/dive-agent'
 import {project,type Project,type Layer} from '../../packages/schema'
 import {createRigClip,playableClips} from '../../packages/rig-clips'
@@ -12,6 +12,17 @@ type Message={role:'user'|'agent';text:string}
 type Confirmation={text:string;images?:{before:string;after:string;time:number}}
 type Status={kind:'idle'|'planning'|'running'|'waiting'|'done'|'error'|'cancelled';text:string;index:number;total:number}
 const idle:Status={kind:'idle',text:'대기 중 · 무엇을 만들까요?',index:0,total:0}
+type WindowPosition={left:number;top:number}
+const positionKey='wd-dive-window-position-v1'
+function rememberedPosition():WindowPosition|undefined{
+ try{const p=JSON.parse(sessionStorage.getItem(positionKey)||'null');if(p&&typeof p.left==='number'&&typeof p.top==='number'&&Number.isFinite(p.left)&&Number.isFinite(p.top))return {left:p.left,top:p.top}}catch{/* Unavailable storage must not disable editing. */}
+}
+function rememberPosition(p:WindowPosition|undefined){try{if(p)sessionStorage.setItem(positionKey,JSON.stringify(p))}catch{/* Position is optional; keep it in the current session. */}}
+function clampPosition(p:WindowPosition,rect:{width:number;height:number}):WindowPosition{
+ const right=Math.max(0,window.innerWidth-rect.width-8),bottom=Math.max(0,window.innerHeight-rect.height-8)
+ return {left:Math.max(Math.min(8,right),Math.min(right,p.left)),top:Math.max(Math.min(8,bottom),Math.min(bottom,p.top))}
+}
+type WindowDrag={pointer:number;x:number;y:number;start:WindowPosition;moving:boolean}
 const phase={connection:0,assets:1,animation:2,interaction:3,effects:4,export:5}
 type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'sheet-start'|'sheet-generate'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'export'|'agent-approve'|'agent-input'
 const targetSelector=(id:ActionTarget)=>'[data-agent-target="'+id+'"]'
@@ -50,6 +61,53 @@ function Arrow({id}:{id:ActionTarget}){
 export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:()=>void;restoredSheet?:boolean}){
  const latest=useRef(s);latest.current=s
  const [open,setOpen]=useState(false),[input,setInput]=useState('')
+ const [position,setPosition]=useState<WindowPosition|undefined>(rememberedPosition),[dragging,setDragging]=useState(false)
+ const panel=useRef<HTMLElement|null>(null),positionRef=useRef(position),drag=useRef<WindowDrag|null>(null)
+ function place(p:WindowPosition,save=false){
+  const rect=panel.current?.getBoundingClientRect();if(!rect)return
+  const next=clampPosition(p,rect),old=positionRef.current
+  if(!old||old.left!==next.left||old.top!==next.top){positionRef.current=next;setPosition(next)}
+  if(save)rememberPosition(next)
+ }
+ // The chat remains in view after collapse/expansion, larger approval cards,
+ // viewport resize and a restored position from another screen size.
+ useLayoutEffect(()=>{
+  const el=panel.current;if(!el)return
+  const fit=()=>{
+   const rect=el.getBoundingClientRect(),old=positionRef.current??{left:rect.left,top:rect.top},next=clampPosition(old,rect)
+   if(next.left!==old.left||next.top!==old.top)place(next,true)
+  }
+  fit();window.addEventListener('resize',fit)
+  const observer=new ResizeObserver(fit);observer.observe(el)
+  return()=>{observer.disconnect();window.removeEventListener('resize',fit)}
+ },[])
+ function dragStart(e:ReactPointerEvent<HTMLDivElement>){
+  if(!e.isPrimary||e.button!==0||drag.current||(e.target instanceof Element&&e.target.closest('button,input,textarea,select,a,[contenteditable=true]')))return
+  const rect=panel.current?.getBoundingClientRect();if(!rect)return
+  e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId)
+  drag.current={pointer:e.pointerId,x:e.clientX,y:e.clientY,start:{left:rect.left,top:rect.top},moving:false}
+ }
+ function dragMove(e:ReactPointerEvent<HTMLDivElement>){
+  const d=drag.current;if(!d||d.pointer!==e.pointerId)return
+  const dx=e.clientX-d.x,dy=e.clientY-d.y
+  if(!d.moving&&Math.hypot(dx,dy)<3)return
+  if(!d.moving){d.moving=true;setDragging(true)}
+  place({left:d.start.left+dx,top:d.start.top+dy})
+ }
+ function dragEnd(e:ReactPointerEvent<HTMLDivElement>){
+  const d=drag.current;if(!d||d.pointer!==e.pointerId)return
+  drag.current=null;if(d.moving){setDragging(false);rememberPosition(positionRef.current)}
+  if(e.currentTarget.hasPointerCapture(e.pointerId))e.currentTarget.releasePointerCapture(e.pointerId)
+ }
+ function moveByKey(e:ReactKeyboardEvent<HTMLDivElement>){
+  if(e.target!==e.currentTarget||!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home'].includes(e.key))return
+  e.preventDefault()
+  if(e.key==='Home'){positionRef.current=undefined;setPosition(undefined);try{sessionStorage.removeItem(positionKey)}catch{/* Optional storage. */}return}
+  const rect=panel.current?.getBoundingClientRect();if(!rect)return
+  const n=e.shiftKey?48:16
+  place({left:rect.left+(e.key==='ArrowLeft'?-n:e.key==='ArrowRight'?n:0),top:rect.top+(e.key==='ArrowUp'?-n:e.key==='ArrowDown'?n:0)},true)
+ }
+
  const [messages,setMessages]=useState<Message[]>([]),[plan,setPlan]=useState<AgentPlan>(),[status,setStatus]=useState<Status>(idle)
  const [highlight,setHighlight]=useState<ActionTarget>(),[confirmation,setConfirmation]=useState<Confirmation>()
  const controller=useRef<AbortController|null>(null),decision=useRef<((yes:boolean)=>void)|null>(null)
@@ -184,15 +242,22 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   if(!r)throw Error('승인된 OpenBone 캐릭터 레이어가 필요합니다.')
   if(!x.activeProvider?.ready||x.activeProvider.capabilities.text!=='ready')throw Error('대화 AI 연결이 필요합니다.')
   await navigate(2,signal,l.id)
-  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 새 애니메이션 제작 요청을 보냅니다. 이미지 파일은 보내지 않으며 계정 사용량이 발생할 수 있습니다. 진행할까요?'})
-  // Create the animation and let the existing broker propose only its keys.
-  // Roll the empty clip back on refusal/error unless the user edited meanwhile.
-  x=latest.current;l=getLayer(l.id);r=l.boneRig;if(!r)throw Error('리깅이 변경되었습니다.')
-  const base=x.data.current,created=createRigClip(r.document,r.assetIds,step.name,step.duration)
-  updateLayer(l,{boneRig:{...r,document:created.document as unknown as Record<string,unknown>}})
+  const existing=validateRigDocument(r.document,r.assetIds).animations.find(v=>v.name.toLowerCase()===step.name.toLowerCase())
+  const reviewed=latest.current.data.current
+  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 '+(existing?'기존 '+existing.name+' 애니메이션 수정 요청':'새 애니메이션 제작 요청')+'을 보냅니다. 이미지 파일은 보내지 않으며 계정 사용량이 발생할 수 있습니다. 진행할까요?'})
+  // Built-in Idle/Hover and named existing clips already exist. Reuse their
+  // animation ID instead of attempting a duplicate; only target its keys.
+  // New one-shot clips are staged and rolled back on refusal/error.
+  x=latest.current;l=getLayer(l.id);r=l.boneRig;if(!r||x.data.current!==reviewed)throw Error('리깅이 변경되었습니다.')
+  const base=x.data.current
+  let targetId=existing?.id
+  if(!targetId){
+   const created=createRigClip(r.document,r.assetIds,step.name,step.duration)
+   targetId=created.id;updateLayer(l,{boneRig:{...r,document:created.document as unknown as Record<string,unknown>}})
+  }
   const staging=x.data.current
   try{
-   const response=await json('dive/rig-edit',{...(await x.flush()),layer:l.id,provider:x.provider,model:x.model,effort:x.effort,animation:created.id,prompt:step.brief,confirmed:true},signal)
+   const response=await json('dive/rig-edit',{...(await x.flush()),layer:l.id,provider:x.provider,model:x.model,effort:x.effort,animation:targetId,prompt:step.brief,confirmed:true},signal)
    validateRigDocument(response.document,r.assetIds)
    if(latest.current.data.current!==staging)throw Error('프로젝트가 바뀌어 제안이 적용되지 않았습니다.')
    await humanGate(signal,'agent-approve',{text:step.name+' 애니메이션 제안을 승인할까요? 같은 시각의 기존/변경 포즈를 검토해 주세요.',images:{before:response.original,after:response.preview,time:response.time}})
@@ -200,7 +265,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    const now=getLayer(l.id)
    updateLayer(now,{boneRig:{...now.boneRig!,document:response.document}})
   }catch(e){
-   if(latest.current.data.current===staging){commit(base);await latest.current.flush().catch(()=>{})}
+   if(!existing&&latest.current.data.current===staging){commit(base);await latest.current.flush().catch(()=>{})}
    throw e
   }
  }
@@ -230,9 +295,12 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     const clips=playableClips(validateRigDocument(r.document,r.assetIds)),clip=clips.find(v=>v.id===step.animation||v.name===step.animation)
     const eligible=r.parts.filter(v=>v.role!=='base'),exact=eligible.find(v=>v.id===step.part),names=eligible.filter(v=>v.name===step.part)
     const candidates=exact?[exact]:names.length?names:eligible.filter(v=>v.role===step.part)
-    if(!clip||candidates.length!==1)throw Error('애니메이션 또는 파트가 없습니다. 파트가 여러 개라면 이름 또는 ID를 지정해 주세요.')
-    const b=candidates[0].box,z=l.rigClickRegions??[];if(z.length>=16)throw Error('클릭 영역은 최대 16개입니다.')
-    updateLayer(l,{rigClickRegions:[...z,{id:crypto.randomUUID(),name:step.name,animation:clip.id,area:'circle',hx:(b.x+b.width/2)/r.width,hy:(b.y+b.height/2)/r.height,hw:Math.max(.01,b.width/r.width),hh:Math.max(.01,b.height/r.height),cooldown:step.cooldown}]});break
+    const whole=step.part==='whole_character'||step.part==='CharacterRoot'
+    if(!clip||(!whole&&candidates.length!==1)||(whole&&!eligible.length))throw Error('애니메이션 또는 파트가 없습니다. 파트가 여러 개라면 이름 또는 ID를 지정해 주세요.')
+    const boxes=eligible.map(v=>v.box),left=Math.min(...boxes.map(b=>b.x)),top=Math.min(...boxes.map(b=>b.y))
+    const b=whole?{x:left,y:top,width:Math.max(...boxes.map(b=>b.x+b.width))-left,height:Math.max(...boxes.map(b=>b.y+b.height))-top}:candidates[0].box
+    const z=l.rigClickRegions??[];if(z.length>=16)throw Error('클릭 영역은 최대 16개입니다.')
+    updateLayer(l,{rigClickRegions:[...z,{id:crypto.randomUUID(),name:step.name,animation:clip.id,area:whole?'rect':'circle',hx:(b.x+b.width/2)/r.width,hy:(b.y+b.height/2)/r.height,hw:Math.max(.01,b.width/r.width),hh:Math.max(.01,b.height/r.height),cooldown:step.cooldown}]});break
    }
    case 'preview':if(workshop())throw Error('제작 작업실을 먼저 닫아 주세요.');x.view(true);x.play(true);break
    case 'export_review':await navigate(5,signal);if(state('[data-agent-state="export-done"]')){await navigate(4,signal);await navigate(5,signal)}await uiGate(signal,'export','Wallpaper Engine 내보내기 확인',()=>state('[data-agent-state="export-done"]'),'export');break
@@ -284,8 +352,8 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  const working=status.kind==='planning'||status.kind==='running'||(status.kind==='waiting'&&active)
  const percent=status.total?Math.round(status.index/status.total*100):0
  return createPortal(<>
-  <aside className={'dive-agent '+(open?'expanded':'collapsed')} aria-label="Dive 플로팅 채팅">
-   <div className="dive-agent-heading"><WandSparkles size={16}/><strong>Dive</strong><span className={'dive-agent-badge '+(working&&status.kind!=='waiting'?'running':'')}>{status.kind==='waiting'?(active?'승인 대기':'입력 대기'):working?'활동 중':'대기'}</span><button type="button" aria-label={open?'Dive 채팅 접기':'Dive 채팅 펼치기'} onClick={()=>setOpen(!open)}>{open?<ChevronUp size={15}/>:<ChevronDown size={15}/>}</button></div>
+  <aside ref={panel} className={'dive-agent '+(open?'expanded':'collapsed')+(dragging?' dragging':'')} style={position?{left:position.left,top:position.top,transform:'none'}:undefined} aria-label="Dive 플로팅 채팅">
+   <div className="dive-agent-heading" tabIndex={0} role="group" aria-label="Dive 창 위치 이동" title="제목 표시줄 드래그 또는 방향키로 이동 · Home 키로 위치 초기화" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd} onLostPointerCapture={dragEnd} onKeyDown={moveByKey}><GripVertical size={14} aria-hidden="true"/><WandSparkles size={16}/><strong>Dive</strong><span className={'dive-agent-badge '+(working&&status.kind!=='waiting'?'running':'')}>{status.kind==='waiting'?(active?'승인 대기':'입력 대기'):working?'활동 중':'대기'}</span><button type="button" aria-label={open?'Dive 채팅 접기':'Dive 채팅 펼치기'} onClick={()=>setOpen(!open)}>{open?<ChevronUp size={15}/>:<ChevronDown size={15}/>}</button></div>
    <div role="progressbar" aria-label="Dive 작업 진행도" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.kind==='planning'?undefined:percent} className={'dive-agent-progress '+(status.kind==='planning'?'indeterminate':'')}><span style={{width:(status.kind==='planning'?30:percent)+'%'}}/></div>
    <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
    {open&&<div className="dive-agent-body">

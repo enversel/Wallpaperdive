@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import {join} from 'node:path'
 import {tmpdir} from 'node:os'
 import sharp from 'sharp'
-import {assemblyPlan,componentInventory,extractComponents,validateAssembly} from '../packages/assembly.ts'
+import {assemblyPlan,componentInventory,recognizeSheetComponents,extractComponents,validateAssembly} from '../packages/assembly.ts'
 import {newLayer,type BoneRig} from '../packages/schema.ts'
 import {createRigClip,setRigClipKey} from '../packages/rig-clips.ts'
 import {renderRigPreview} from '../apps/server/openbone.ts'
@@ -32,6 +32,32 @@ test('transparent component connectivity and exact extraction; reject duplicated
  assert.throws(()=>validateAssembly({...plan,parts:[{...plan.parts[0],parentId:'arm'},{...plan.parts[1],parentId:null}]},inv,100,100),/중심 파트/)
  assert.throws(()=>validateAssembly({...plan,parts:[plan.parts[0],{...plan.parts[1],target:{x:.7,y:.2,width:.4,height:.3}}]},inv,100,100),/캔버스 밖/)
  assert.throws(()=>componentInventory(new Uint8Array(10*10*4).fill(255),10,10),/떨어져/)
+})
+test('generated alpha noise and weak bridges recover real parts without changing the source or merging them',()=>{
+ const w=240,h=180,raw=new Uint8Array(w*h*4)
+ const set=(x:number,y:number,a:number)=>raw.set([99,120,170,a],4*(y*w+x))
+ // Two opaque pieces connected only by a nearly transparent one-pixel line.
+ for(let y=10;y<35;y++)for(let x=10;x<35;x++)set(x,y,240)
+ for(let y=10;y<35;y++)for(let x=60;x<85;x++)set(x,y,240)
+ for(let x=35;x<60;x++)set(x,20,1)
+ for(let y=50;y<h-1;y+=3)for(let x=1;x<w-1;x+=3)set(x,y,1)
+ // One genuine faint edge beside the first part and one ambiguous pixel
+ // directly between two other parts.
+ set(9,15,7)
+ set(120,12,240);set(122,12,240);set(121,12,7)
+ const original=raw.slice()
+ assert.throws(()=>componentInventory(raw,w,h),/512/)
+ const v=recognizeSheetComponents(raw,w,h)
+ assert.equal(v.cleanup?.threshold,16)
+ assert.equal(v.components.length,4)
+ assert.equal(v.labels[15*w+9],v.labels[15*w+10],'antialias edge retained')
+ assert.equal(v.labels[20*w+46],0,'faint bridge omitted')
+ assert.equal(v.labels[12*w+121],0,'ambiguous boundary omitted')
+ assert(v.cleanup!.omittedPixels>512)
+ assert(v.cleanup!.fringePixels>0)
+ assert.deepEqual(raw,original,'source PNG data stays intact')
+ assert.deepEqual(recognizeSheetComponents(raw,w,h).components,v.components,'stable IDs on reopening')
+ assert.throws(()=>recognizeSheetComponents(new Uint8Array(10*10*4).fill(255),10,10),/안전하게 인식/)
 })
 test('approved independent sheet yields overlapping torso/arm with no hole when raised; generation staged, reusable, source untouched',async(t)=>{
  const originalFetch=globalThis.fetch,key=process.env.WALLPAPERDIVE_IMAGE_KEY

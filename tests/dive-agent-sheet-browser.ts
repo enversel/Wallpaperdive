@@ -17,7 +17,7 @@ const plan={parts:[
 ],ignored:[]}
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
-writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const prompt=m.message.content[0].text;let answer;if(prompt.startsWith('You are Wallpaperdive')){if(m.message.content.length!==1)throw Error('planner cannot have images');const q=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));if(q.context.imageProvider!=='codex'||!q.context.restoredSheet)throw Error('sheet workflow unavailable');answer={goal:'복원하고 조립',answer:'',steps:[{op:'rig_character',label:'복원 시트 기반 제작',layer:'selected',method:'restored_sheet',brief:'가려진 몸통과 팔을 만들어 원본 자세에 조립'}]};}else{if(m.message.content.filter(x=>x.type==='image').length!==2||!prompt.includes('exact supplied component inventory'))throw Error('assembly references missing');answer=${JSON.stringify(plan)}};console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(answer)}));}`,{mode:0o755})
+writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const prompt=m.message.content[0].text;let answer;if(prompt.startsWith('You are Wallpaperdive')){if(m.message.content.length!==1)throw Error('planner cannot have images');const q=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));if(q.context.imageProvider!=='codex'||!q.context.restoredSheet)throw Error('sheet workflow unavailable');answer={goal:'복원하고 조립',answer:'',steps:[{op:'rig_character',label:'복원 시트 기반 제작',layer:'selected',method:'restored_sheet',brief:'가려진 몸통과 팔을 만들어 원본 자세에 조립'},{op:'create_motion',label:'Idle 조정',layer:'selected',name:'Idle',duration:6,brief:'편안한 기본 자세'},{op:'create_motion',label:'Reaction 제작',layer:'selected',name:'Reaction',duration:2,brief:'팔을 흔들고 돌아오기'},{op:'assign_click',label:'캐릭터 전체 클릭',layer:'selected',name:'전체 캐릭터',animation:'Reaction',part:'whole_character'}]};}else if(prompt.startsWith('You are a motion director')){const ctx=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1)),a=ctx.animations[0],b=ctx.bones.find(x=>x.slots.some(s=>s.startsWith('forearm')))||ctx.bones[1];answer={ops:[{op:'setKeys',bone:b.id,animation:a.id,property:'rotation',keys:[{time:0,value:b.rotation},{time:a.duration/2,value:b.rotation+12},{time:a.duration,value:b.rotation}]}]};}else{if(m.message.content.filter(x=>x.type==='image').length!==2||!prompt.includes('exact supplied component inventory'))throw Error('assembly references missing');answer=${JSON.stringify(plan)}};console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(answer)}));}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
 const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects')},stdio:['ignore','pipe','inherit']})
 try{
@@ -54,6 +54,11 @@ try{
   await state('sheet-plan').waitFor()
   await gate('sheet-prepare',/파트 위치·가림·관절 계획 합성 승인/)
   await gate('rig-approve',/리깅 프리뷰 검토 및 프로젝트 등록 승인/)
+  const approveMotion=async(desc:RegExp)=>{await status.getByText(desc).waitFor({timeout:30_000});await agent.locator('[data-agent-target="agent-approve"]').click()}
+  await approveMotion(/기존 Idle 애니메이션 수정 요청/)
+  await approveMotion(/Idle 애니메이션 제안을 승인/)
+  await approveMotion(/새 애니메이션 제작 요청/)
+  await approveMotion(/Reaction 애니메이션 제안을 승인/)
   await status.getByText(/계획 실행 완료/).waitFor()
   await page.getByText('저장됨',{exact:true}).waitFor()
   const auth={Origin:origin,'X-WD':(await page.locator('meta[name=session]').getAttribute('content'))!}
@@ -61,6 +66,10 @@ try{
   const id=(await call('list')).projects[0].id,p=(await call('open',{id})).project,rig=p.layers.find((l:any)=>l.boneRig)
   assert(rig?.boneRig.assembly);assert(p.layers.some((v:any)=>v.assetId===rig.assetId&&!v.visible));assert(p.assets.some((x:any)=>x.id===rig.boneRig.assembly.sheetAssetId))
   assert.deepEqual(rig.boneRig.assembly.plan,plan)
+  const idle=rig.boneRig.document.animations.filter((a:any)=>a.name==='Idle'),reaction=rig.boneRig.document.animations.find((a:any)=>a.name==='Reaction')
+  assert.equal(idle.length,1);assert(reaction?.timelines.length)
+  const zone=rig.rigClickRegions[0];assert.equal(zone.animation,reaction.id);assert.equal(zone.area,'rect')
+  assert(Math.abs(zone.hw-.7)<.001&&Math.abs(zone.hh-.55)<.001,'whole character bounds')
   const backup=await call('backup',{id,revision:p.revision}),copy=await call('import',backup);assert.deepEqual(copy.layers,p.layers)
   const out=await call('export',{id,revision:p.revision});assert.doesNotMatch(readFileSync(join(out.dir,'scene.js'),'utf8'),/sheetAssetId|assembly/);assert(out.files.includes('rig-textures.js'))
   await page.reload();await page.getByText(/OpenBone · source/).first().waitFor()

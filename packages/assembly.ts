@@ -17,55 +17,104 @@ export const assemblyPlan=z.strictObject({
 })
 export type AssemblyPlan=z.infer<typeof assemblyPlan>
 export type Component={id:number;box:Box;pixels:number}
-export type Inventory={width:number;height:number;labels:Uint16Array;components:Component[]}
+export type AlphaCleanup={reason?:'component-count'|'sheet-connected';threshold:number;omittedPixels:number;omittedAlphaSum:number;fringePixels:number}
+export type Inventory={width:number;height:number;labels:Uint16Array;components:Component[];cleanup?:AlphaCleanup}
+export class AssemblyInputError extends Error {
+ constructor(message:string,readonly code='ASSEMBLY_INVALID_PLAN'){super(message);this.name='AssemblyInputError'}
+}
+class ComponentCountError extends AssemblyInputError {}
 
-/** Every nonzero-alpha pixel is assigned by 8-neighbour connectivity, no luminance/color guess. */
-export function componentInventory(rgba:Uint8Array,width:number,height:number):Inventory {
- if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width*height>12_000_000||rgba.length!==width*height*4)throw Error('파트 시트 픽셀 한도 초과')
+/** Identify 8-connected alpha cores. Exact mode retains every nonzero-alpha
+ * pixel. Noise fallback uses a small threshold to divide weak alpha bridges,
+ * then gives adjacent antialias pixels back to unambiguous neighbouring parts.
+ * Never blur, recolor, modify or merge the original PNG. */
+export function componentInventory(rgba:Uint8Array,width:number,height:number,threshold=1,minimumPixels=1):Inventory {
+ if(!Number.isSafeInteger(width)||!Number.isSafeInteger(height)||width<1||height<1||width*height>12_000_000||rgba.length!==width*height*4)throw new AssemblyInputError('파트 시트 픽셀 한도 초과','ASSEMBLY_PIXEL_LIMIT')
  const n=width*height,labels=new Uint16Array(n),queue=new Uint32Array(n),components:Component[]=[]
+ const visit=65535
  for(let i=0;i<n;i++){
-  if(!rgba[4*i+3]||labels[i])continue
-  if(components.length>=512)throw Error('파트 시트의 분리된 조각이 너무 많습니다. 여백이 있는 깨끗한 시트를 사용하세요.')
-  const id=components.length+1;let head=0,tail=1,minX=width,minY=height,maxX=-1,maxY=-1
-  queue[0]=i;labels[i]=id
+  if(rgba[4*i+3]<threshold||labels[i])continue
+  let head=0,tail=1,minX=width,minY=height,maxX=-1,maxY=-1
+  queue[0]=i;labels[i]=visit
   while(head<tail){
    const k=queue[head++],x=k%width,y=Math.floor(k/width)
    minX=Math.min(x,minX);minY=Math.min(y,minY);maxX=Math.max(x,maxX);maxY=Math.max(y,maxY)
    for(let yy=Math.max(0,y-1);yy<=Math.min(height-1,y+1);yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(width-1,x+1);xx++){
     const j=yy*width+xx
-    if(!labels[j]&&rgba[4*j+3]){labels[j]=id;queue[tail++]=j}
+    if(!labels[j]&&rgba[4*j+3]>=threshold){labels[j]=visit;queue[tail++]=j}
    }
   }
+  if(tail<minimumPixels)continue
+  if(components.length>=512)throw new ComponentCountError('파트 시트의 분리된 조각이 512개를 초과했습니다. 여백이 있는 깨끗한 시트가 필요합니다.','ASSEMBLY_COMPONENT_LIMIT')
+  const id=components.length+1
+  for(let j=0;j<tail;j++)labels[queue[j]]=id
   components.push({id,box:{x:minX,y:minY,width:maxX-minX+1,height:maxY-minY+1},pixels:tail})
  }
- if(components.length<2)throw Error('서로 떨어져 있는 투명 파트 두 개 이상이 필요합니다. 연결된 시트는 다시 생성하거나 분리해 주세요.')
- return {width,height,labels,components}
+ if(components.length<2)throw new ComponentCountError('서로 떨어져 있는 투명 파트 두 개 이상이 필요합니다. 연결된 시트는 다시 생성하거나 분리해 주세요.','ASSEMBLY_ALPHA_EMPTY')
+ if(threshold===1&&minimumPixels===1)return {width,height,labels,components}
+ // Restore only a one-pixel fringe bordering exactly one retained core. A
+ // faint bridge can never grow across the canvas or connect two labelled parts.
+ let fringePixels=0,omittedPixels=0,omittedAlphaSum=0,tail=0
+ const candidates=new Uint16Array(n)
+ for(let i=0;i<n;i++){
+  const alpha=rgba[4*i+3]
+  if(!alpha||labels[i]||alpha>=threshold)continue
+  const x=i%width,y=Math.floor(i/width);let chosen=0,ambiguous=false
+  for(let yy=Math.max(0,y-1);yy<=Math.min(height-1,y+1);yy++)for(let xx=Math.max(0,x-1);xx<=Math.min(width-1,x+1);xx++){
+   const near=labels[yy*width+xx]
+   if(!near||near===visit)continue
+   if(chosen&&chosen!==near)ambiguous=true
+   else chosen=near
+  }
+  if(chosen&&!ambiguous){candidates[i]=chosen;queue[tail++]=i}
+ }
+ for(let j=0;j<tail;j++){
+  const i=queue[j],id=candidates[i],c=components[id-1],x=i%width,y=Math.floor(i/width),b=c.box
+  const rx=Math.max(b.x+b.width,x+1),by=Math.max(b.y+b.height,y+1)
+  b.x=Math.min(b.x,x);b.y=Math.min(b.y,y);b.width=rx-b.x;b.height=by-b.y
+  labels[i]=id;c.pixels++;fringePixels++
+ }
+ for(let i=0;i<n;i++){
+  if(labels[i]===visit)labels[i]=0
+  if(!labels[i]&&rgba[4*i+3]){omittedPixels++;omittedAlphaSum+=rgba[4*i+3]}
+ }
+ return {width,height,labels,components,cleanup:{threshold,omittedPixels,omittedAlphaSum,fringePixels}}
+}
+/** Backward compatible: clean sheets keep exactly the old component IDs.
+ * Only retry count failures, never arbitrary input or actual I/O failures. */
+export function recognizeSheetComponents(rgba:Uint8Array,width:number,height:number):Inventory {
+ let reason:'component-count'|'sheet-connected'='component-count',lastCode='ASSEMBLY_COMPONENT_LIMIT'
+ try{return componentInventory(rgba,width,height)}catch(e){if(!(e instanceof ComponentCountError))throw e;reason=e.code==='ASSEMBLY_ALPHA_EMPTY'?'sheet-connected':'component-count';lastCode=e.code}
+ for(const [threshold,minPixels] of [[16,1],[16,3],[32,3]]){
+  try{const r=componentInventory(rgba,width,height,threshold,minPixels);if(r.cleanup)r.cleanup.reason=reason;return r}catch(e){if(!(e instanceof ComponentCountError))throw e;lastCode=e.code}
+ }
+ throw new AssemblyInputError('파트 조각을 안전하게 인식할 수 없습니다. 서로 떨어진 투명 파트를 준비해 주세요. 원본 후보는 PNG로 다운로드할 수 있습니다.',lastCode)
 }
 function groupBox(items:Component[]):Box {
  const x=Math.min(...items.map(v=>v.box.x)),y=Math.min(...items.map(v=>v.box.y))
  return{x,y,width:Math.max(...items.map(v=>v.box.x+v.box.width))-x,height:Math.max(...items.map(v=>v.box.y+v.box.height))-y}
 }
 function targetBox(target:AssemblyPlan['parts'][number]['target'],w:number,h:number):Box {
- if(target.x+target.width>1+1e-9||target.y+target.height>1+1e-9)throw Error('파트 배치가 원본 캔버스 밖입니다.')
+ if(target.x+target.width>1+1e-9||target.y+target.height>1+1e-9)throw new AssemblyInputError('파트 배치가 원본 캔버스 밖입니다.')
  const x=Math.min(w-1,Math.round(target.x*w)),y=Math.min(h-1,Math.round(target.y*h))
  return{x,y,width:Math.max(1,Math.min(w-x,Math.round((target.x+target.width)*w)-x)),height:Math.max(1,Math.min(h-y,Math.round((target.y+target.height)*h)-y))}
 }
 export function validateAssembly(input:unknown,inventory:Inventory,width:number,height:number){
  const plan=assemblyPlan.parse(input)
  const listed=[...plan.ignored,...plan.parts.flatMap(p=>p.components)]
- if(new Set(listed).size!==listed.length||listed.length!==inventory.components.length||listed.some(i=>!inventory.components.some(v=>v.id===i)))throw Error('모든 시트 조각은 정확히 한 파트 또는 제외 목록에 지정해야 합니다.')
- if(plan.parts.length<2)throw Error('조립 파트는 두 개 이상이어야 합니다.')
+ if(new Set(listed).size!==listed.length||listed.length!==inventory.components.length||listed.some(i=>!inventory.components.some(v=>v.id===i)))throw new AssemblyInputError('모든 시트 조각은 정확히 한 파트 또는 제외 목록에 지정해야 합니다.')
+ if(plan.parts.length<2)throw new AssemblyInputError('조립 파트는 두 개 이상이어야 합니다.')
  const byId=new Map(plan.parts.map(p=>[p.id,p]))
  const limb=new Set(['sleeve','upper_arm','forearm','hand','leg','boot','tail'])
  const central=new Set(['neck','chest','torso','hips','face'])
  for(const p of plan.parts){
   let parent=p.parentId,seen=new Set([p.id])
   while(parent!==null){
-   if(seen.has(parent))throw Error('파트 부모 순환')
+   if(seen.has(parent))throw new AssemblyInputError('파트 부모 순환')
    seen.add(parent);const entry=byId.get(parent)
-   if(!entry)throw Error('파트 부모가 누락되었습니다.')
-   if(central.has(p.role)&&limb.has(entry.role))throw Error('몸통·얼굴·골반 등 중심 파트는 팔·옷소매·다리·꼬리의 자식일 수 없습니다.')
-   if(limb.has(p.role)&&limb.has(entry.role)&&p.side!=='center'&&entry.side!=='center'&&entry.side!==p.side)throw Error('좌우 팔다리 부모가 일치하지 않습니다.')
+   if(!entry)throw new AssemblyInputError('파트 부모가 누락되었습니다.')
+   if(central.has(p.role)&&limb.has(entry.role))throw new AssemblyInputError('몸통·얼굴·골반 등 중심 파트는 팔·옷소매·다리·꼬리의 자식일 수 없습니다.')
+   if(limb.has(p.role)&&limb.has(entry.role)&&p.side!=='center'&&entry.side!=='center'&&entry.side!==p.side)throw new AssemblyInputError('좌우 팔다리 부모가 일치하지 않습니다.')
    parent=entry.parentId
   }
   targetBox(p.target,width,height)
@@ -75,7 +124,7 @@ export function validateAssembly(input:unknown,inventory:Inventory,width:number,
   return {id:p.id,name:p.name,role:p.role,side:p.side,parentId:p.parentId,zOrder:p.zOrder,points:[[x,y],[r,y],[r,b],[x,b]],pivot:p.pivot,joint:p.joint}
  })})
  const geometry=plan.parts.map(p=>({part:p,source:groupBox(p.components.map(i=>inventory.components.find(v=>v.id===i)!)),target:targetBox(p.target,width,height)}))
- if(geometry.reduce((n,v)=>n+v.source.width*v.source.height+v.target.width*v.target.height,0)>24_000_000)throw Error('조립 파트 픽셀 합계 한도 초과')
+ if(geometry.reduce((n,v)=>n+v.source.width*v.source.height+v.target.width*v.target.height,0)>24_000_000)throw new AssemblyInputError('조립 파트 픽셀 합계 한도 초과')
  return {plan,converted,geometry}
 }
 /** Extract only the selected component labels, including antialiased edge pixels. */
@@ -88,10 +137,10 @@ export function extractComponents(rgba:Uint8Array,inventory:Inventory,ids:number
  return out
 }
 export function placedPart(p:AssemblyPlan['parts'][number],target:Box,rgba:Uint8Array):DecomposedPart{
- if(rgba.length!==target.width*target.height*4)throw Error('파트 크기 오류')
+ if(rgba.length!==target.width*target.height*4)throw new AssemblyInputError('파트 크기 오류')
  const visibleMask=new Uint8Array(target.width*target.height)
  let visible=0
  for(let i=0;i<visibleMask.length;i++)if(rgba[4*i+3]){visibleMask[i]=255;visible++}
- if(!visible)throw Error('배치 후 보이는 픽셀이 없는 파트입니다.')
+ if(!visible)throw new AssemblyInputError('배치 후 보이는 픽셀이 없는 파트입니다.')
  return {id:p.id,name:p.name,role:p.role,side:p.side,parentId:p.parentId,zOrder:p.zOrder,pivot:p.pivot,joint:p.joint,box:target,rgba,visibleMask,repairMask:new Uint8Array(visibleMask.length),visiblePixels:visible,repairPixels:0,repairRequestedPixels:0,repairFilledPixels:0}
 }

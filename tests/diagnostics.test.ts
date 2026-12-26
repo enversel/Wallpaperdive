@@ -1,0 +1,125 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { createDiagnostics, type LogPhase, type LogDetails } from '../apps/server/diagnostics.ts'
+import { AssemblyInputError } from '../packages/assembly.ts'
+
+function fixture(t:TestContext){
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'wd-log-test-'))
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true,maxRetries:8,retryDelay:100}))
+ return root
+}
+const filename=(root:string,index=0)=>path.join(root,'logs','Wallpaperdive.log'+(index?'.'+index:''))
+function rows(root:string){
+ return fs.readFileSync(filename(root),'utf8').trim().split('\n').map(line=>JSON.parse(line))
+}
+
+test('diagnostics: request correlation survives awaits and never writes prompts, file paths, tokens or unknown fields',async(t)=>{
+ const root=fixture(t),d=createDiagnostics(root,{warn:false})
+ const secret='PRIVATE_0bf9_TOKEN',hidden='C:\\Users\\PRIVATE_0bf9_TOKEN\\image.png'
+ const a=d.beginDiagnosticRequest('POST','/dive/sheet-approve?name='+encodeURIComponent(secret))
+ const b=d.beginDiagnosticRequest('POST','/dive/sheet-analyze?api_key='+secret)
+ const c=d.beginDiagnosticRequest('POST','/private/'+secret)
+ const err=Object.assign(new AssemblyInputError('prompt '+secret+' path '+hidden),{code:'ASSEMBLY_COMPONENT_LIMIT',stack:hidden,providerOutput:secret})
+ await Promise.all([
+  d.withDiagnosticRequest(a,async()=>{
+   await new Promise(r=>setTimeout(r,10))
+   d.logEvent('sheet-inventory',{stats:{width:1536,height:1024,components:33,alphaThreshold:16,omittedPixels:200,omittedAlphaSum:120,fringePixels:10,secret:secret,filename:hidden} as LogDetails['stats']})
+   d.logEvent('request-error',{error:err,reason:'component-count',provider:secret})
+  }),
+  d.withDiagnosticRequest(b,async()=>{
+   d.logEvent('provider-selected',{provider:'claude',stats:{attachments:2}})
+   d.logEvent('provider-error',{provider:'claude',error:{name:secret,code:secret,status:429,message:hidden,prompt:secret}})
+  }),
+  d.withDiagnosticRequest(c,async()=>{d.logEvent(secret as LogPhase,{reason:secret,stats:{bytes:NaN,components:Infinity}})})
+ ])
+ d.endDiagnosticRequest(a,400);d.endDiagnosticRequest(b,200);d.endDiagnosticRequest(c,403);d.endDiagnosticRequest(a,200)
+ const text=fs.readFileSync(filename(root),'utf8'),lines=rows(root)
+ assert(!text.includes(secret));assert(!text.includes('Users'));assert(!text.includes('api_key'));assert(!text.includes('prompt'));assert(!text.includes('providerOutput'))
+ assert.match(a.id,/^[a-f0-9-]{36}$/i)
+ assert.equal(lines.filter(x=>x.request===a.id&&x.phase==='request-end').length,1)
+ assert.equal(lines.find(x=>x.request===a.id&&x.phase==='request-end').outcome,'error')
+ assert.equal(lines.find(x=>x.request===b.id&&x.phase==='request-end').outcome,'error','streamed HTTP 200 provider errors are failures')
+ const inventory=lines.find(x=>x.phase==='sheet-inventory')
+ assert.equal(inventory.request,a.id);assert.equal(inventory.route,'/dive/sheet-approve')
+ assert.deepEqual(inventory.stats,{width:1536,height:1024,fringePixels:10,components:33,alphaThreshold:16,omittedPixels:200,omittedAlphaSum:120})
+ const failure=lines.find(x=>x.phase==='request-error')
+ assert.deepEqual(failure.error,{name:'AssemblyInputError',code:'ASSEMBLY_COMPONENT_LIMIT'});assert.equal(failure.reason,'component-count');assert.equal(failure.provider,undefined)
+ assert.deepEqual(lines.find(x=>x.phase==='provider-error').error,{name:'Error',status:429})
+ assert.equal(lines.find(x=>x.request===c.id&&x.phase==='unknown').route,'/unknown')
+ assert(lines.every(x=>!Number.isNaN(Date.parse(x.ts))))
+})
+test('rotation: active and old UTF-8 JSON-line logs stay within fixed limits',t=>{
+ const root=fixture(t),d=createDiagnostics(root,{maxBytes:1024,backups:2,level:'debug',warn:false})
+ const request=d.beginDiagnosticRequest('POST','/dive/sheet-prepare')
+ d.withDiagnosticRequest(request,()=>{for(let i=0;i<100;i++)d.logEvent('sheet-part',{provider:'manual',stats:{parts:i,width:200,height:200}})})
+ d.endDiagnosticRequest(request,200)
+ const names=fs.readdirSync(path.join(root,'logs')).sort()
+ assert.deepEqual(names,['Wallpaperdive.log','Wallpaperdive.log.1','Wallpaperdive.log.2'])
+ for(let i=0;i<3;i++){
+  const f=filename(root,i),text=fs.readFileSync(f,'utf8')
+  assert(fs.statSync(f).size<=1024);assert(text.endsWith('\n'))
+  assert(text.trim().split('\n').every(line=>JSON.parse(line).request===request.id))
+ }
+ assert(rows(root).some(x=>x.phase==='request-end'))
+ assert(!fs.existsSync(filename(root,3)))
+})
+test('verbosity: off disables output; errors-only keeps failures and no prompts; normal avoids noisy preview success',t=>{
+ const root=fixture(t)
+ const off=createDiagnostics(root,{level:'off',warn:false}),a=off.beginDiagnosticRequest('POST','/chat')
+ off.withDiagnosticRequest(a,()=>off.logEvent('request-error',{error:new Error('private')}));off.endDiagnosticRequest(a,500)
+ assert(!fs.existsSync(path.join(root,'logs')))
+ const errors=createDiagnostics(root,{level:'errors',warn:false}),b=errors.beginDiagnosticRequest('POST','/chat')
+ errors.withDiagnosticRequest(b,()=>errors.logEvent('provider-selected',{provider:'codex'}));errors.endDiagnosticRequest(b,200)
+ assert(!fs.existsSync(path.join(root,'logs')))
+ const c=errors.beginDiagnosticRequest('POST','/generate');errors.endDiagnosticRequest(c,200,true)
+ assert.equal(rows(root)[0].outcome,'cancelled')
+ const normal=createDiagnostics(root,{warn:false}),prev=normal.beginDiagnosticRequest('GET','/image/private-uuid/private-file.png?token=private')
+ normal.endDiagnosticRequest(prev,200);assert.equal(rows(root).length,1)
+ const denied=normal.beginDiagnosticRequest('GET','/image/private-uuid/private-file.png')
+ normal.endDiagnosticRequest(denied,403)
+ assert.equal(rows(root)[1].route,'/image/*')
+ assert.equal(rows(root)[1].outcome,'error')
+ assert(!fs.readFileSync(filename(root),'utf8').includes('private'))
+})
+test('unsafe directory/file paths are refused; any logging fault is non-fatal',t=>{
+ const root=fixture(t),outside=path.join(root,'outside');fs.mkdirSync(outside)
+ const sentinel=path.join(outside,'Wallpaperdive.log');fs.writeFileSync(sentinel,'DO NOT MODIFY')
+ const actualRoot=path.join(root,'operator');fs.mkdirSync(actualRoot)
+ const logs=path.join(actualRoot,'logs')
+ // On platforms that forbid creating directory symlinks, still exercise the
+ // regular-file and hardlink guards. Windows junctions ordinarily work.
+ let linked=false
+ try{fs.symlinkSync(outside,logs,process.platform==='win32'?'junction':'dir');linked=true}catch{}
+ const d=createDiagnostics(actualRoot,{warn:false})
+ if(linked){
+  assert.doesNotThrow(()=>d.logEvent('server-start'))
+  assert.equal(fs.readFileSync(sentinel,'utf8'),'DO NOT MODIFY')
+  fs.unlinkSync(logs)
+ }
+ fs.writeFileSync(logs,'not a directory')
+ assert.doesNotThrow(()=>d.logEvent('server-start'))
+ assert.equal(fs.readFileSync(logs,'utf8'),'not a directory');fs.unlinkSync(logs);fs.mkdirSync(logs)
+ let hardlinked=false
+ try{fs.linkSync(sentinel,filename(actualRoot));hardlinked=true}catch{}
+ if(hardlinked){
+  assert.doesNotThrow(()=>d.logEvent('server-start'))
+  assert.equal(fs.readFileSync(sentinel,'utf8'),'DO NOT MODIFY')
+  fs.unlinkSync(filename(actualRoot))
+ }
+ let fileLinked=false
+ try{fs.symlinkSync(sentinel,filename(actualRoot),'file');fileLinked=true}catch{}
+ if(fileLinked){
+  assert.doesNotThrow(()=>d.logEvent('server-start'))
+  assert.equal(fs.readFileSync(sentinel,'utf8'),'DO NOT MODIFY')
+  fs.unlinkSync(filename(actualRoot))
+ }
+ assert.doesNotThrow(()=>d.logEvent('server-start'))
+ assert.equal(rows(actualRoot)[0].phase,'server-start')
+ assert.equal(fs.readFileSync(sentinel,'utf8'),'DO NOT MODIFY')
+ assert.throws(()=>d.withDiagnosticRequest(d.beginDiagnosticRequest('POST','/chat'),()=>{throw Error('main workflow error')}),/main workflow error/)
+ const hostile={get outcome(){throw Error('do not throw')}} as LogDetails
+ assert.doesNotThrow(()=>d.logEvent('request-error',hostile))
+})

@@ -8,7 +8,11 @@ import {once} from 'node:events'
 import sharp from 'sharp'
 const dir=mkdtempSync(join(tmpdir(),'Dive assembly ')),port=process.env.WD_ASSEMBLY_TEST_PORT||'47857',origin='http://127.0.0.1:'+port
 const sourcePng=await sharp(Buffer.from('<svg width="100" height="100"><rect x="35" y="25" width="30" height="55" fill="#955544"/><rect x="15" y="42" width="70" height="16" fill="#ddcc88"/></svg>')).png().toBuffer()
-const sheetPng=await sharp(Buffer.from('<svg width="130" height="100"><rect x="3" y="3" width="30" height="55" fill="#955544"/><rect x="45" y="3" width="70" height="16" fill="#ddcc88"/></svg>')).png().toBuffer()
+// Generated-like sheet with >512 isolated 1/255-alpha specks and a faint bridge.
+const sheetRaw=await sharp(Buffer.from('<svg width="130" height="100"><rect x="3" y="3" width="30" height="55" fill="#955544"/><rect x="45" y="3" width="70" height="16" fill="#ddcc88"/></svg>')).ensureAlpha().raw().toBuffer()
+for(let y=62;y<100;y+=3)for(let x=0;x<130;x+=3)sheetRaw.set([255,0,45,1],4*(y*130+x))
+for(let x=33;x<45;x++)sheetRaw.set([255,0,45,1],4*(10*130+x))
+const sheetPng=await sharp(sheetRaw,{raw:{width:130,height:100,channels:4}}).png().toBuffer()
 const source=join(dir,'source.png'),sheet=join(dir,'sheet.png');writeFileSync(source,sourcePng);writeFileSync(sheet,sheetPng)
 const plan={parts:[
  {id:'torso',name:'Torso',role:'torso',parentId:null,side:'center',zOrder:1,components:[1],target:{x:.35,y:.25,width:.3,height:.55},pivot:[.5,.6],rotation:0},
@@ -18,7 +22,7 @@ const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthro
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
 writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));if(m.message.content.filter(x=>x.type==='image').length!==2||!m.message.content[0].text.includes('exact supplied component inventory'))throw Error('assembly references missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(${JSON.stringify(plan)})}));}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
-const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects')},stdio:['ignore','pipe','inherit']})
+const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects'),WALLPAPERDIVE_LOG:'normal'},stdio:['ignore','pipe','inherit']})
 try{
  let log='';server.stdout.on('data',v=>log+=String(v));const deadline=Date.now()+20000
  while(!log.includes('Wallpaperdive '+origin)&&Date.now()<deadline){if(server.exitCode!==null)throw Error(log);await new Promise(r=>setTimeout(r,100))}
@@ -35,7 +39,9 @@ try{
   const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'}),state=(name:string)=>dialog.locator('[data-agent-state="'+name+'"]:visible')
   await dialog.locator('[data-agent-target="sheet-start"]').click();await state('sheet-ready').waitFor()
   await dialog.getByLabel('복원 파트 시트 PNG').setInputFiles(sheet);await state('sheet-preview').waitFor()
+  await dialog.getByRole('link',{name:'복원 시트 PNG 다운로드'}).waitFor()
   await dialog.locator('[data-agent-target="sheet-approve"]').click();await state('sheet-approved').waitFor()
+  await dialog.getByText(/미세 알파 노이즈가 많아 16\/255/).waitFor()
   await dialog.locator('[data-agent-target="sheet-analyze"]').click();await state('sheet-plan').waitFor()
   await dialog.locator('[data-agent-target="sheet-prepare"]').click();await state('sheet-composite').waitFor()
   await dialog.getByText(/동일 픽셀 보존 방식 아님/).waitFor()
@@ -53,6 +59,11 @@ try{
   await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 리깅 다시 편집',exact:true}).click();await state('sheet-ready').waitFor()
   await dialog.getByRole('button',{name:'저장된 복원 시트·조립 계획 다시 열기'}).click();await state('sheet-preview').waitFor()
   await dialog.locator('[data-agent-target="sheet-approve"]').click();await state('sheet-plan').waitFor()
+  const diagnosticText=readFileSync(join(dir,'projects','logs','Wallpaperdive.log'),'utf8'),diagnostics=diagnosticText.trim().split('\n').map(line=>JSON.parse(line))
+  const inventory=diagnostics.find(entry=>entry.phase==='sheet-inventory'&&entry.stats?.alphaThreshold===16)
+  assert(inventory&&inventory.stats.components===2&&inventory.stats.omittedPixels>512)
+  assert(diagnostics.some(entry=>entry.phase==='request-end'&&entry.request===inventory.request&&entry.outcome==='ok'))
+  assert(!diagnosticText.includes('가려진 몸통과 팔 완전 복원')&&!diagnosticText.includes(dir)&&!diagnosticText.includes(auth['X-WD']))
   assert.deepEqual(errors,[]);console.log('Independent sheet browser: import → verified alpha components → non-Codex vision with 2 references → placement approval → real rig approval → source + sheet retained → backup/export → reopen plan passed')
  }finally{await browser.close()}
 }finally{server.kill();if(server.exitCode===null&&server.signalCode===null)await once(server,'exit');rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

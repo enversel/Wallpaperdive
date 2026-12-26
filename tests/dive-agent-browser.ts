@@ -45,6 +45,42 @@ try{
  page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());page.setDefaultTimeout(10000)
  const click=(name:string)=>page.getByRole('button',{name,exact:true}).first().click()
  await page.goto(origin);await page.getByText('철길과 전봇대',{exact:true}).first().waitFor()
+ // Real pointer drag on the floating titlebar, with no accidental toggle.
+ const floating=page.getByRole('complementary',{name:'Dive 플로팅 채팅'})
+ const handle=floating.getByRole('group',{name:'Dive 창 위치 이동'})
+ await handle.waitFor()
+ const initial=(await floating.boundingBox())!
+ assert(Math.abs(initial.x+initial.width/2-720)<3,'initial centered position')
+ const grip=(await handle.boundingBox())!
+ await page.mouse.move(grip.x+32,grip.y+12);await page.mouse.down();await page.mouse.move(1439,899,{steps:12});await page.mouse.up()
+ const moved=(await floating.boundingBox())!
+ assert(moved.x>initial.x+200&&moved.y>initial.y+200,'header drag should move window')
+ const inView=async()=>page.waitForFunction(()=>{
+   const r=document.querySelector('.dive-agent')?.getBoundingClientRect()
+   return !!r&&r.left>=0&&r.top>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5
+ })
+ await inView()
+ assert.equal(await floating.getByRole('button',{name:'Dive 채팅 펼치기'}).count(),1)
+ await floating.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await floating.getByLabel('Dive 요청',{exact:true}).waitFor();await inView()
+ await floating.getByRole('button',{name:'Dive 채팅 접기'}).click();await inView()
+ await page.setViewportSize({width:760,height:480});await inView()
+ const resized=(await floating.boundingBox())!
+ assert(resized.x<moved.x&&resized.y<moved.y,'resize clamps window to the smaller viewport')
+ await page.reload();await handle.waitFor();await inView()
+ const remembered=(await floating.boundingBox())!
+ assert(Math.abs(remembered.x-resized.x)<1&&Math.abs(remembered.y-resized.y)<1,'window position survives a same-tab reload')
+ await page.setViewportSize({width:1440,height:900});await handle.focus();await handle.press('Home')
+ await page.waitForFunction(()=>{const r=document.querySelector('.dive-agent')!.getBoundingClientRect();return Math.abs(r.left+r.width/2-innerWidth/2)<2&&Math.abs(r.top-100)<2})
+ const touchBefore=(await floating.boundingBox())!,touchHandle=(await handle.boundingBox())!,cdp=await page.context().newCDPSession(page)
+ const touchX=Math.round(touchHandle.x+34),touchY=Math.round(touchHandle.y+12)
+ await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1})
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:touchX,y:touchY}]})
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:touchX-160,y:touchY+90}]})
+ await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})
+ await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:false});await cdp.detach()
+ await page.waitForFunction(({x,y})=>{const r=document.querySelector('.dive-agent')!.getBoundingClientRect();return r.x<x-100&&r.y>y+50},{x:touchBefore.x,y:touchBefore.y})
+ await inView();await handle.focus();await handle.press('Home')
+ await page.waitForFunction(()=>{const r=document.querySelector('.dive-agent')!.getBoundingClientRect();return Math.abs(r.left+r.width/2-innerWidth/2)<2&&Math.abs(r.top-100)<2})
  await page.locator('.library input').setInputFiles(source);await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
  await page.getByLabel('에셋 분류').selectOption('캐릭터')
  await click('CLI 연결');await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="대화 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='claude'&&!(x as HTMLOptionElement).disabled))
@@ -98,6 +134,6 @@ try{
  assert(animation&&animation.timelines.length>0)
  assert.deepEqual(rig.rigClickRegions.map((x:any)=>[x.name,x.animation]),[['꼬리 클릭',animation.id]])
  assert.equal(errors.length,0,errors.join('\n'))
- console.log('Dive floating agent: provider-neutral planning, validated effects/layer edits, malicious plan refusal, question follow-up, cancellation before approval, outline rig and animation with real gates, and assigned click region passed.')
+ console.log('Dive floating agent: mouse/touch drag, collapse, viewport and reload persistence, provider-neutral planning, validated effects/layer edits, malicious plan refusal, question follow-up, cancellation before approval, outline rig and animation with real gates, and assigned click region passed.')
  }finally{await browser.close()}
 }finally{server.kill();await new Promise(resolve=>server.once('close',resolve));rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:100})}
