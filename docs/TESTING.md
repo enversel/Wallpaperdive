@@ -25,7 +25,7 @@ npm run e2e
 
 ## 최초 Windows 점검 목록 (기존 실기 결과는 PLANS.md PART IV 참조)
 
-- 깨끗한 Windows 11 x64의 Node 22.17 환경에서 설치, start.bat, 포트 충돌, 공백·한글·긴 경로, 정션 거부와 CLI 종료를 점검합니다. CLI 자동 테스트의 가짜 실행 파일은 POSIX 전용입니다.
+- 깨끗한 Windows 11 x64의 Node 22.17 환경에서 설치, start.bat, 포트 충돌, 공백·한글·긴 경로, 정션 거부와 CLI 종료를 점검합니다. Windows의 대화 테스트도 아래 4차 검증부터 모의 CLI로 실행합니다.
 - [가져오기 안내](EXPORT.md)에 따라 실제 Wallpaper Engine에서 파일 목록, 저장, 바탕화면 적용, 에디터 재시작과 설정 유지 여부를 확인합니다. 오프라인 재적용, 두 모니터의 독립 실행, Texture resolution 설정을 점검합니다.
 - 사용자 속성, 파일과 디렉터리 선택·해제, 영역 진입·이탈, 연속 클릭, 시스템 무음과 오디오 반응, 전체 화면 앱에 의한 일시정지와 재개를 확인합니다.
 - 장면을 30분 이상 유지하고 Task Manager와 DevTools의 CPU, GPU, 메모리 추이를 확인합니다. 과도한 비용이 보이면 원본 크기와 효과 수를 줄여 다시 측정합니다.
@@ -53,4 +53,14 @@ npm run e2e
 - E2E는 임시 서버의 실제 HTTP 응답을 기다리고, 포트 충돌·시작 오류를 별도로 보고합니다. Windows에는 `npx.cmd playwright install chromium` 후 `npm.cmd run e2e`를 사용하세요. 일반 편집 사이트의 4731 포트와 테스트 47853 포트는 다릅니다; 필요 시 WD_TEST_PORT로 바꿀 수 있습니다.
 - 실제 구독 ImageGen과 Codex 비전 분석, Windows Wallpaper Engine과 새 버전의 장시간 성능은 사용자가 실기 확인할 예정입니다. 전체 권한 우회 및 별도 API 자동 전환은 하지 않습니다.
 
-이번 후속 검증: Node.js 24.24.0 Linux에서 TypeScript/Vite/esbuild 및 단위 테스트 **12/12 통과**. 로컬 Chromium headless 158과 `WD_VIRTUAL_ORIGIN=1`로 E2E 통과(기존 편집 및 독립 export, mock ImageGen 승인/거절, 리깅, 폴더 메타데이터 검사와 속성 적용, 라이브러리 전용 가져오기, 단색 배경 제거와 원본 보존, 1920×1080/2560×1080에서 파트 움직임, FPS·pause/resume). Playwright CDN 다운로드 정책 때문에 별도 로컬 Chromium 실행 경로를 지정했습니다. 이 검증은 실제 Codex 계정 호출이나 Windows 실기 테스트가 아닙니다. Windows에서는 POSIX 전용 기존 CLI 테스트 1개는 건너뛰어 **11 pass / 1 skipped / 0 fail** 기대입니다.
+이번 후속 검증: Node.js 24.24.0 Linux에서 TypeScript/Vite/esbuild 및 단위 테스트 **12/12 통과**. 로컬 Chromium headless 158과 `WD_VIRTUAL_ORIGIN=1`로 E2E 통과(기존 편집 및 독립 export, mock ImageGen 승인/거절, 리깅, 폴더 메타데이터 검사와 속성 적용, 라이브러리 전용 가져오기, 단색 배경 제거와 원본 보존, 1920×1080/2560×1080에서 파트 움직임, FPS·pause/resume). Playwright CDN 다운로드 정책 때문에 별도 로컬 Chromium 실행 경로를 지정했습니다. 이 검증은 실제 Codex 계정 호출이나 Windows 실기 테스트가 아닙니다. 이 시점의 Windows 테스트는 POSIX 전용 테스트 1개를 건너뛰었습니다.
+
+## PART IV · 4차 검증 · Windows 임시 폴더 잠금
+
+Windows에서 `productionTurn`이 작업 폴더를 삭제하는 동안 `EBUSY`가 발생했습니다. 기존 코드는 프로세스 트리 종료를 요청한 직후 폴더를 삭제했습니다. 새 코드는 프로세스 시작 시점에 `close`를 구독하고, 정상 종료 시 stdin을 닫은 뒤 종료를 기다립니다. 1.2초 이내에 종료되지 않거나 사용자가 취소하면 해당 프로세스 트리의 종료를 요청합니다. Windows에서 taskkill이 실패한 경우 직접 시작한 자식도 종료합니다. 프로세스와 스트림 종료 후에만 작업 폴더를 지우며 일시적인 파일 잠금은 비동기로 최대 8회 재시도합니다.
+
+- 회귀 테스트는 입력 종료 후 150ms 동안 작업 폴더와 첨부를 사용하는 모의 CLI를 실행합니다. 기존 구현에서 실패했고 수정 후 통과했습니다. 성공뿐 아니라 잘못된 경로, 타 턴 결과, 참조 불일치, 잘못된 PNG가 각각 의도한 오류로 거부되는지도 검사합니다.
+- Linux Node.js 22.17.0과 24.22.3에서 12개 단위 테스트가 모두 통과했습니다. Chromium 가상 오프라인 경로에서도 E2E를 실행했습니다.
+- [첫 Windows 실행](https://github.com/enversel/Wallpaperdive/actions/runs/51869769492)에서 Node.js 22.17.0으로 12개 통과, 실패 0개, 건너뜀 0개를 확인했습니다. 이미지 테스트도 3회 추가 통과했습니다. Edge에서 비동기 파트 저장이 끝나기 전에 레이어 수를 조회하던 테스트는 승인 완료 또는 오류 표시를 기다리도록 수정했습니다.
+- 모의 CLI는 설치된 Codex 계정과 API 키를 사용하지 않습니다. 실제 구독 생성, 실제 이미지 분석, Wallpaper Engine 실기 검증은 별개입니다.
+- 자동 저장이 끝난 뒤 실행 취소와 다시 실행으로 저장된 장면에 돌아오면 불필요한 저장 요청은 생략하고 표시를 ‘저장됨’으로 되돌립니다. E2E에서 이 순서로 리깅을 복구한 뒤 새로고침과 내보내기까지 확인합니다.

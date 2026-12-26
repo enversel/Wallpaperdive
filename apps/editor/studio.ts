@@ -68,7 +68,12 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     clearTimeout(data.timeout)
     const job = data.queue.then(async () => {
       const current = data.current
-      if (data.saved === current) return
+      // Undo followed by redo within the debounce window can restore the
+      // exact saved object. There is no write to await in this case.
+      if (data.saved === current) {
+        setStatus('저장됨')
+        return
+      }
       setStatus('저장 중')
       const r = await api('save', { ...current, revision: data.rev })
       data.rev = r.revision

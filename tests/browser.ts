@@ -195,6 +195,8 @@ try {
     assert.deepEqual(await workshop.getByRole('alert').allTextContents(), [])
     assert.equal(await page.locator('.layer').count(), 11)
     assert.equal(await page.getByLabel('프리셋').inputValue(), 'breathe')
+    // Re-enter the already-saved revision within one autosave interval.
+    await page.getByText('저장됨', { exact: true }).waitFor()
     await click('실행 취소')
     assert.equal(await page.locator('.layer').count(), 7)
     await click('다시 실행')
