@@ -3,7 +3,7 @@ import sharp from 'sharp'
 import { randomUUID } from 'node:crypto'
 import { hash, uid, type Project, type Asset } from '../../packages/schema.ts'
 import { plan, ownership } from '../../packages/parts.ts'
-import { productionTurn, request } from './providers.ts'
+import { analyzeVision, request } from './providers.ts'
 import { bytes, check, inspect, Problem, store } from './storage.ts'
 
 const source = z.strictObject({ id: uid, revision: z.int(), asset: hash })
@@ -11,6 +11,7 @@ const analyze = source.extend({
   model: request.shape.model,
   effort: request.shape.effort,
   confirmed: z.literal(true),
+  provider: request.shape.provider.optional(),
 })
 export async function suggest(p: Project, input: unknown, signal: AbortSignal) {
   const q = analyze.parse(input),
@@ -23,11 +24,10 @@ export async function suggest(p: Project, input: unknown, signal: AbortSignal) {
       : 'scene elements such as people and foreground') +
     '. Trace tight silhouette polygons in back-to-front order. Leave remaining base visible. Use normalized [x,y] coordinates from the top left. Pivot at attachment. Korean name and occlusion description. Return ONLY a JSON array matching ' +
     JSON.stringify(z.toJSONSchema(plan))
-  const { answer } = await productionTurn(
+  const { answer } = await analyzeVision(
     p,
     { ...q, attachments: [a.id] },
     prompt,
-    false,
     signal,
     () => {},
   )

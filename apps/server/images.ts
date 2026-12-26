@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { keyBackground } from '../../packages/matte.ts'
 import { category, provenance, uid, type Asset, type Project } from '../../packages/schema.ts'
-import { generate, productionTurn, request } from './providers.ts'
+import { produceImage, request } from './providers.ts'
+import { imageIds } from './other-providers.ts'
 import { check, inspect, Problem, store } from './storage.ts'
 
 export const imageRequest = request
   .omit({ provider: true, phase: true, layer: true })
   .extend({
     confirmed: z.literal(true),
-    provider: z.enum(['codex', 'api']),
+    provider: z.enum(imageIds),
     category,
     style: z.string().max(160),
     resolution: z.enum(['1536×1024', '1024×1536', '1024×1024', '1920×1080']),
@@ -20,7 +21,7 @@ export const imageRequest = request
   .refine(
     (q) =>
       new Set(q.attachments).size === q.attachments.length &&
-      (q.provider === 'codex' || (!q.attachments.length && q.resolution === '1536×1024')),
+      (q.provider !== 'api' || q.resolution !== '1920×1080'),
   )
 type Draft = { project: string; asset: Asset; data: Buffer; expires: number; requestedAlpha: boolean; original?: {asset: Asset; data: Buffer} }
 const drafts = new Map<string, Draft>()
@@ -45,14 +46,12 @@ export async function stageImage(
       description: q.prompt,
     })
   const { output, model, effort } =
-    q.provider === 'codex'
-      ? await productionTurn(p, q, prompt, true, signal, emit)
-      : { output: await generate(prompt, q.transparent, signal), model: 'gpt-image-1.5', effort: '' }
+    await produceImage(p, q, prompt, signal, emit)
   if (!output) throw new Problem('이미지 누락')
   const info = await inspect(
     output,
     q.category + '-' + job.slice(0, 8) + '.png',
-    q.provider === 'codex' ? 'Codex ImageGen' : 'OpenAI Images',
+    q.provider === 'codex' ? 'Codex ImageGen' : q.provider === 'api' ? 'OpenAI Images' : 'Gemini Images',
   )
   if (p.assets.some((a) => a.id === info.id)) throw new Problem('기존 이미지와 동일한 결과입니다')
   const generation = provenance.parse({

@@ -64,3 +64,15 @@ Windows에서 `productionTurn`이 작업 폴더를 삭제하는 동안 `EBUSY`�
 - [첫 Windows 실행](https://github.com/enversel/Wallpaperdive/actions/runs/51869769492)에서 Node.js 22.17.0으로 12개 통과, 실패 0개, 건너뜀 0개를 확인했습니다. 이미지 테스트도 3회 추가 통과했습니다. Edge에서 비동기 파트 저장이 끝나기 전에 레이어 수를 조회하던 테스트는 승인 완료 또는 오류 표시를 기다리도록 수정했습니다.
 - 모의 CLI는 설치된 Codex 계정과 API 키를 사용하지 않습니다. 실제 구독 생성, 실제 이미지 분석, Wallpaper Engine 실기 검증은 별개입니다.
 - 자동 저장이 끝난 뒤 실행 취소와 다시 실행으로 저장된 장면에 돌아오면 불필요한 저장 요청은 생략하고 표시를 ‘저장됨’으로 되돌립니다. E2E에서 이 순서로 리깅을 복구한 뒤 새로고침과 내보내기까지 확인합니다.
+
+## PART V · Dive 1차 통합 검증 (2026-12-26)
+
+기존 49c940f 기반의 47a5a77 설계를 따르는 별도 Dive 브랜치. Windows의 실제 AI·WE 계정이 없는 Linux 개발 환경에서는 외부 계정 호출을 생략하고 실제 SDK/렌더러, 모의 CLI 및 외부 응답 fixture를 이용해 다음을 확인했습니다.
+
+- `npm ci`, TypeScript, Vite 및 esbuild: 기존 일반 runtime과 OpenBone 활성화 runtime을 각각 빌드. 일반 프로젝트는 OpenBone을 포함하지 않는 경량 출력, 활성 rig 출력에는 승인된 rig 텍스처 data URI 파일·라이선스 고지를 포함.
+- `npm test`: 24개 단위/통합 테스트. 6종 CLI 모의 프로토콜·안전한 옵션/취소·별도 이미지 API 생성/참조 편집·무단 fallback 금지·기존 Codex/저장/내보내기 테스트. 의미 분절 mask 소유권, 구멍/가림, 원본 픽셀 일치 100% 및 silhouette IoU 1.0(합성 fixture), 복원 후보 보류·정렬·승인·출처. 실제 OpenBone 메쉬 가중치·루프·상태 머신·부적절한 문서/스크립트나 파일 경로 거부, AI 뼈대/키프레임 명령 비교 및 잘못된 참조/값 거부.
+- `npm run e2e`: 기존 로컬 스튜디오/이미지 생성 mock/파트 등록/undo/redo/저장·복원/WE 가져오기/정지·애니메이션 호스트 내보내기/15·30·60 FPS 및 pause/resume 회귀.
+- `npm run e2e:dive`: 세 개의 브라우저 실험. (1) 제공자 독립 UI 및 Codex 없는 Claude+Gemini 요청 구성, provider별 모델 상태; (2) 실제 Chromium `file://`에서 native OpenBone WebGL2, 강제 Canvas2D 대체, 샘플 프레임/seek/click/return, 공식 단일 HTML 열기; (3) Codex 미설치 모의 Claude CLI + 원본 분절 + 수동 가림 PNG 복원 + 실제 OpenBone rig 및 조작 UI, AI 모션 변경 broker, undo/redo/저장/복제/독립 HTML 및 전체 WE 폴더, 1920×1080·2560×1080 offline playback, FPS·pause/resume. Chromium은 Linux에서 158.0.8127.0 로컬 바이너리로 실행.
+- Windows 자동 CI는 Dive 브랜치에서도 Node 22.17·Edge로 위 회귀를 실행하도록 구성. 실제 공급자별 계정 로그인, 선택 API의 유료/구독 생성 및 실제 Wallpaper Engine 적용·장시간 성능은 사용자 승인/기기 실기 검증이 남았습니다. 모의 fixture로 실제 서비스의 로그인 성공, 실제 이미지 생성 품질, 전체 자동 리깅 결과를 보장하지 않습니다.
+
+Windows 실제 테스트 순서: [Dive 제작 가이드](DIVE.md#실기-테스트-windows) 및 [연결 가이드](PROVIDERS.md). Codex이 없어도 수동 제작 / 다른 안전한 CLI 경로로 테스트 가능해야 합니다. 실패하면 터미널 로그를 보고 중지하며 애플리케이션 권한을 확대하지 않습니다.

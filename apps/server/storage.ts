@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import sharp from 'sharp'
+import { validateRigDocument } from '../../packages/openbone-contract.ts'
 import {
   asset,
   hash,
@@ -80,10 +81,23 @@ export function atomic(data: string, ...parts: string[]) {
   fs.writeFileSync(tmp, data, { flag: 'wx', flush: true })
   fs.renameSync(tmp, dest)
 }
+export function validateProjectRigs(p:Project) {
+  for(const layer of p.layers){
+    if(!layer.boneRig)continue
+    const rig=layer.boneRig
+    try{
+      const d=validateRigDocument(rig.document,rig.assetIds)
+      if(d.width!==rig.width||d.height!==rig.height||!d.stateMachines.some(m=>m.name===rig.stateMachine))throw Error('rig artboard or state machine mismatch')
+      const ids=new Set(d.images.map(a=>a.src))
+      if(ids.size!==rig.assetIds.length||rig.assetIds.some(id=>!ids.has(id))||d.images.some(a=>!p.assets.some(x=>x.id===a.src&&x.width===a.width&&x.height===a.height)))throw Error('rig texture metadata mismatch')
+    }catch(error){throw new Problem('OpenBone 데이터 검증 실패 · '+(error as Error).message.slice(0,180))}
+  }
+  return p
+}
 export function load(id: string) {
   const p = project.parse(JSON.parse(read(2e6, uid.parse(id), 'wallpaperdive.json').toString()))
   if (p.id !== id) throw new Problem('프로젝트 ID 불일치')
-  return p
+  return validateProjectRigs(p)
 }
 export function list() {
   fs.mkdirSync(local(), { recursive: true })
@@ -108,6 +122,7 @@ export function check(p: Project) {
   return current
 }
 export function save(p: Project) {
+  validateProjectRigs(p)
   const old = check(p)
   if (Buffer.byteLength(JSON.stringify(p)) > 1_950_000)
     throw new Problem('편집 데이터 크기 제한을 초과했습니다.')
@@ -207,7 +222,7 @@ export async function create(
   fs.mkdirSync(local(staging))
   try {
     const data = await populate(p, staging, sample, copy, files)
-    const result = project.parse(data)
+    const result = validateProjectRigs(project.parse(data))
     if (Buffer.byteLength(JSON.stringify(result)) > 1_950_000)
       throw new Problem('편집 데이터 크기 제한을 초과했습니다.')
     atomic(JSON.stringify(result), staging, 'wallpaperdive.json')
@@ -282,10 +297,11 @@ async function populate(
   return { ...p, revision: 1 }
 }
 export function exportScene(p: Project) {
+  validateProjectRigs(p)
   const { layers, background, effects, properties, duration, loop, fit } = p
   const visible = layers.flatMap(({ name, locked, ...l }, i) =>
     l.visible && (!l.rig || layers.find((x) => x.id === l.rig!.parent)?.visible)
-      ? [{ ...l, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
+      ? [{ ...l, boneRig:l.boneRig?.enabled?{...l.boneRig,parts:[],plan:undefined}:undefined, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
       : [],
   )
   const scene = {
@@ -299,21 +315,40 @@ export function exportScene(p: Project) {
   }
   const files = new Map<string, Buffer>()
   const needed = new Set<string>()
+  const hasRig=visible.some(l=>l.boneRig?.enabled)
   const html =
-    '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script src="./scene.js"></script><script src="./runtime.js"></script></body></html>'
+    '<!doctype html><html><head><meta charset="utf-8"><style>body{margin:0;background:#000;overflow:hidden}canvas{display:block;width:100vw;height:100vh}</style></head><body><canvas></canvas><script src="./scene.js"></script>'+(hasRig?'<script src="./rig-textures.js"></script>':'')+'<script src="./runtime.js"></script></body></html>'
   files.set('index.html', Buffer.from(html))
-  files.set('runtime.js', fs.readFileSync('dist/runtime.js'))
+  files.set('runtime.js', fs.readFileSync(hasRig?'dist/runtime-bone.js':'dist/runtime.js'))
+  if(hasRig) files.set('LICENSES.txt',fs.readFileSync('dist/openbone-licenses.txt'))
   files.set(
     'scene.js',
     Buffer.from('window.scene=' + JSON.stringify(scene).replaceAll('<', '\\u003c') + ';'),
   )
-  let size = Array.from(files.values()).reduce((v, b) => v + b.length, 0)
-  for (const l of visible)
-    if (l.assetId && !needed.has(l.assetId)) {
-      size += fs.statSync(local(p.id, 'assets', l.assetId)).size
-      if (size >= 1024 ** 3) throw new Problem('Workshop 용량 제한 초과')
-      needed.add(l.assetId)
+  // Chromium file:// can taint relative PNGs before WebGL uploads. Package
+  // approved part textures as local data, not remote requests and not duplicate PNGs.
+  // The source/static layers continue to use ordinary relative image files.
+  const rigIds=new Set(visible.flatMap(l=>l.boneRig?.assetIds||[]))
+  if(hasRig){
+    let textureBytes=0
+    const textures:Record<string,string>={}
+    for(const id of rigIds){
+      const buffer=bytes(p.id,id);textureBytes+=buffer.length
+      if(textureBytes>96*1024*1024)throw new Problem('OpenBone 텍스처 내보내기 96 MiB 제한')
+      textures[id]='data:image/png;base64,'+buffer.toString('base64')
     }
+    files.set('rig-textures.js',Buffer.from('window.rigTextures='+JSON.stringify(textures)+';'))
+  }
+  let size = Array.from(files.values()).reduce((v, b) => v + b.length, 0)
+  for (const l of visible) {
+    const ids=[...(l.assetId?[l.assetId]:[]),...(l.boneRig?.assetIds||[])]
+    for(const id of ids){
+      if(needed.has(id)||rigIds.has(id)) continue
+      size += fs.statSync(local(p.id, 'assets', id)).size
+      if(size>=1024**3)throw new Problem('Workshop 용량 제한 초과')
+      needed.add(id)
+    }
+  }
   if (!fs.existsSync(local('exports'))) fs.mkdirSync(local('exports'))
   const folder = randomUUID(),
     dir = local('exports', folder),

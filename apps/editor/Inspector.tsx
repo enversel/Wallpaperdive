@@ -1,4 +1,5 @@
 import { Parts } from './Parts'
+import { DiveButton, BoneControls } from './Dive'
 import { Cutout } from './Cutout'
 import { Simulate } from './Simulate'
 import { useState } from 'react'
@@ -142,6 +143,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           <MousePointerClick />
           마우스 반응
         </h3>
+        {l.boneRig&&<p>OpenBone 상태머신: Idle → Hover → React → Recover. 캐릭터 위에 커서를 올리거나 클릭해 테스트하세요. 자동 반응은 Dive 리깅 옵션에서 수정할 수 있습니다.</p>}
         <Options
           label="트리거"
           value={l.trigger}
@@ -212,7 +214,9 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           suffix="초"
           set={(duration) => s.update({ duration })}
         />
-        {a && <Parts a={a} s={s} l={l} />}
+        {a && !l.boneRig && <Parts a={a} s={s} l={l} />}
+        {a && <DiveButton a={a} s={s} l={l} />}
+        <BoneControls s={s} l={l}/>
         {l.rig && (
           <>
             <h4>파트 연결</h4>
@@ -304,7 +308,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
             바꾸세요.
           </p>
         )}
-        {a && (
+        {a && !l.boneRig && (
           <>
             <h4>스프라이트 시트</h4>
             <Field
@@ -407,7 +411,9 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           <Cutout a={a} s={s} l={l} />
           {!a.transparent && ['캐릭터','모브'].includes(a.category || '') &&
             <button className="outline wide" onClick={()=>s.prepareImage(a.id,a.category!, '첨부한 인물의 특징과 스타일, 비율을 유지하여 투명 배경의 독립 에셋으로 재생성해 주세요.')}>AI 투명 에셋 재생성</button>}
-          <Parts a={a} s={s} l={l} />
+          {!l.boneRig && <Parts a={a} s={s} l={l} />}
+          <DiveButton a={a} s={s} l={l} />
+          <BoneControls s={s} l={l}/>
           {a.generation && (
             <details>
               <summary>생성 기록</summary>

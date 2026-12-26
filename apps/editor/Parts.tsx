@@ -127,7 +127,7 @@ function Workshop({
       mode === 'suggest' &&
       !confirm(
         a.name +
-          ' 한 장을 Codex에 전송해 파트와 기준점을 분석할까요? 계정 한도를 사용하며 현재 가이드를 교체합니다.',
+          ' 한 장을 '+s.provider+'에 전송해 파트와 기준점을 분석할까요? 계정 한도를 사용하며 현재 가이드를 교체합니다.',
       )
     )
       return
@@ -140,13 +140,13 @@ function Workshop({
         const c = (cancel.current = new AbortController())
         const result = await post(
           'suggest',
-          { ...ref, asset: a.id, confirmed: true, model: s.model, effort: s.effort },
+          { ...ref, asset: a.id, confirmed: true, provider:s.provider, model: s.model, effort: s.effort },
           c.signal,
         )
         const data = await result.json()
         if (!result.ok) throw Error(data.error)
         change(plan.parse(data))
-        title('Codex 분석 제안 · 경계 확인 필요')
+        title(s.provider+' 분석 제안 · 경계 확인 필요')
         select(0)
       } else if (mode === 'split') {
         if (!plan.safeParse(parts).success) throw Error('파트 이름과 꼭짓점 3개 이상이 필요합니다.')
@@ -335,8 +335,8 @@ function Workshop({
                   {character && !a.transparent && (
                     <p className="warn">투명 배경 미확인 · 배경도 기본 레이어에 남습니다.</p>
                   )}
-                  <button className="outline wide" disabled={!part} onClick={() => work('suggest')}>
-                    Codex로 파트 분석
+                  <button className="outline wide" disabled={!part||!s.activeProvider?.ready||s.activeProvider.capabilities.imageInput!=='ready'} onClick={() => work('suggest')}>
+                    {s.provider==='codex'?'Codex로 파트 분석':s.provider==='manual'?'비전 제공자 선택 필요':s.provider+'로 파트 분석'}
                   </button>
                   <p>
                     흰 점은 회전 기준점입니다. 색 점을 끌어 윤곽을 맞추고 우클릭으로 삭제하세요. 뒤에서

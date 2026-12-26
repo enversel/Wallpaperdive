@@ -43,7 +43,6 @@ type State = {
   project: Project
   history: RecordItem[]
   projects: { id: string; title: string }[]
-  imageAPI: boolean
 }
 const phases = [Terminal, Images, Film, MousePointerClick, WandSparkles, Settings2]
 function LayersPanel({ s }: { s: Studio }) {
@@ -169,6 +168,8 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
     [right, R] = useState(true)
   const [projects, list] = useState(state.projects)
   const [widths, width] = useState([0, 0])
+  // A repair/AI request from any tab must be visible even if the right panel was closed.
+  useEffect(() => { if (s.ai) R(true) }, [s.ai])
   function divider(i: number) {
     return (
       <div
@@ -322,7 +323,7 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
             <div className="panel" key={tab} hidden={!tab || s.ai}>
               <Inspector s={s} />
             </div>
-            <Assistant s={s} imageAPI={state.imageAPI} />
+            <Assistant s={s} />
             {!s.ai && tab !== 0 && (
               <button className="ask" onClick={() => s.chat(true)}>
                 <Sparkles />
@@ -453,10 +454,10 @@ function App() {
   const [state, show] = useState<State>(),
     [error, fail] = useState('')
   async function open(id?: string) {
-    const { projects, imageAPI } = await api('list')
+    const { projects } = await api('list')
     const selected =
       id || projects[0]?.id || (await api('create', { title: '노을빛 해안선', sample: true })).id
-    show({ ...(await api('open', { id: selected })), projects, imageAPI })
+    show({ ...(await api('open', { id: selected })), projects })
   }
   useEffect(() => {
     open().catch((e) => fail(e.message))

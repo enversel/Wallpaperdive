@@ -22,6 +22,87 @@ export async function api(path: string, input: unknown = {}) {
   if (!r.ok) throw Error(result.error)
   return result
 }
+export const providerNames = {
+  manual: '수동 편집',
+  codex: 'Codex CLI',
+  claude: 'Claude Code',
+  gemini: 'Gemini CLI',
+  grok: 'Grok CLI',
+  cursor: 'Cursor CLI',
+  antigravity: 'Antigravity CLI',
+  mock: '로컬 테스트 · 고정 제안',
+} as const
+export const imageProviderNames = {
+  manual: '파일 가져오기',
+  codex: 'Codex ImageGen · ChatGPT 한도',
+  api: 'OpenAI Images · 별도 API 과금',
+  'gemini-api': 'Gemini Images · 별도 API 과금',
+} as const
+export type ConversationProvider = keyof typeof providerNames
+export type ImageProvider = keyof typeof imageProviderNames
+export type Capability = 'ready' | 'unknown' | 'unavailable' | 'error'
+type ModelChoice = {
+  model: string
+  isDefault?: boolean
+  defaultReasoningEffort?: string
+  supportedReasoningEfforts: { reasoningEffort: string }[]
+}
+export type ProviderStatus = {
+  id: Exclude<ConversationProvider, 'manual'>
+  found: boolean
+  ready: boolean
+  status: string
+  version?: string
+  authentication: 'authenticated' | 'required' | 'unknown' | 'not-applicable'
+  models: ModelChoice[]
+  capabilities: {
+    text: Capability
+    imageInput: Capability
+    structuredOutput: Capability
+    nativeImageGenerate: Capability
+    referenceImageEdit: Capability
+    cancellation: Capability
+    modelCatalog: Capability
+    effortOptions: Capability
+  }
+}
+export type ImageProviderStatus = {
+  id: ImageProvider
+  ready: boolean
+  status: string
+  model?: string
+  resolutions: string[]
+  capabilities: { generate: Capability; referenceImageEdit: Capability; transparentOutput: Capability }
+}
+export type ProviderInfo = {
+  providers: ProviderStatus[]
+  imageProviders: ImageProviderStatus[]
+  ready: boolean
+  subscription: boolean
+  status: string
+  diagnostic: string
+  feature: boolean
+  skill: boolean
+  version?: string
+}
+type ModelSelection = { model: string; effort: string }
+function validModelSelection(models: ModelChoice[], choice?: ModelSelection): ModelSelection {
+  const model = choice?.model === '' ? undefined : models.find((m) => m.model === choice?.model)
+    ?? models.find((m) => m.isDefault)
+  if (!model) return { model: '', effort: '' }
+  const effort = choice?.model === model.model && choice.effort === ''
+    ? ''
+    : model.supportedReasoningEfforts.find((e) =>
+        e.reasoningEffort === (choice?.model === model.model ? choice.effort : model.defaultReasoningEffort))?.reasoningEffort
+      ?? model.supportedReasoningEfforts.find((e) => e.reasoningEffort === model.defaultReasoningEffort)?.reasoningEffort
+      ?? ''
+  return { model: model.model, effort }
+}
+function defaultSelection(models: ModelChoice[], model: string): ModelSelection {
+  const m = models.find((v) => v.model === model)
+  return { model: m?.model ?? '', effort: m?.supportedReasoningEfforts.find((v) =>
+    v.reasoningEffort === m.defaultReasoningEffort)?.reasoningEffort ?? '' }
+}
 export const tabs = ['CLI 연결', '이미지·에셋', '애니메이션', '상호작용', '효과·이펙트', '설정·내보내기']
 export function locationOf(p: Project, id: string) {
   return '/image/' + p.id + '/' + id
@@ -55,11 +136,66 @@ export function useStudio(initial: Project, history: RecordItem[]) {
   }).current
   const [category, categorize] = useState<Category>('소품')
   const [imageIntent, setImageIntent] = useState<{id:string;category:Category;prompt:string}>()
+  const [diveIntent, setDiveIntent] = useState<{layerId:string;brief:string}>()
   function prepareImage(id:string,category:Category,prompt:string) {
     categorize(category); setImageIntent({id,category,prompt}); chat(true)
   }
-  const [model, pick] = useState(''),
-    [effort, setEffort] = useState('')
+  // Conversation and image generation have independent selections and model catalogs.
+  // These are session-level UI preferences, never written into a project or an export.
+  const [provider, chooseProvider] = useState<ConversationProvider>('manual')
+  const [imageProvider, setImageProvider] = useState<ImageProvider>('manual')
+  const [providerInfo, setProviderInfo] = useState<ProviderInfo>()
+  const [providerChecking, setProviderChecking] = useState(false)
+  const [conversationModels, setConversationModels] = useState<Partial<Record<ConversationProvider, ModelSelection>>>({})
+  const [imageChoices, setImageChoices] = useState<Partial<Record<ImageProvider, ModelSelection>>>({})
+  const discovery = useRef<AbortController | null>(null)
+  const activeProvider = providerInfo?.providers.find((v) => v.id === provider)
+  const activeImageProvider = providerInfo?.imageProviders.find((v) => v.id === imageProvider)
+  const availableModels = activeProvider?.models ?? []
+  const imageModels = imageProvider === 'codex'
+    ? (providerInfo?.providers.find((v) => v.id === 'codex')?.models ?? [])
+    : []
+  const { model, effort } = validModelSelection(availableModels, conversationModels[provider])
+  const { model: imageModel, effort: imageEffort } = validModelSelection(imageModels, imageChoices[imageProvider])
+  function pick(value: string) {
+    setConversationModels((old) => ({ ...old, [provider]: defaultSelection(availableModels, value) }))
+  }
+  function setEffort(value: string) {
+    setConversationModels((old) => ({ ...old, [provider]: { model, effort: value } }))
+  }
+  function pickImageModel(value: string) {
+    setImageChoices((old) => ({ ...old, [imageProvider]: defaultSelection(imageModels, value) }))
+  }
+  function setImageEffort(value: string) {
+    setImageChoices((old) => ({ ...old, [imageProvider]: { model: imageModel, effort: value } }))
+  }
+  async function refreshProviders() {
+    if (discovery.current) return
+    const controller = (discovery.current = new AbortController())
+    setProviderChecking(true)
+    try {
+      const response = await post('detect', {}, controller.signal)
+      const data = await response.json()
+      if (!response.ok) throw Error(data.error || 'CLI 탐지 실패')
+      if (!Array.isArray(data.providers) || !Array.isArray(data.imageProviders))
+        throw Error('제공자 지원 정보를 확인할 수 없습니다. 서버를 업데이트하세요.')
+      setProviderInfo(data)
+    } catch (e) {
+      if (!controller.signal.aborted) report(e)
+    } finally {
+      if (discovery.current === controller) {
+        discovery.current = null
+        setProviderChecking(false)
+      }
+    }
+  }
+  useEffect(() => {
+    void refreshProviders()
+    return () => {
+      discovery.current?.abort()
+      discovery.current = null
+    }
+  }, [])
   const layer = p.layers.find((l) => l.id === selected)
   function report(e: unknown) {
     setError(e instanceof Error ? e.message : String(e))
@@ -154,6 +290,7 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     })
     const next = project.parse({
       ...d,
+      schemaVersion:[...all.values()].some(a=>a.generation?.provider==='gemini-api')?2:d.schemaVersion,
       assets: [...all.values()],
       layers: libraryOnly ? d.layers : [...d.layers.map(l=>hideOriginal && l.id===original?.id ? {...l,visible:false} : l), ...layers],
     })
@@ -218,11 +355,28 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     categorize,
     imageIntent,
     setImageIntent,
+    diveIntent,
+    setDiveIntent,
     prepareImage,
+    provider,
+    chooseProvider,
+    providerInfo,
+    providerChecking,
+    refreshProviders,
+    activeProvider,
+    availableModels,
     model,
     pick,
     effort,
     setEffort,
+    imageProvider,
+    setImageProvider,
+    activeImageProvider,
+    imageModels,
+    imageModel,
+    pickImageModel,
+    imageEffort,
+    setImageEffort,
     flush,
     status,
     error,

@@ -12,13 +12,33 @@
 
 실행은 임시 폴더에서 shell 없이 고정 argv와 stdin을 사용합니다. Windows npm의 codex.cmd는 직접 해석하지 않고 확인된 패키지 경로의 JS를 Node로 실행합니다. exec에 읽기 전용 샌드박스, 임시 세션, 사용자 설정 무시, 셸 도구 비활성화를 요청합니다. CLI 버전에 따라 지원이 다릅니다. 신뢰할 수 있는 로컬 PATH와 CLI만 사용하세요. 인증 자체는 CLI에서 관리합니다. 로컬 기록은 프로젝트마다 최근 30건을 평문으로 저장하므로 민감한 값은 입력하지 마세요.
 
-Claude Code, Gemini, Grok, Cursor, Antigravity는 각각 claude, gemini, grok, cursor-agent, agy라는 후보 파일 경로만 확인합니다. 인증과 모델 호출을 지원하지 않습니다. GUI 앱은 실행하지 않습니다.
+## 다른 CLI (Dive)
+
+대화/분석 제공자와 이미지 제공자는 서로 독립입니다. Codex를 설치하지 않거나 로그아웃해도 수동 편집, 분절, OpenBone 리깅·모션, HTML 출력은 작동하며 비-Codex CLI를 선택하면 명시된 capability를 통해 작업할 수 있습니다. CLI는 신뢰할 수 있는 공식 배포본만 설치하세요. 사용자 PC의 실제 CLI 버전 및 인증은 아직 검증 대기이며, CI와 로컬 테스트는 모의 CLI를 사용했습니다.
+
+| CLI | 구현한 요청 경로 | 이미지 읽기 | 실기 조건 |
+| --- | --- | --- | --- |
+| Claude Code | 공식 print/stream-json, 제한 모드, 도구 비활성 | 첨부 이미지 분석 지원 경로 | 공식 CLI 설치·로그인; 안전 플래그 및 auth status 확인. [공식 문서](https://code.claude.com/docs/en/cli-reference) |
+| Gemini CLI | headless JSON + 별도 정책, 모델 도구 거부 | 선택 파일 첨부 경로 | 별도 인증 프로필, hooks/plugins/MCP 없는 구성, 지원 플래그 확인. [공식 문서](https://geminicli.com/docs/cli/headless/) |
+| Grok Build | strict sandbox, 한 턴, 도구 및 외부 접근 제한 | 현재 텍스트만 | 별도 인증 프로필 및 지원되는 Grok CLI 헤드리스 옵션. [공식 문서](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md) |
+| Cursor CLI | Grok 호환 CLI의 strict sandbox 체계 | 현재 텍스트만 | 정식 호환 플래그가 있는 설치본만; 레거시 CLI는 미지원 표시. [공식 변경 내역](https://grok.com/product/build/changelog) |
+| Antigravity CLI | plan/제한된 설정/stream-json | 현재 텍스트만 | 별도 인증 프로필, 설치 버전의 공식 헤드리스 플래그 및 권한 확인 |
+
+다른 CLI의 모델/추론 목록이 검증되지 않은 경우 해당 CLI 기본값만 허용합니다. 경로 감지, 플래그 호환, 인증 상태, 실제 작업 성공은 서로 다릅니다. 사용자 설정 훅/플러그인/MCP/임의 도구와 넓은 파일 권한을 사용하지 않습니다. 필요한 안전 옵션이 없다면 **미지원**으로 남으며 다른 제공자로 몰래 전환하지 않습니다.
+
+Gemini/Grok/Cursor/Antigravity는 사용자가 별도 폴더에 공식 인증을 마친 제한된 프로필을 지정하여야 합니다. 서버 시작 전에 해당 제공자에 맞는 환경 변수 하나를 지정하세요. 예: 이미 준비된 전용 프로필이 있을 때 ` $env:WALLPAPERDIVE_GEMINI_HOME = 'C:\WD-CLI\Gemini' ` (나머지는 각각 `WALLPAPERDIVE_GROK_HOME`, `WALLPAPERDIVE_CURSOR_HOME`, `WALLPAPERDIVE_ANTIGRAVITY_HOME`). 이 값은 인증된 홈 디렉터리의 경로이지 API 키가 아닙니다. 같은 HOME/USERPROFILE 및 해당 CLI의 공식 프로필 설정으로 공식 로그인한 뒤 앱을 시작하세요. 다른 앱의 홈 전체나 인증 토큰을 복사하지 않으며 전용 프로필은 hooks/MCP/설치된 확장 없는 상태를 유지합니다. 설정 방식·CLI 버전은 실제 환경에서 공식 문서를 확인하세요. 확인되지 않은 옵션으로 권한을 넓히지 않습니다.
+
+비전 미지원 CLI도 수동 분절 계획을 기반으로 motion/effects와 실제 OpenBone 제한 op를 제안할 수 있습니다. 원본 이미지를 해당 모델에 읽혔다고 표시하지 않습니다. 별도의 이미지 편집 모델을 지정하거나 사용자 PNG를 직접 등록하세요.
 
 ## OpenAI Images
 
-서버 프로세스에만 `WALLPAPERDIVE_IMAGE_KEY` 환경 변수를 설정한 뒤 시작하세요. 키는 저장소, 브라우저 설정이나 프로젝트 파일에 입력하지 마세요. OS 보안 저장소 통합은 미지원입니다. **이미지 제공자 → OpenAI Images**에서 투명 배경 여부와 설명을 지정하고 매 요청마다 비용 안내를 확인하세요. 서버는 `https://api.openai.com/v1/images/generations`에 gpt-image-1.5, 1536 × 1024 PNG 한 장을 요청합니다. 생성한 이미지는 검토 후 승인해야 에셋과 레이어가 됩니다. 별도 CLI 계정을 재사용하지 않습니다.
+서버 프로세스에만 `WALLPAPERDIVE_IMAGE_KEY` 환경 변수를 설정한 뒤 시작하세요. 키는 저장소, 브라우저 설정이나 프로젝트 파일에 입력하지 마세요. OS 보안 저장소 통합은 미지원입니다. **이미지 제공자 → OpenAI Images**에서 투명 배경 여부와 설명을 지정하고 매 요청마다 비용 안내를 확인하세요. 서버는 gpt-image-1.5에 PNG 한 장을 요청합니다. 첨부 없음은 공식 generations, 첨부가 있으면 공식 multipart edits 경로를 사용하고 허용 해상도와 파일 크기를 확인합니다. 생성한 이미지는 검토 후 승인해야 에셋과 레이어가 됩니다. 별도 CLI 계정을 재사용하지 않습니다.
 
 한 번에 한 작업, 대화는 최장 180초, 이미지 생성은 최장 300초입니다. 중지 시 클라이언트 요청을 끊고 서버는 해당 프로세스 트리나 API 요청을 취소합니다. 이미 진행된 외부 작업의 과금 취소는 보장되지 않습니다.
+
+## Gemini 이미지 API (선택)
+
+서버 실행 전에 사용자 본인의 `WALLPAPERDIVE_GEMINI_IMAGE_KEY` 및 공식적으로 이미지 출력과 해당 계정에서 참조 기반 편집을 지원하는 모델 ID `WALLPAPERDIVE_GEMINI_IMAGE_MODEL`을 설정합니다. 비용/한도는 Gemini API 계정 기준이며 Gemini CLI 또는 ChatGPT 구독 사용량과 별개입니다. 모델명이 있다고 실제 기능을 보장하지 않으므로 최초 단일 요청을 직접 검증하세요. PNG로 정규화한 뒤 승인/거절, 불투명 결과 안내, 마스크 합성을 거칩니다. 알파 출력은 보장하지 않습니다. 키를 문서, 소스, UI 또는 로그에 넣지 않습니다.
 
 ## Codex ImageGen 실험 기능
 
@@ -34,3 +54,7 @@ Claude Code, Gemini, Grok, Cursor, Antigravity는 각각 claude, gemini, grok, c
 
 
 투명 요청에 불투명 결과가 오면 버리지 않고 불일치를 표시합니다. 명시적으로 불투명 원본을 승인하거나, 별도 과금 없는 단색 배경 제거 미리보기(최대 1,200만 픽셀)를 검토하여 승인할 수 있습니다. 마스크 처리는 바깥 경계와 연결된 색상만 제거합니다. 파생 PNG와 최초 생성 원본을 각각 보존합니다. 참조 이미지에서 가려진 배경 복원 또는 투명 에셋 재생성은 별도 ImageGen 요청을 준비할 뿐, 자동 전송이나 자동 합성하지 않습니다.
+
+## Dive의 승인과 재사용
+
+자세한 제작 절차는 [Dive 제작 가이드](DIVE.md)를 보세요. CLI 선택은 앱에 새로운 권한을 주지 않습니다. 분석한 계획, 복원 PNG, OpenBone 모션 수정안은 각각 검토하고 승인합니다. 원본/보이는 픽셀은 보존되며, 외부 생성 비용이 이미 사용되었다면 거절해도 환불되지는 않습니다.

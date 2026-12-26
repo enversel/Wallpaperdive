@@ -909,3 +909,10 @@ fieldset label,
 .generated {
   background: repeating-conic-gradient(#323841 0 25%, #1c2128 0 50%) 50%/20px 20px;
 }
+
+/* Dive review pairs preserve alpha and fit large source artwork. */
+.dive-workshop .part-tools textarea { width: 100%; min-height: 75px; resize: vertical; }
+.dive-workshop .part-tools .row select { max-width: 63%; }
+.dive-workshop .part-canvas img { object-fit: contain; max-width: 100%; max-height: 62vh; }
+.dive-workshop .part-canvas canvas { max-width: 100%; max-height: 62vh; height: auto; }
+.dive-workshop .part-tools .result { margin: 8px 0; padding: 10px; }

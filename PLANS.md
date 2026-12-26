@@ -659,3 +659,16 @@ OpenBone `export_file`의 `format: web`, `singleFile: true`는 캐릭터 단독 
 - **검증/릴리스 필수 조건**: (1) Windows에서 Codex 없는 PATH/로그아웃으로 시작하여 다른 제공자 선택, mock CLI 비전 JSON → 이미지 참조 edit mock/수동 파트 → OpenBone 리깅 → 클릭 상태머신 → offline HTML/WE 폴더 export 전체 성공; (2) 6개 CLI adapter 계약 fixture에서 설치 탐지·인증/모델/추론·제한 권한·첨부·결과/교체/취소/실패 처리; (3) 실제 비-Codex 제공자 중 최소 Claude 또는 Gemini 한 종으로 사용자 허용 범위 내 분석·제안 단계를 실기 검증하고 다른 이미지 provider 또는 수동 파일과 연결하여 제작 완료; (4) 목표 6종에 대해 각각 실제 설치 버전·검증 날짜·기능별 지원 행렬과 실패 원인 문서화, 확인되지 않은 기능은 완료로 표시 금지; (5) 원본 프로젝트와 생성 기록이 다른 제공자로 변경되어도 정상 저장/불러오기/재편집, 기존 승인된 이미지로 Codex 없이 재생/출력; (6) 외부 호출이 없는 상태에서 mock+수동 모드의 전 단계 및 동일 scene 계약 검사. 다른 제공자의 실제 기능 검증을 사용자에게 요구하는 경우 그 계정은 사용자가 직접 선택/로그인; 비전/이미지 토큰·비용은 독립 안내. **다른 CLI를 탐지하는 것만으로 다중 제공자 구현 완료로 판단하지 않는다.**
 
 **게이트**: Codex 미설치·로그아웃 상태에서 비-Codex 완성 워크플로를 검증하고, 6종 제공자별 실제·미확인·미지원 기능을 구분하여 표시(§18.9). 사용자에게 D0~D5의 증거(원본 비교 이미지, 프레임 미리보기, 테스트표, 실패/미지원 목록, 내보내기 검증)를 전달한다. Windows 테스트 및 실제 Wallpaper Engine 적용 확인 전 main merge·배포 요청 없음. 본 설계 브랜치는 우선 `PLANS.md`만 변경하며, 후속 구현자는 milestone별 별도 commit과 검증을 수행한다.
+
+## 19. Dive 구현 결과 (2026-12-26, 1차 통합)
+
+이 절은 PART V의 설계에 따라 구현한 현재 단계의 실제 기능과 보류 항목을 기록한다. 구현은 `Dive` 브랜치(47a5a77 설계 기준)에 한정한다.
+
+| 단계 | 구현 증거 | 보류/조건 |
+| --- | --- | --- |
+| D0/D1 | 6개 CLI 등록 및 제한된 어댑터(`other-providers.ts`), 별도 이미지 API(`image-providers.ts`), 사용자 선택 및 수동 모드; `decomposition.ts`의 좌표·마스크·원본 소유권, 합성 QA | 실제 계정/설치 버전에 따른 인증·안전 플래그·이미지 지원 검증 필요. Codex/Claude/Gemini 비전 경로, Grok/호환 Cursor/Antigravity 텍스트 경로. 각 공급자별 모델 목록·추론은 확인 가능할 때만 사용자 제어 |
+| D2 | 가림 관계가 명시된 불투명 앞부위 뒤 픽셀만 복원. 별도 이미지 제공자 또는 수동 PNG, 결과 후보를 15분 격리한 후 크기/정렬 승인. 생성·원본 및 합성 RGBA 검증. 한 번의 생성으로 복원 후보 검토·정렬 반복 가능 | 전용 See-through 가중치 사용 안함. 새로운 그림의 실제 의미 분절 정확도와 숨은 부위의 자연스러움은 원본별 사용자 검수 및 실제 AI 모델에 의존 |
+| D3/D4 | MIT OpenBone 0.6.0 실제 `planAutoRig`/`applyAutoRig`/mesh trace/autoWeights·`setKeys` 및 native 상태 머신, RigPreview, 뼈대 pose 및 실제 제한 op AI 수정·승인. Idle/호버/Click/복귀 동작, 눈 파트 blink와 tail/hair 가중 메쉬 | 완전한 인체/얼굴·입술 표정 및 다각도·고급 IK·리타깃·새 상태/클립 자유 저작 등은 후속 과제. 모든 기획 프롬프트의 자유로운 motion이 자동으로 지원된다는 뜻은 아님 |
+| D5 | 스키마 v2의 승인 rig와 v1 이전 프로젝트 호환, undo/redo/save/load/backup, native standalone HTML 다운로드, 통합 WE용 별도 FPS-aware runtime. 상대 파일/data URI로 file:// 환경에서 WebGL2 및 Canvas2D 검증. 최종 출력은 렌더용 승인 텍스처만 포함 | Windows 실제 게임 엔진 장시간 성능 미검증. 자동 atlas pack/다중 해상도 최적화와 .skel 등 변환, 소리·전체 2.5D 자유 얼굴 방향은 범위 밖. 최대 3개 visible rig 및 픽셀/메쉬 상한 |
+
+단계별 테스트와 사용자용 안내는 [docs/TESTING.md](docs/TESTING.md), [docs/DIVE.md](docs/DIVE.md), [docs/PROVIDERS.md](docs/PROVIDERS.md)를 따른다. Windows 사용자 구독을 동의 없이 사용하지 않는다. 나머지 CLI의 미지원 기능이 존재하더라도 수동 및 독립 이미지 제공자 경로는 차단하지 않는다. main / 기존 작업 브랜치는 변경하지 않으며 실기 확인 후 별도 머지한다.

@@ -9,14 +9,21 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "bundle": "vite build && esbuild packages/wallpaper.ts --bundle --platform=browser --target=chrome100 --outfile=dist/runtime.js",
+    "bundle": "vite build && esbuild packages/wallpaper.ts --bundle --platform=browser --target=chrome100 --outfile=dist/runtime.js && esbuild packages/wallpaper-bone.ts --bundle --platform=browser --target=chrome100 --minify --outfile=dist/runtime-bone.js && node scripts/openbone-notices.mjs",
     "build": "npm run check && npm run bundle",
     "start": "tsx apps/server/index.ts",
     "dev": "npm run bundle && npm start",
     "test": "node --import tsx --test tests/*.test.ts",
-    "e2e": "npm run build && node --import tsx tests/browser.ts"
+    "e2e": "npm run build && node --import tsx tests/browser.ts",
+    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/dive-browser.ts"
   },
   "dependencies": {
+    "@napi-rs/canvas": "0.1.100",
+    "@openbone/core": "0.6.0",
+    "@openbone/mcp": "0.6.0",
+    "@openbone/render-canvas": "0.6.0",
+    "@openbone/render-webgl": "0.6.0",
+    "@openbone/runtime": "0.6.0",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

@@ -11,7 +11,7 @@ test('schema v1 round trip, closed properties and reference integrity', () => {
   assert.deepEqual(project.parse(JSON.parse(JSON.stringify(p))), p)
   const l = newLayer()
   for (const invalid of [
-    { schemaVersion: 2 },
+    { schemaVersion: 3 },
     { layers: [l, l] },
     { properties: ['volume'] },
     { duration: 0 },

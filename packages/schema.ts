@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { semanticPlan } from './decomposition.ts'
 const num = (min: number, max: number) => z.number().min(min).max(max)
 const unit = num(0, 1),
   flag = z.boolean(),
@@ -10,7 +11,7 @@ export const category = z.enum(categories)
 export type Category = z.infer<typeof category>
 export const provenance = z.strictObject({
   job: uid,
-  provider: z.enum(['codex', 'api']),
+  provider: z.enum(['codex', 'api', 'gemini-api']),
   model: z.string().max(100),
   effort: z.string().max(40),
   references: z.array(hash).max(4),
@@ -41,6 +42,35 @@ export const pose = z.strictObject({
   frame: z.int().min(0).max(255),
 })
 export const key = pose.extend({ time: num(0, 120), ease: z.enum(['linear', 'smooth', 'step']) })
+// OpenBone is a data-only extension. The server additionally runs the pinned
+// OpenBone validator and enforces a closed subset before writes and export.
+export const boneRig = z.strictObject({
+  engine: z.literal('openbone'),
+  engineVersion: z.literal('0.6.0'),
+  width: z.int().min(1).max(4096),
+  height: z.int().min(1).max(4096),
+  assetIds: z.array(hash).min(1).max(33),
+  document: z.record(z.string(), z.unknown()),
+  stateMachine: z.string().min(1).max(80),
+  enabled: flag,
+  plan: semanticPlan.optional(),
+  parts: z.array(z.strictObject({
+    id: z.string().min(1).max(64),
+    name: z.string().min(1).max(80),
+    role: z.string().min(1).max(40),
+    assetId: hash,
+    box: z.strictObject({ x: z.int().nonnegative(), y: z.int().nonnegative(), width: z.int().positive(), height: z.int().positive() }),
+    restored: z.int().nonnegative(),
+    repairSource: hash.optional(),
+    generation:z.strictObject({provider:z.enum(['codex','api','gemini-api']),model:z.string().max(100),effort:z.string().max(40),source:hash,output:hash}).optional(),
+  })).min(1).max(33),
+}).superRefine((r,c)=>{
+  if(new Set(r.assetIds).size!==r.assetIds.length || new Set(r.parts.map(p=>p.id)).size!==r.parts.length || r.parts.some(p=>!r.assetIds.includes(p.assetId)||p.box.x+p.box.width>r.width||p.box.y+p.box.height>r.height))
+    c.addIssue({code:'custom',message:'리깅 파트 참조 또는 원본 범위 오류'})
+  if(r.width*r.height>12_000_000 || r.document.format!=='openbone'||JSON.stringify(r.document).length>1_200_000)
+    c.addIssue({code:'custom',message:'OpenBone 장면 형식 또는 크기 제한'})
+})
+export type BoneRig = z.infer<typeof boneRig>
 export const layer = z.strictObject({
   id: uid,
   name: z.string().max(80),
@@ -54,6 +84,7 @@ export const layer = z.strictObject({
     })
     .optional(),
   color,
+  boneRig: boneRig.optional(),
   visible: flag,
   locked: flag,
   pose,
@@ -94,7 +125,7 @@ export const effects = z.strictObject({
 })
 export const project = z
   .strictObject({
-    schemaVersion: z.literal(1),
+    schemaVersion: z.union([z.literal(1),z.literal(2)]),
     id: uid,
     revision: z.int().nonnegative(),
     title: z.string().trim().min(1).max(128),
@@ -137,9 +168,17 @@ export const project = z
       )
         error('생성 기록 불일치')
     }
+    if(p.schemaVersion===1&&(p.layers.some(l=>l.boneRig)||p.assets.some(a=>a.generation?.provider==='gemini-api')))error('Dive 제작 데이터에는 스키마 v2가 필요합니다')
+    if(p.layers.filter(l=>l.visible&&l.boneRig?.enabled).length>3)error('동시 OpenBone 캐릭터는 최대 3개까지 지원합니다')
     for (const l of p.layers) {
       const a = p.assets.find((a) => a.id === l.assetId)
       if (l.assetId && !a) error('연결된 이미지가 없습니다')
+      if (l.boneRig) {
+        if (!a || l.rig || l.frames !== 1 || l.boneRig.width !== a.width || l.boneRig.height !== a.height ||
+            l.boneRig.parts.some(part=>!p.assets.some(x=>x.id===part.assetId && x.width===part.box.width && x.height===part.box.height)))
+          error('OpenBone 리깅 에셋 연결 오류')
+        if (l.boneRig.assetIds.some(id=>!p.assets.some(x=>x.id===id))) error('OpenBone 이미지 누락')
+      }
       if (l.rig) {
         const parent = p.layers.find((v) => v.id === l.rig!.parent)
         if (!parent || parent.rig || parent.frames !== 1 || l.frames !== 1 || !a)

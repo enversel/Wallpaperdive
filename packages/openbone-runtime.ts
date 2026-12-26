@@ -1,0 +1,183 @@
+// Browser-only rendering functions are initialized explicitly by the host. No own RAF/timers,
+// network APIs, scripts or input listeners (the Wallpaper Engine host owns input and clock).
+import type { OpenBoneDocument } from '@openbone/core'
+import { OpenBoneInstance } from '@openbone/runtime'
+import { CanvasRenderer } from '@openbone/render-canvas'
+import { WebGLRenderer } from '@openbone/render-webgl'
+import { validateRigDocument } from './openbone-contract'
+export {validateRigDocument,OPENBONE_VERSION} from './openbone-contract'
+
+type PointerType='move'|'down'|'up'
+type InputEvent={type:PointerType;x:number;y:number}
+type View={x:number;y:number;zoom:number}
+export function instantiateRig(document:unknown,assetIds:readonly string[]){
+ const doc=validateRigDocument(document,assetIds)
+ const instance=new OpenBoneInstance(doc)
+ instance.useStateMachine('Character')
+ instance.advance(0)
+ return instance
+}
+
+export interface RigPlayer{
+ readonly document:OpenBoneDocument
+ readonly canvas:HTMLCanvasElement
+ readonly ready:boolean
+ readonly states:Record<string,string|null>
+ readonly backend:'webgl2'|'canvas2d'
+ advance(seconds:number):void
+ draw():HTMLCanvasElement
+ pointer(type:PointerType,x:number,y:number):void
+ setHover(value:boolean):void
+ click():void
+ resize(width:number,height:number):void
+ pause():void
+ resume():void
+ reset():void
+ seek(seconds:number):void
+ dispose():void
+}
+/** Host supplies only previously approved/content-addressed asset IDs' URLs (local/data/blob).
+ * Document src is never fetched directly, no raw OpenBone player loop. */
+export async function loadRig(document:unknown,resolveImage:(assetId:string)=>string,onReady?:()=>void):Promise<RigPlayer>{
+ // Asset allowlist is also validated by storage; here use reference hashes in the verified
+ // document, then ask host resolver for those only. Validation before any image decode.
+ const candidate=document as {images?:unknown}
+ if(!candidate||!Array.isArray(candidate.images)||candidate.images.length>33)throw Error('리깅 문서 오류')
+ const assetIds=candidate.images.map(v=>(v as {src?:string})?.src??'')
+ const doc=validateRigDocument(document,assetIds)
+ const entries=await Promise.all(doc.images.map(async a=>{
+   const url=resolveImage(a.src)
+   if(typeof url!=='string'||!url)throw Error('리깅 이미지 경로 거부')
+   const resolved=new URL(url,location.href),localFolder=new URL('./',location.href)
+   if(!(resolved.protocol==='data:'&&/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(url))&&
+      !(resolved.protocol==='blob:'&&resolved.origin===location.origin)&&
+      !(resolved.protocol==='file:'&&location.protocol==='file:'&&resolved.href.startsWith(localFolder.href))&&
+      !(['http:','https:'].includes(resolved.protocol)&&resolved.origin===location.origin))throw Error('리깅 이미지 경로 거부')
+   const img=new Image()
+   img.src=url
+   await img.decode()
+   if(img.naturalWidth!==a.width||img.naturalHeight!==a.height)throw Error('리깅 이미지 해상도 불일치')
+   return [a.id,img] as const
+ }))
+ const images=new Map(entries), resolver=(id:string)=>images.get(id)
+ let canvas=documentElement(), ctx:CanvasRenderer|undefined, gl:WebGLRenderer|undefined
+ let backend:RigPlayer['backend']='webgl2'
+ let disposed=false,paused=false,dirty=true,elapsed=0,lastClick=-Infinity,acceptedDown=false
+ let move:InputEvent|null=null
+ let queued:InputEvent[]=[]
+ let instance=instantiateRig(doc,assetIds)
+ let view:View={x:0,y:0,zoom:1}
+ function documentElement(){const c=window.document.createElement('canvas');c.width=doc.width;c.height=doc.height;return c}
+ function fallback(){
+  gl?.dispose()
+  gl=undefined
+  const w=canvas.width,h=canvas.height
+  canvas.removeEventListener('webglcontextlost',lose)
+  canvas=documentElement();canvas.width=w;canvas.height=h
+  const context=canvas.getContext('2d',{alpha:true})
+  if(!context)throw Error('리깅 Canvas2D 초기화 실패')
+  ctx=new CanvasRenderer(context,resolver)
+  backend='canvas2d';dirty=true
+ }
+ function lose(e:Event){e.preventDefault();if(!disposed)fallback()}
+ try{
+  // The host composites our frame later, even when paused. Ask for preserved pixels before
+  // upstream renderer obtains this context (WebGL default would erase the prior frame).
+  if(!canvas.getContext('webgl2',{premultipliedAlpha:true,alpha:true,antialias:true,stencil:true,preserveDrawingBuffer:true}))throw Error('WebGL2 unavailable')
+  gl=new WebGLRenderer(canvas,resolver);canvas.addEventListener('webglcontextlost',lose)
+ }
+ catch{fallback()}
+ function draw(){
+  if(!disposed&&dirty){
+   dirty=false
+   if(gl){
+    try{gl.render(instance.skeleton,view,[0,0,0,0])}
+    catch{fallback();ctx!.render(instance.skeleton,{view,background:null});dirty=false}
+   }else ctx!.render(instance.skeleton,{view,background:null})
+  }
+  return canvas
+ }
+ const player:RigPlayer={
+  get document(){return doc},get canvas(){return canvas},get ready(){return !disposed},get states(){return instance.stateMachine?.activeStates??{}},get backend(){return backend},
+  advance(seconds){
+   if(disposed||paused)return
+   if(!Number.isFinite(seconds)||seconds<0)return
+   if(move){queued.push(move);move=null}
+   for(const e of queued){
+    const [x,y]=instance.artboardToSkeleton(e.x,e.y)
+    // Gate pointer gestures before forwarding to native listeners, not just manual click().
+    // Always release a forwarded press, even if another gesture fired during the hold.
+    if(e.type==='down'){
+     if(acceptedDown||elapsed-lastClick<.4||Object.values(player.states).some(s=>s==='React'||s==='Recover'))continue
+     acceptedDown=true
+    }
+    if(e.type==='up'){
+     if(!acceptedDown)continue
+     acceptedDown=false
+     lastClick=elapsed
+    }
+    instance.pointer(e.type,x,y)
+   }
+   queued=[]
+   // Fixed substeps, clamp a discontinuous host resume instead of huge simulation jump.
+   let dt=Math.min(seconds,.2)
+   elapsed+=dt
+   while(dt>1e-7){const step=Math.min(dt,1/60);instance.advance(step);dt-=step}
+   if(seconds===0)instance.advance(0)
+   dirty=true
+  },
+  draw,
+  pointer(type,x,y){
+   if(disposed||paused||!Number.isFinite(x)||!Number.isFinite(y)||!['move','down','up'].includes(type))return
+   const event={type,x:Math.max(-32768,Math.min(32768,x)),y:Math.max(-32768,Math.min(32768,y))}
+   if(type==='move'){move=event;return}
+   if(move){queued.push(move);move=null}
+   if(queued.length<32)queued.push(event)
+  },
+  setHover(value){if(!disposed&&!paused)instance.stateMachine?.setBool('hovered',value)},
+  click(){
+   if(disposed||paused||elapsed-lastClick<.4||Object.values(player.states).some(s=>s==='React'||s==='Recover'))return
+   lastClick=elapsed;instance.stateMachine?.fire('interact')
+  },
+  resize(width,height){
+   if(disposed||!Number.isFinite(width)||!Number.isFinite(height))return
+   const w=Math.max(1,Math.min(4096,Math.round(width))),h=Math.max(1,Math.min(4096,Math.round(height)))
+   if(w===canvas.width&&h===canvas.height)return
+   canvas.width=w;canvas.height=h
+   const zoom=Math.min(w/doc.width,h/doc.height)
+   view={x:(w-doc.width*zoom)/2,y:(h-doc.height*zoom)/2,zoom}
+   dirty=true
+  },
+  pause(){
+   if(disposed)return
+   if(acceptedDown){
+    instance.pointer('up',...instance.artboardToSkeleton(-32768,-32768))
+    instance.advance(0);acceptedDown=false;dirty=true
+   }
+   paused=true;queued=[];move=null
+  },
+  resume(){if(!disposed)paused=false},
+  reset(){
+   if(disposed)return
+   instance.dispose();instance=instantiateRig(doc,assetIds);elapsed=0;lastClick=-Infinity;acceptedDown=false;queued=[];move=null;dirty=true
+  },
+  seek(seconds){
+   if(disposed||!Number.isFinite(seconds)||seconds<0)return
+   player.reset()
+   const duration=doc.animations.find(a=>a.name==='Idle')?.duration??6
+   // Only time-seek an idle pose; interactive states are not reconstructed from
+   // synthetic click history. The host may resume live playback from this frame.
+   elapsed=seconds%duration
+   instance.advance(elapsed);dirty=true
+  },
+  dispose(){
+   if(disposed)return
+   disposed=true;queued=[];move=null
+   canvas.removeEventListener('webglcontextlost',lose)
+   gl?.dispose();gl=undefined;ctx=undefined;instance.dispose();images.clear()
+   canvas.width=canvas.height=1
+  }
+ }
+ draw();onReady?.()
+ return player
+}

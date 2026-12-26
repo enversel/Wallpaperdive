@@ -1,5 +1,24 @@
 import type { Layer, Pose, Project } from './schema'
 
+// Installed only in the editor and rig-capable export bundle. Ordinary scenes
+// never import OpenBone or start an additional animation loop.
+export interface FrameRig {
+  canvas: HTMLCanvasElement
+  advance(seconds: number): void
+  draw(): void
+  pointer(type: 'move' | 'down' | 'up', x: number, y: number): void
+  resize(width:number,height:number): void
+  dispose(): void
+  reset?(): void
+  seek?(seconds:number): void
+  pause?(): void
+  resume?(): void
+}
+type RigLoader = (doc: Record<string,unknown>, resolveImage: (id:string)=>string) => Promise<FrameRig>
+let loadBoneRig: RigLoader | undefined
+export function setRigLoader(loader: RigLoader) { loadBoneRig = loader }
+
+
 export function sample(l: Layer, t: number, out: Pose) {
   const keys = l.keys
   if (!keys.length) {
@@ -38,6 +57,20 @@ export function render(
     h = canvas.height,
     design = layout(w, h, p.fit)
   const cache = new Map<string, HTMLImageElement>()
+  const rigs = new Map<string,{document:Layer['boneRig'];player?:FrameRig;failed?:boolean}>()
+  function disposeRig(id:string){ const old=rigs.get(id);rigs.delete(id);old?.player?.dispose() }
+  function updateRigs(next:Project) {
+    for(const [id,r] of rigs) if(!next.layers.some(l=>l.id===id&&l.visible&&l.boneRig?.enabled&&l.boneRig===r.document)) disposeRig(id)
+    for(const l of next.layers){
+      if(!loadBoneRig || !l.visible || !l.boneRig?.enabled || rigs.has(l.id))continue
+      const bone=l.boneRig,entry:{document:Layer['boneRig'];player?:FrameRig;failed?:boolean}={document:bone}
+      rigs.set(l.id,entry)
+      void loadBoneRig(bone.document,src).then(player=>{
+        if(!alive||rigs.get(l.id)!==entry){player.dispose();return}
+        entry.player=player;if(paused||!playing)player.pause?.();player.seek?.(time);wake()
+      }).catch(()=>{if(rigs.get(l.id)===entry){entry.failed=true;console.warn('OpenBone layer could not load; rendering the original image.');wake()}})
+    }
+  }
   let front = 0,
     back = 0,
     opacity = 1
@@ -60,6 +93,7 @@ export function render(
       sh: number
     }
   >()
+  let lastRigTarget = ''
   let alive = true,
     paused = false,
     playing = true,
@@ -100,6 +134,7 @@ export function render(
   }
   function update(next: Project) {
     p = next
+    updateRigs(next)
     front = p.layers.findLastIndex((l) => l.visible)
     back = p.layers.findIndex((l) => l.visible)
     design = layout(w, h, p.fit)
@@ -130,7 +165,7 @@ export function render(
         !l.visible ||
         (l.rig && !p.layers.find((x) => x.id === l.rig!.parent)?.visible) ||
         !g ||
-        (select ? l.locked : l.trigger === 'off')
+        (select ? l.locked : l.trigger === 'off' && !l.boneRig?.enabled)
       )
         continue
       const dx = x - g.x,
@@ -157,6 +192,7 @@ export function render(
         }
         return l
       }
+      if(l.boneRig?.enabled && u>=0 && u<1 && v>=0 && v<1) return l
       const a = ((u - l.hx) * 2) / l.hw,
         b = ((v - l.hy) * 2) / l.hh
       if (l.area === 'circle' ? a * a + b * b <= 1 : Math.abs(a) <= 1 && Math.abs(b) <= 1) return l
@@ -182,6 +218,21 @@ export function render(
     tx = x / w - 0.5
     ty = y / h - 0.5
     const target = hit(x, y)
+    const rigTarget = target?.boneRig?.enabled ? target : undefined
+    if(lastRigTarget && lastRigTarget!==rigTarget?.id) rigs.get(lastRigTarget)?.player?.pointer('move',-1e6,-1e6)
+    lastRigTarget=rigTarget?.id||''
+    if(rigTarget){
+      const g=bounds.get(rigTarget.id), player=rigs.get(rigTarget.id)?.player, bone=rigTarget.boneRig!
+      if(g&&player){
+        const dx=x-g.x,dy=y-g.y
+        const u=(dx*g.a+dy*g.b)/g.width+rigTarget.ax
+        const v=(dy*g.a-dx*g.b)/g.height+rigTarget.ay
+        const rx=u*bone.width,ry=v*bone.height
+        player.pointer('move',rx,ry)
+        if(click){player.pointer('down',rx,ry);player.pointer('up',rx,ry)}
+        wake()
+      }
+    }
     if (click && target?.trigger === 'click') fire(target, x, y)
     if (hover !== (target?.id || '')) {
       const old = p.layers.find((l) => l.id === hover)
@@ -255,13 +306,14 @@ export function render(
             ? cache.get(l.assetId)
             : undefined
       if (img && !img.naturalWidth) continue
+      const liveRig=l.boneRig?.enabled ? rigs.get(l.id)?.player : undefined
       const parent = l.rig ? p.layers.find((x) => x.id === l.rig!.parent) : undefined
       if (l.rig && !parent?.visible) continue
       const sy = evaluate(l, pose)
       const parentY = parent ? evaluate(parent, parentPose) : 1
       const rows = Math.ceil(l.frames / l.columns)
-      const sw = img ? (img.naturalWidth - l.gap * (l.columns - 1)) / l.columns : 16
-      const sh = img ? (img.naturalHeight - l.gap * (rows - 1)) / rows : 9
+      const sw = liveRig ? l.boneRig!.width : img ? (img.naturalWidth - l.gap * (l.columns - 1)) / l.columns : 16
+      const sh = liveRig ? l.boneRig!.height : img ? (img.naturalHeight - l.gap * (rows - 1)) / rows : 9
       if (sw <= 0 || sh <= 0) continue
       // Parts keep the full original canvas. Their pose is relative to the base;
       // rotating at a pivot must leave the neutral composition unchanged.
@@ -315,7 +367,19 @@ export function render(
       ctx.translate(-width * l.ax, -height * l.ay)
       ctx.globalAlpha = pose.opacity * (i === front ? opacity : 1)
       ctx.globalCompositeOperation = l.blend
-      if (img) {
+      if(liveRig){
+        animate = true
+        // Bound the raster target to actual screen coverage and keep the artboard
+        // coordinates for pointer events. Advance on the host's capped frame clock.
+        const targetScale=Math.min(1,2048/Math.max(sw,sh),Math.max(0.1,Math.min(1,Math.max(width/sw,height/sh))))
+        const rw=Math.max(1,Math.round(sw*targetScale)),rh=Math.max(1,Math.round(sh*targetScale))
+        if(liveRig.canvas.width!==rw||liveRig.canvas.height!==rh)liveRig.resize(rw,rh)
+        if(playing)liveRig.advance(Math.min(dt/1000,0.1))
+        liveRig.draw()
+        ctx.imageSmoothingEnabled=!l.pixel
+        ctx.drawImage(liveRig.canvas,0,0,width,height)
+        g.sx=0;g.sy=0;g.sw=sw;g.sh=sh
+      } else if (img) {
         ctx.imageSmoothingEnabled = !l.pixel
         g.sx = (pose.frame % l.columns) * (sw + l.gap)
         g.sy = Math.floor(pose.frame / l.columns) * (sh + l.gap)
@@ -448,8 +512,10 @@ export function render(
     limit(value: number) {
       if (Number.isFinite(value) && value > 0) fps = value
     },
+    rigStatus(){const r=[...rigs.values()];return {ready:r.filter(x=>x.player).length,loading:r.filter(x=>!x.player&&!x.failed).length,failed:r.filter(x=>x.failed).length}},
     play(v: boolean) {
       playing = v
+      for(const r of rigs.values())if(v&&!paused)r.player?.resume?.();else r.player?.pause?.()
       stamp = performance.now()
       wake()
     },
@@ -457,6 +523,7 @@ export function render(
       time = t
       elapsed = t * 1000
       active.clear()
+      for(const r of rigs.values()) {if(r.player?.seek)r.player.seek(t);else r.player?.reset?.()}
       burst = -10
       stamp = performance.now()
       wake()
@@ -464,6 +531,8 @@ export function render(
     pause(v: boolean) {
       if (paused === v) return
       paused = v
+      lastRigTarget=''
+      for(const r of rigs.values())if(v||!playing)r.player?.pause?.();else r.player?.resume?.()
       cancelAnimationFrame(raf)
       raf = 0
       clearTimeout(timer)
@@ -475,6 +544,7 @@ export function render(
       cancelAnimationFrame(raf)
       clearTimeout(timer)
       cache.clear()
+      for(const id of rigs.keys()) disposeRig(id)
     },
   }
 }

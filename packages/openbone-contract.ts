@@ -1,0 +1,85 @@
+// Deliberately limited native OpenBone 0.6 document subset. Never load arbitrary upstream
+// documents, code, paths or URLs. The host owns every content-hash image resolver.
+import { validate, type OpenBoneDocument } from '@openbone/core'
+import { z } from 'zod'
+export const OPENBONE_VERSION = '0.6.0' as const
+export const RIG_MAX_DIMENSION = 4096
+export const RIG_MAX_PIXELS = 24_000_000
+export const RIG_MAX_PARTS = 33
+const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).refine(s => !['__proto__','prototype','constructor'].includes(s))
+const name = z.string().min(1).max(100)
+const hash = z.string().regex(/^[0-9a-f]{64}\.png$/)
+const num = z.number().finite().min(-32768).max(32768)
+const dim = z.number().int().min(1).max(RIG_MAX_DIMENSION)
+const scale = z.number().finite().min(.01).max(4)
+const unit = z.number().finite().min(0).max(1)
+const color = z.string().regex(/^#[a-fA-F0-9]{6}([a-fA-F0-9]{2})?$/)
+const none = z.array(z.never()).max(0)
+const vec = z.array(num).min(6).max(2048).refine(a=>a.length%2===0)
+const bone = z.strictObject({id:identifier,name,parent:identifier.nullable(),x:num,y:num,length:z.number().min(0).max(8192),rotation:num,scaleX:scale,scaleY:scale,shearX:num,shearY:num,inherit:z.enum(['normal','onlyTranslation','noRotation','noScale']),color:color.optional()})
+const slot = z.strictObject({id:identifier,name,bone:identifier,color,attachment:name.nullable(),blend:z.enum(['normal','additive','multiply','screen']),dark:color.optional()})
+const region = z.strictObject({type:z.literal('region'),name,image:identifier,x:num,y:num,rotation:num,scaleX:scale,scaleY:scale,skewX:num.optional(),skewY:num.optional(),width:dim,height:dim,color})
+const mesh = z.strictObject({type:z.literal('mesh'),name,image:identifier,vertices:vec,uvs:z.array(unit).min(6).max(2048),triangles:z.array(z.number().int().min(0).max(1023)).min(3).max(6144),hull:z.number().int().min(3).max(1024),weights:z.array(z.array(z.strictObject({bone:identifier,x:num,y:num,weight:unit})).min(1).max(4)).max(1024).optional(),color})
+const bound = z.strictObject({type:z.literal('boundingBox'),name,vertices:vec})
+const attachment = z.discriminatedUnion('type',[region,mesh,bound])
+const skin = z.strictObject({id:identifier,name,attachments:z.record(identifier,z.record(identifier,attachment))})
+const bezier = z.tuple([unit,num,unit,num])
+const curve = z.union([z.enum(['linear','stepped']),bezier])
+const key = z.strictObject({time:z.number().min(0).max(12),value:num,curve:curve.optional()})
+const timeline = z.strictObject({target:z.literal('bone'),id:identifier,property:z.enum(['x','y','rotation','scaleX','scaleY']),keys:z.array(key).min(1).max(128)})
+const animation = z.strictObject({id:identifier,name,duration:z.number().min(.1).max(12),events:none,timelines:z.array(timeline).max(256)})
+const input = z.strictObject({id:identifier,name,type:z.enum(['bool','trigger']),default:z.boolean()})
+const state = z.strictObject({id:identifier,name,type:z.literal('animation'),animation:identifier,loop:z.boolean(),speed:z.number().min(.1).max(2),x:num,y:num,onComplete:identifier.nullable().optional()})
+const transition = z.strictObject({id:identifier,from:identifier,to:identifier,conditions:z.array(z.strictObject({input:identifier,op:z.literal('=='),value:z.boolean()})).max(1),duration:z.number().min(0).max(.5),curve:curve.optional(),exitTime:z.number().min(0).max(1).nullable()})
+const machine = z.strictObject({id:identifier,name,inputs:z.array(input).min(2).max(2),bindings:none,layers:z.array(z.strictObject({id:identifier,name,entry:identifier,states:z.array(state).min(1).max(6),transitions:z.array(transition).max(12),blend:z.literal('add').optional()})).min(1).max(2),listeners:z.array(z.strictObject({id:identifier,name,slot:identifier,event:z.enum(['enter','exit','click']),actions:z.array(z.discriminatedUnion('type',[z.strictObject({type:z.literal('setInput'),input:identifier,value:z.boolean()}),z.strictObject({type:z.literal('fireTrigger'),input:identifier})])).length(1)})).max(3),scripts:none})
+const documentSchema = z.strictObject({
+  format:z.literal('openbone'),version:z.literal(1),name,width:dim,height:dim,originX:num,originY:num,background:z.null(),fps:z.literal(30),textureFilter:z.enum(['linear','nearest']).optional(),
+  images:z.array(z.strictObject({id:identifier,name,src:hash,width:dim,height:dim})).min(1).max(RIG_MAX_PARTS),
+  skeleton:z.strictObject({bones:z.array(bone).min(2).max(80),slots:z.array(slot).min(1).max(RIG_MAX_PARTS),skins:z.array(skin).length(1),ik:none,transform:none,path:none,physics:none}),
+  events:none,animations:z.array(animation).min(1).max(6),stateMachines:z.array(machine).length(1),scripts:none
+})
+const unique = (list:readonly {id:string}[]) => new Set(list.map(o=>o.id)).size===list.length
+/** Parse, budget, and check all references; throws instead of sanitizing an invalid rig silently. */
+export function validateRigDocument(document:unknown,assetIds:readonly string[]):OpenBoneDocument {
+  const d=documentSchema.parse(document)
+  if(d.width*d.height>12_000_000 || d.images.reduce((s,a)=>s+a.width*a.height,0)>RIG_MAX_PIXELS ||
+      d.originX<0||d.originX>d.width||d.originY<0||d.originY>d.height) throw Error('리깅 이미지 크기 제한')
+  const assets=new Set(assetIds), images=new Set(d.images.map(a=>a.id)), bones=new Set(d.skeleton.bones.map(b=>b.id)), slots=new Set(d.skeleton.slots.map(s=>s.id))
+  if(!unique(d.images)||!unique(d.skeleton.bones)||!unique(d.skeleton.slots)||!unique(d.animations)||d.images.some(a=>!assets.has(a.src))) throw Error('리깅 ID/이미지 참조 오류')
+  const allIds=[...d.images,...d.skeleton.bones,...d.skeleton.slots,...d.animations,...d.stateMachines,...d.skeleton.skins]
+  if(!unique(allIds)||d.skeleton.bones.filter(b=>b.parent===null).length!==1||d.skeleton.bones.some(b=>b.parent===b.id)) throw Error('리깅 ID/계층 오류')
+  const skin=d.skeleton.skins[0]
+  let vertices=0,triangles=0
+  for(const [sid,atts] of Object.entries(skin.attachments)){
+    if(!slots.has(sid)||Object.keys(atts).length!==1)throw Error('리깅 슬롯 연결 오류')
+    for(const [key,a] of Object.entries(atts)){
+      if(a.name!==key) throw Error('리깅 attachment 이름 오류')
+      if(a.type==='boundingBox')throw Error('리깅 입력 영역은 호스트에서 처리합니다')
+      if(!images.has(a.image))throw Error('리깅 이미지 누락')
+      if(a.type==='mesh'){
+        const n=a.vertices.length/2
+        vertices+=n;triangles+=a.triangles.length/3
+        if(a.uvs.length!==a.vertices.length||a.triangles.length%3||a.hull>n||a.triangles.some(v=>v>=n)||
+          a.weights?.length!==n||a.weights.some(ws=>Math.abs(ws.reduce((s,w)=>s+w.weight,0)-1)>1e-4||ws.some(w=>!bones.has(w.bone))||new Set(ws.map(w=>w.bone)).size!==ws.length))throw Error('메쉬 가중치/인덱스 오류')
+      }
+    }
+  }
+  if(vertices>12000||triangles>20000||d.skeleton.slots.some(s=>!bones.has(s.bone)||!s.attachment||!skin.attachments[s.id]?.[s.attachment]))throw Error('리깅 예산/슬롯 오류')
+  for(const a of d.animations)for(const t of a.timelines){
+    if(!bones.has(t.id)||t.keys.some((k,i)=>k.time>a.duration||(i>0&&k.time<=t.keys[i-1].time)||((t.property==='scaleX'||t.property==='scaleY')&&(k.value<.01||k.value>4))))throw Error('애니메이션 타임라인 오류')
+  }
+  const sm=d.stateMachines[0]
+  if(sm.name!=='Character'||!unique(sm.inputs)||sm.inputs.find(i=>i.name==='hovered')?.type!=='bool'||sm.inputs.find(i=>i.name==='interact')?.type!=='trigger')throw Error('상태 머신 입력 오류')
+  if(!unique(sm.listeners)||sm.listeners.some(l=>!slots.has(l.slot)||l.actions.some(a=>!sm.inputs.some(i=>i.id===a.input&&i.type===(a.type==='setInput'?'bool':'trigger')))))throw Error('상태 머신 리스너 오류')
+  const animIds=new Set(d.animations.map(a=>a.id))
+  for(const l of sm.layers){
+    const ids=new Set(l.states.map(s=>s.id))
+    if(!unique(l.states)||!unique(l.transitions)||!ids.has(l.entry)||l.states.some(s=>!animIds.has(s.animation)||(s.onComplete&&!ids.has(s.onComplete)))||
+      l.transitions.some(t=>!ids.has(t.from)||!ids.has(t.to)||t.conditions.some(c=>!sm.inputs.some(i=>i.id===c.input))))throw Error('상태 머신 연결 오류')
+    if(l.states.some(s=>s.onComplete===s.id)||l.transitions.some(t=>t.from===t.to))throw Error('상태 머신 순환 전이 오류')
+  }
+  const parsed=d as OpenBoneDocument
+  const errors=validate(parsed).filter(i=>i.level==='error')
+  if(errors.length)throw Error('OpenBone 검증 실패: '+errors.slice(0,3).map(i=>i.message).join('; '))
+  return parsed
+}

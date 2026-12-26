@@ -15,7 +15,9 @@ import {
   DiamondPlus,
   X,
 } from 'lucide-react'
-import { layout, render, sample } from '../../packages/renderer'
+import { layout, render, sample, setRigLoader } from '../../packages/renderer'
+import { loadRig } from '../../packages/openbone-runtime'
+setRigLoader(loadRig)
 import { locationOf, type Studio } from './studio'
 import { Icon } from './controls'
 const sizes = ['1920 × 1080', '2560 × 1080', '3840 × 2160', '1080 × 1920']
@@ -31,6 +33,7 @@ export function Stage({ s }: { s: Studio }) {
     [offset, pan] = useState([0, 0]),
     [fit, setFit] = useState(1)
   const [fps, rate] = useState(0)
+  const [rigState,showRigState]=useState({ready:0,loading:0,failed:0})
   const drag = useRef<((e: MouseEvent) => void) | null>(null)
   const edit = !preview && tab !== 3
   useEffect(() => {
@@ -61,6 +64,7 @@ export function Stage({ s }: { s: Studio }) {
         count++
         if (performance.now() - last >= 1000) {
           rate(Math.round((count * 1000) / (performance.now() - last)))
+          showRigState(renderer.current?.rigStatus()||{ready:0,loading:0,failed:0})
           count = 0
           last = performance.now()
         }
@@ -215,7 +219,7 @@ export function Stage({ s }: { s: Studio }) {
         ) : (
           <div className="stageinfo">
             <span className="live" />
-            {playing ? fps + ' FPS' : '일시정지'} <span>·</span> {w} × {h}
+            {playing ? fps + ' FPS' : '일시정지'} <span>·</span> {w} × {h}{(rigState.ready+rigState.loading+rigState.failed)>0&&<span> · OpenBone {rigState.ready} 준비{rigState.loading?` / ${rigState.loading} 로딩`:''}{rigState.failed?` / ${rigState.failed} 원본 대체`:''}</span>}
           </div>
         )}
       </div>
