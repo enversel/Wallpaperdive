@@ -195,6 +195,7 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
+      if(document.querySelector('.workshop'))return
       if (e.ctrlKey && e.key.toLowerCase() === 's') {
         e.preventDefault()
         s.flush().catch(s.report)

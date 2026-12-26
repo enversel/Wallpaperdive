@@ -28,6 +28,9 @@ Claude Code, Gemini, Grok, Cursor, Antigravity는 각각 claude, gemini, grok, c
 2. 목적, 스타일, 목표 크기, 투명 여부, 설명을 입력합니다. 한 장에 여러 부위를 배치하려면 파트 시트를 선택합니다. 출력 크기와 구성은 모델에 요청하는 목표입니다. **이미지 생성**에서 전송할 참조와 구독 사용량 안내를 확인합니다.
 3. 미리보기에서 실제 크기와 투명도를 확인하고 15분 안에 승인하거나 거절합니다. 승인해야 프로젝트 에셋과 레이어로 저장됩니다. 거절·만료·서버 종료 시 앱의 임시 버퍼는 폐기됩니다. Codex가 자체적으로 보관하는 파일과 세션 정책은 별개입니다. 생성 기록의 요청 ID, 모델, 추론 설정, 참조와 결과 해시는 편집 프로젝트에만 보관합니다.
 
-공식 app-server stdio에서 account/read, experimentalFeature/list, thread/start, turn/start를 사용합니다. ChatGPT 계정, openai 제공자, workspace-write 및 권한 추가 금지를 확인합니다. 도구의 파일 경로와 텍스트를 열지 않습니다. 해당 스레드·턴의 완료된 imageGeneration 결과에 포함된 PNG 데이터만 검증합니다. fileId나 경로만 반환하는 버전은 자동 등록하지 않습니다. 정상 권한에서 실패하면 **이미지 가져오기**로 전환하세요. 유료 API, 임의 파일 탐색 또는 전체 권한 모드로 자동 전환하지 않습니다.
+공식 app-server stdio에서 account/read, experimentalFeature/list, thread/start, turn/start를 사용합니다. ChatGPT 계정, openai 제공자, workspace-write 및 권한 추가 금지를 확인합니다. 해당 스레드·턴의 완료된 imageGeneration 항목의 PNG 데이터만 검증합니다. inline result를 우선 사용합니다. 파일만 반환하면 공식 artifact 규칙에 따라 현재 작업의 generated_images 폴더 또는 CODEX_HOME/generated_images/현재 스레드 ID 안의 정확한 tool ID PNG만 신선도·크기·링크·파일 정체성을 검증 후 읽습니다. 임의 경로, 모델 텍스트, 다른 스레드, 오래된 파일, 저장 경로 없이 fileId만 있는 결과는 읽지 않습니다. 이 경로는 공식 Codex 원본 artifact.rs/tool.rs에 근거하고 Windows 실제 생성은 아직 미검증입니다. 정상 권한에서 실패하면 **이미지 가져오기**로 전환하세요. 유료 API, 임의 파일 탐색 또는 전체 권한 모드로 자동 전환하지 않습니다.
 
 `unauthorized`는 모델 요청의 인증 거절입니다. 계정과 CLI 로그인을 확인하세요. 상태 DB 오류와 제한된 샌드박스 오류는 별도 진단합니다. 오류 코드를 공유할 때 개인 경로, 계정 정보와 토큰은 제외하세요.
+
+
+투명 요청에 불투명 결과가 오면 버리지 않고 불일치를 표시합니다. 명시적으로 불투명 원본을 승인하거나, 별도 과금 없는 단색 배경 제거 미리보기(최대 1,200만 픽셀)를 검토하여 승인할 수 있습니다. 마스크 처리는 바깥 경계와 연결된 색상만 제거합니다. 파생 PNG와 최초 생성 원본을 각각 보존합니다. 참조 이미지에서 가려진 배경 복원 또는 투명 에셋 재생성은 별도 ImageGen 요청을 준비할 뿐, 자동 전송이나 자동 합성하지 않습니다.

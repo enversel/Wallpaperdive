@@ -24,6 +24,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
   const [source, image] = useState('local'),
     [alpha, transparent] = useState(false),
     [draft, stage] = useState<Asset>()
+  const [requestedAlpha, requested] = useState(false), [matteColor, setMatteColor] = useState('#ff00ff'), [matteTolerance,setMatteTolerance]=useState(30)
   const [style, describe] = useState(''),
     [resolution, resize] = useState('1536×1024'),
     [sheet, split] = useState(false)
@@ -49,6 +50,16 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
       scan(false)
     }
   }
+  useEffect(()=>{
+    if (!s.imageIntent || job || draft) return
+    // Prepare, but never send a subscription request until the user confirms.
+    image('codex'); attach([s.imageIntent.id]); type(s.imageIntent.prompt)
+    transparent(['캐릭터','모브','이펙트'].includes(s.imageIntent.category))
+    s.setImageIntent(undefined)
+  },[s.imageIntent, job, draft])
+  useEffect(() => {
+    if (source !== 'local') transparent(['캐릭터', '모브', '이펙트'].includes(s.category))
+  }, [source,s.category])
   useEffect(() => {
     void refresh()
     return () => cancel.current?.abort()
@@ -113,7 +124,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
           const e = JSON.parse(line)
           if (e.error) throw Error(e.error)
           if (e.status) start(e.status)
-          if (e.draft) stage(e.draft)
+          if (e.draft) {stage(e.draft); requested(e.requestedAlpha === true)}
           if (e.record) {
             s.setRecords((r) => [...r, e.record].slice(-30))
             type('')
@@ -341,7 +352,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
             />
             <button
               className="primary wide"
-              disabled={!input.trim() || (codex && (checking || !info?.ready)) || (generate && !!draft)}
+              disabled={!input.trim() || (codex && (checking || !info?.ready)) || (source === 'codex' && (!info?.subscription || !info.feature)) || (generate && !!draft)}
               onClick={run}
             >
               <Send />
@@ -369,11 +380,26 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
       {draft && (
         <div className="result">
           <h4>승인 대기 · 15분</h4>
-          <img className="generated" src={'/draft/' + p.id + '/' + draft.generation!.job} />
+          <img className="generated" src={'/draft/' + p.id + '/' + draft.generation!.job + '?v=' + draft.id} />
           <p>
             {draft.source} · {draft.category} · {draft.width} × {draft.height} ·{' '}
             {draft.transparent ? '투명 확인' : '불투명'}
           </p>
+          {requestedAlpha && !draft.transparent && <p className="warn">투명 배경이 아닙니다. 단색 배경을 직접 제거하거나 불투명 원본으로 승인하세요.</p>}
+          {(!draft.transparent || draft.derivedFrom) && <details open>
+            <summary>단색 배경 제거 · 원본 보존</summary>
+            <p>이미지 가장자리에 이어진 선택 색만 제거합니다. 배경색과 비슷한 캐릭터 부분은 미리보기로 확인하세요.</p>
+            <label className="row">배경색<input type="color" value={matteColor} onChange={e=>setMatteColor(e.target.value)}/></label>
+            <label className="row">허용 오차<input type="range" min={0} max={100} value={matteTolerance} onChange={e=>setMatteTolerance(+e.target.value)}/>{matteTolerance}</label>
+            <button disabled={!!job} onClick={async ()=>{
+              start('단색 배경 처리 중')
+              try {stage(await api('draft/key',{...(await s.flush()),job:draft.generation!.job,color:matteColor,tolerance:matteTolerance}))}
+              catch(e){report(e)} finally{start('')}
+            }}>배경 제거 미리보기</button>
+            {draft.derivedFrom && <button disabled={!!job} onClick={async ()=>{
+              try{stage(await api('draft/reset',{...(await s.flush()),job:draft.generation!.job}))}catch(e){report(e)}
+            }}>원본으로 복원</button>}
+          </details>}
           {[true, false].map((accept) => (
             <button
               key={String(accept)}
@@ -381,15 +407,17 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
               onClick={async () => {
                 start('처리 중')
                 try {
-                  if (accept && (p.layers.length >= 64 || p.assets.length >= 128))
+                  if (accept && (p.layers.length >= 64 || p.assets.length + (draft.derivedFrom ? 2 : 1) > 128))
                     throw Error('레이어 또는 에셋 한도를 확인하세요')
                   const asset = await api('decide', {
                     ...(await s.flush()),
                     job: draft.generation!.job,
                     accept,
+                    allowOpaque: accept && requestedAlpha && !draft.transparent,
                   })
                   if (accept) {
-                    s.register([asset])
+                    const {original,...value}=asset
+                    s.register([value],undefined,false,original?[original]:[])
                     s.chat(false)
                     attach([])
                   }
@@ -402,7 +430,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
                 }
               }}
             >
-              {accept ? '승인 및 추가' : '거절'}
+              {accept ? (requestedAlpha && !draft.transparent ? '불투명 원본으로 승인' : '승인 및 추가') : '거절'}
             </button>
           ))}
         </div>

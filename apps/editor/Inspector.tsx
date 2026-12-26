@@ -1,3 +1,5 @@
+import { Parts } from './Parts'
+import { Cutout } from './Cutout'
 import { Simulate } from './Simulate'
 import { useState } from 'react'
 import {
@@ -210,6 +212,39 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           suffix="초"
           set={(duration) => s.update({ duration })}
         />
+        {a && <Parts a={a} s={s} l={l} />}
+        {l.rig && (
+          <>
+            <h4>파트 연결</h4>
+            <label className="row">
+              부모
+              <select
+                aria-label="부모"
+                value={l.rig.parent}
+                onChange={(e) => s.edit({ rig: { ...l.rig!, parent: e.target.value } })}
+              >
+                {p.layers
+                  .filter((v) => !v.rig && v.frames === 1)
+                  .map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.name}
+                    </option>
+                  ))}
+              </select>
+            </label>
+            <div className="pair">
+              {(['px', 'py'] as const).map((key, i) => (
+                <Field
+                  key={key}
+                  label={i ? '피벗 Y' : '피벗 X'}
+                  n={l.rig![key] * 100}
+                  suffix="%"
+                  set={(v) => edit({ rig: { ...l.rig!, [key]: v / 100 } })}
+                />
+              ))}
+            </div>
+          </>
+        )}
         <Motion l={l} s={s} />
         <h4>키프레임 · {l.keys.length}</h4>
         <div className="chips">
@@ -319,7 +354,10 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           title="레이어 삭제"
           i={Trash2}
           click={() => {
-            const layers = p.layers.filter((x) => x !== l)
+            const children = p.layers.filter((v) => v.rig?.parent === l.id)
+            if (children.length && !confirm('연결된 파트 ' + children.length + '개도 삭제할까요?'))
+              return
+            const layers = p.layers.filter((x) => x !== l && !children.includes(x))
             s.update({ layers })
             s.select(layers.at(-1)?.id)
           }}
@@ -366,6 +404,10 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
                 : '투명 배경 미확인'}{' '}
             · {a.source}
           </p>
+          <Cutout a={a} s={s} l={l} />
+          {!a.transparent && ['캐릭터','모브'].includes(a.category || '') &&
+            <button className="outline wide" onClick={()=>s.prepareImage(a.id,a.category!, '첨부한 인물의 특징과 스타일, 비율을 유지하여 투명 배경의 독립 에셋으로 재생성해 주세요.')}>AI 투명 에셋 재생성</button>}
+          <Parts a={a} s={s} l={l} />
           {a.generation && (
             <details>
               <summary>생성 기록</summary>

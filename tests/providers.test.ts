@@ -1,13 +1,14 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { installCli } from './fakeCodex'
 
 // An isolated test executable checks the wire contract without calling a model.
 test(
   'CLI discovery, capability allowlist, attachments, stdin and cancellation',
-  { skip: process.platform === 'win32' },
+  { timeout: 15000 },
   async (t) => {
     const dir = mkdtempSync(join(tmpdir(), 'CLI 테스트 '))
     const original = process.env.PATH
@@ -21,9 +22,9 @@ test(
     const db = await import('../apps/server/storage')
     assert.equal((await detect()).status, '미설치')
     const p = await db.create('test', true)
-    writeFileSync(
-      join(dir, 'codex'),
-      `#!${process.execPath}
+    installCli(
+      dir,
+      `
  const fs=require('node:fs')
  const args=process.argv.slice(2)
  const send=v=>console.log(JSON.stringify(v))
@@ -45,7 +46,6 @@ test(
  else send({type:'item.completed',item:{type:'agent_message',text:JSON.stringify({motion:'sway'})}})
  }
  `,
-      { mode: 0o755 },
     )
     const info = await detect()
     assert.equal(info.ready, true)

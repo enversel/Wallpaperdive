@@ -88,6 +88,7 @@ export function render(
     clockText = ''
   const active = new Map<string, number>()
   const pose = { x: 0, y: 0, opacity: 1, scale: 1, rotation: 0, frame: 0 }
+  const parentPose = { ...pose }
   const dots = Array.from({ length: 600 }, (_, i) => ({
     x: (i * 0.6180339) % 1,
     y: Math.sin(i * 74) ** 2,
@@ -125,7 +126,13 @@ export function render(
     for (let i = p.layers.length - 1; i >= 0; i--) {
       const l = p.layers[i],
         g = bounds.get(l.id)
-      if (!l.visible || !g || (select ? l.locked : l.trigger === 'off')) continue
+      if (
+        !l.visible ||
+        (l.rig && !p.layers.find((x) => x.id === l.rig!.parent)?.visible) ||
+        !g ||
+        (select ? l.locked : l.trigger === 'off')
+      )
+        continue
       const dx = x - g.x,
         dy = y - g.y
       const u = (dx * g.a + dy * g.b) / g.width + l.ax,
@@ -212,6 +219,32 @@ export function render(
     ctx.fillStyle = p.background
     ctx.fillRect(0, 0, w, h)
     const wave = Math.sin((tau * time) / p.duration)
+    function evaluate(l: Layer, pose: Pose) {
+      sample(l, time, pose)
+      if (
+        ((l.keys.length > 1 || l.frames > 1 || l.motion !== 'none') && (p.loop || time < p.duration)) ||
+        (tracking && l.follow)
+      )
+        animate = true
+      const phase = (tau * time) / p.duration
+      const power =
+        l.amplitude * (l.rig ? Math.sin(phase * 2) * (l.rig.kind === 'cloth' ? -1 : 1) : wave)
+      if (l.motion === 'float') pose.y += power * 0.06
+      if (l.motion === 'sway') pose.rotation += power * 10
+      if (l.motion === 'slide') pose.x += power * 0.06
+      if (l.motion === 'breathe' && !l.rig) pose.scale *= 1 + power * 0.06
+      let sy = l.motion === 'blink' ? 1 - 0.96 * Math.pow(Math.max(0, wave), 100) : 1
+      if (l.rig && l.motion === 'breathe') sy = 1 + power * 0.085
+      const progress = (elapsed - (active.get(l.id) ?? -1e6)) / 650
+      if (progress < 1) {
+        animate = true
+        const v = Math.sin(Math.PI * progress)
+        if (l.action === 'bounce') pose.y -= v * 0.1
+        if (l.action === 'spin') pose.rotation += 360 * progress
+        if (l.action === 'flash') pose.opacity *= 1 - v
+      }
+      return sy
+    }
     for (let i = 0; i < p.layers.length; i++) {
       const l = p.layers[i]
       if (!l.visible) continue
@@ -222,38 +255,49 @@ export function render(
             ? cache.get(l.assetId)
             : undefined
       if (img && !img.naturalWidth) continue
-      sample(l, time, pose)
-      if (
-        ((l.keys.length > 1 || l.frames > 1 || l.motion !== 'none') && (p.loop || time < p.duration)) ||
-        (tracking && l.follow)
-      )
-        animate = true
-      const power = l.amplitude * wave
-      if (l.motion === 'float') pose.y += power * 0.06
-      if (l.motion === 'sway') pose.rotation += power * 10
-      if (l.motion === 'slide') pose.x += power * 0.06
-      if (l.motion === 'breathe') pose.scale *= 1 + power * 0.06
-      let sy = l.motion === 'blink' ? 1 - 0.96 * Math.pow(Math.max(0, wave), 100) : 1
-      const progress = (elapsed - (active.get(l.id) ?? -1e6)) / 650
-      if (progress < 1) {
-        animate = true
-        const v = Math.sin(Math.PI * progress)
-        if (l.action === 'bounce') pose.y -= v * 0.1
-        if (l.action === 'spin') pose.rotation += 360 * progress
-        if (l.action === 'flash') pose.opacity *= 1 - v
-      }
+      const parent = l.rig ? p.layers.find((x) => x.id === l.rig!.parent) : undefined
+      if (l.rig && !parent?.visible) continue
+      const sy = evaluate(l, pose)
+      const parentY = parent ? evaluate(parent, parentPose) : 1
       const rows = Math.ceil(l.frames / l.columns)
       const sw = img ? (img.naturalWidth - l.gap * (l.columns - 1)) / l.columns : 16
       const sh = img ? (img.naturalHeight - l.gap * (rows - 1)) / rows : 9
       if (sw <= 0 || sh <= 0) continue
+      // Parts keep the full original canvas. Their pose is relative to the base;
+      // rotating at a pivot must leave the neutral composition unchanged.
+      const world = parent ? parentPose : pose
       const size =
-        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * pose.scale
-      const width = p.fit === 'stretch' ? w * pose.scale : sw * size
-      const height = (p.fit === 'stretch' ? h * pose.scale : sh * size) * sy
-      const follow = l.follow + (f.parallax * (i + 1)) / p.layers.length
-      const x = w / 2 + design.w * (pose.x - 0.5 + mx * follow),
-        y = h / 2 + design.h * (pose.y - 0.5 + my * follow),
-        angle = (pose.rotation * tau) / 360
+        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * world.scale
+      const bw = p.fit === 'stretch' ? w * world.scale : sw * size
+      const bh = (p.fit === 'stretch' ? h * world.scale : sh * size) * parentY
+      const width = bw * (parent ? pose.scale : 1),
+        height = bh * sy * (parent ? pose.scale : 1)
+      const root = parent ?? l
+      const follow =
+        root.follow + (f.parallax * ((parent ? p.layers.indexOf(parent) : i) + 1)) / p.layers.length
+      let x = w / 2 + design.w * (world.x - 0.5 + mx * follow),
+        y = h / 2 + design.h * (world.y - 0.5 + my * follow)
+      const rootAngle = (world.rotation * tau) / 360
+      const angle = rootAngle + (parent ? (pose.rotation * tau) / 360 : 0)
+      if (parent && l.rig) {
+        const dx = (l.rig.px - parent.ax) * bw,
+          dy = (l.rig.py - parent.ay) * bh
+        const ux = (l.ax - l.rig.px) * width,
+          uy = (l.ay - l.rig.py) * height
+        x +=
+          dx * Math.cos(rootAngle) -
+          dy * Math.sin(rootAngle) +
+          ux * Math.cos(angle) -
+          uy * Math.sin(angle) +
+          design.w * (pose.x - 0.5 + mx * l.follow)
+        y +=
+          dy * Math.cos(rootAngle) +
+          dx * Math.sin(rootAngle) +
+          uy * Math.cos(angle) +
+          ux * Math.sin(angle) +
+          design.h * (pose.y - 0.5 + my * l.follow)
+        pose.opacity *= world.opacity
+      }
       let g = bounds.get(l.id)
       if (!g) {
         g = { x, y, a: 1, b: 0, width, height, sx: 0, sy: 0, sw, sh }

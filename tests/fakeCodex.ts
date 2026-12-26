@@ -2,15 +2,20 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 // Used only on a private PATH. The fake never starts the installed CLI.
-export function installFake(dir: string, png: Buffer) {
+export function installCli(dir: string, script: string) {
   const win = process.platform === 'win32'
   const target = win ? join(dir, 'node_modules', '@openai', 'codex', 'bin') : dir
   mkdirSync(target, { recursive: true })
   if (win) writeFileSync(join(dir, 'codex.cmd'), 'exit 1')
   writeFileSync(
     join(target, win ? 'codex.js' : 'codex'),
-    `#!${process.execPath}
-const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert')
+    `#!${process.execPath}\n${script}`,
+    { mode: 0o755 },
+  )
+}
+
+export function installFake(dir: string, png: Buffer, opaque = png) {
+  installCli(dir, `const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert')
 const send=x=>console.log(JSON.stringify(x))
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
@@ -32,11 +37,26 @@ else if(args[0]==='app-server'){
  if(method==='turn/start'){
    assert(p.effort==='ultra'&&p.model==='test-model'&&p.input[1].type==='localImage'&&fs.existsSync(p.input[1].path))
    assert.equal(fs.readdirSync('.').length,1)
-   reply({turn:{id:turnId}})
    const text=p.input[0].text
+   if(!text.includes('early-event'))reply({turn:{id:turnId}})
    const item={id:'image',type:'imageGeneration',status:'completed',result:'${png.toString('base64')}'}
+   if(text.includes('opaque-test'))item.result='${opaque.toString('base64')}'
+   if(text.includes('delay-close')){
+     const cwd=process.cwd(), input=p.input[1].path
+     process.stdin.once('end',()=>setTimeout(()=>{
+       fs.writeFileSync(require('node:path').join(${JSON.stringify(dir)},'closed.json'),
+         JSON.stringify({cwd,attachment:fs.existsSync(input)}))
+     },150))
+   }
    if(text.includes('cancel'))return
    if(text.includes('path-only')){delete item.result;item.savedPath='../bad.png'}
+   if(text.includes('saved-artifact')){
+     const path=require('node:path')
+     fs.mkdirSync('generated_images')
+     item.savedPath=path.join(process.cwd(),'generated_images','image.png')
+     fs.writeFileSync(item.savedPath,Buffer.from(item.result,'base64'))
+     delete item.result;item.fileId='fake-file'
+   }
    if(text.includes('wrong-ref'))item.inputImages=[{sha256:'unknown'}]
    if(text.includes('bad-bytes'))item.result='AAAA'
    if(text.includes('no-tool'))event('item/completed',{item,turnId:'old'})
@@ -47,10 +67,9 @@ else if(args[0]==='app-server'){
      event('item/completed',{item})
    }
    event('turn/completed',{turn:{id:turnId,status:'completed'}})
+   if(text.includes('early-event'))reply({turn:{id:turnId}})
  }
  })
 }
-`,
-    { mode: 0o755 },
-  )
+`)
 }

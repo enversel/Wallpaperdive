@@ -54,6 +54,10 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     at: 0,
   }).current
   const [category, categorize] = useState<Category>('소품')
+  const [imageIntent, setImageIntent] = useState<{id:string;category:Category;prompt:string}>()
+  function prepareImage(id:string,category:Category,prompt:string) {
+    categorize(category); setImageIntent({id,category,prompt}); chat(true)
+  }
   const [model, pick] = useState(''),
     [effort, setEffort] = useState('')
   const layer = p.layers.find((l) => l.id === selected)
@@ -64,7 +68,12 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     clearTimeout(data.timeout)
     const job = data.queue.then(async () => {
       const current = data.current
-      if (data.saved === current) return
+      // Undo followed by redo within the debounce window can restore the
+      // exact saved object. There is no write to await in this case.
+      if (data.saved === current) {
+        setStatus('저장됨')
+        return
+      }
       setStatus('저장 중')
       const r = await api('save', { ...current, revision: data.rev })
       data.rev = r.revision
@@ -131,21 +140,22 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     select(l.id)
     setTab(1)
   }
-  function register(assets: Asset[], original?: Layer, libraryOnly = false) {
+  function register(assets: Asset[], original?: Layer, libraryOnly = false, companions: Asset[] = [], hideOriginal = false) {
     const d = data.current,
       all = new Map(d.assets.map((a) => [a.id, a]))
+    for (const a of companions) if (!all.has(a.id)) all.set(a.id,a)
     const layers = assets.map((a, i) => {
       if (!all.has(a.id)) all.set(a.id, a)
       const l = newLayer(a)
       if (original)
-        return { ...original, id: l.id, name: '마스크', assetId: a.id, trigger: 'off' as const }
+        return { ...original, id: l.id, name: hideOriginal ? '투명 · ' + original.name.slice(0,70) : '마스크', assetId: a.id, trigger: 'off' as const }
       if ((i || d.layers.length) && a.category !== '배경') l.pose.scale = 0.65
       return l
     })
     const next = project.parse({
       ...d,
       assets: [...all.values()],
-      layers: libraryOnly ? d.layers : [...d.layers, ...layers],
+      layers: libraryOnly ? d.layers : [...d.layers.map(l=>hideOriginal && l.id===original?.id ? {...l,visible:false} : l), ...layers],
     })
     commit(next)
     if (!libraryOnly) {
@@ -153,18 +163,21 @@ export function useStudio(initial: Project, history: RecordItem[]) {
       setTab(1)
     }
   }
-  async function upload(files: File[], derived = false, original?: Layer, libraryOnly = false) {
-    if (!libraryOnly && files.length + data.current.layers.length > 64)
-      throw Error('한 장면에 최대 64개 레이어를 추가할 수 있습니다.')
-    if (files.some((f) => f.size > 32 * 1024 ** 2)) throw Error('이미지 한 장은 32 MiB 이하여야 합니다.')
-    const assets: Asset[] = [],
-      failed: string[] = []
+  async function uploadDetailed(files: File[], derived = false, original?: Layer, libraryOnly = false) {
+    const assets: Asset[] = [], failed: string[] = []
     for (const file of files) {
       try {
-        const a = await api(
+        if (file.size > 32 * 1024 ** 2) throw Error('이미지 한 장은 32 MiB 이하여야 합니다.')
+        if (!libraryOnly && data.current.layers.length + assets.length >= 64)
+          throw Error('최대 64개 레이어')
+        const a: Asset = await api(
           'upload?id=' + p.id + '&name=' + encodeURIComponent(file.name) + (derived ? '&derived=1' : ''),
           file,
         )
+        const existing = new Map([...data.current.assets, ...assets].map((a) => [a.id, a]))
+        existing.set(a.id, a)
+        if (existing.size > 128 || [...existing.values()].reduce((n, a) => n + a.width * a.height, 0) > 200_000_000)
+          throw Error('에셋 수 또는 전체 픽셀 한도 초과')
         assets.push({
           ...a,
           category: original ? p.assets.find((x) => x.id === original.assetId)?.category : category,
@@ -175,8 +188,12 @@ export function useStudio(initial: Project, history: RecordItem[]) {
       }
     }
     if (assets.length) register(assets, original, libraryOnly)
-    if (failed.length) report(failed.join(' / '))
-    return assets
+    return { assets, failed }
+  }
+  async function upload(files: File[], derived = false, original?: Layer, libraryOnly = false) {
+    const result = await uploadDetailed(files, derived, original, libraryOnly)
+    if (result.failed.length) report(result.failed.join(' / '))
+    return result.assets
   }
   function go(t: number) {
     time.current = t
@@ -195,9 +212,13 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     edit,
     add,
     upload,
+    uploadDetailed,
     register,
     category,
     categorize,
+    imageIntent,
+    setImageIntent,
+    prepareImage,
     model,
     pick,
     effort,

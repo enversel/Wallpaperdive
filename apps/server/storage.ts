@@ -126,7 +126,7 @@ export function save(p: Project) {
 function digest(data: Buffer) {
   return createHash('sha256').update(data).digest('hex')
 }
-export async function inspect(data: Buffer, name: string, source = '직접 가져오기'): Promise<Asset> {
+export async function inspectMetadata(data: Buffer, name: string) {
   if (data.length > max) throw new Problem('이미지는 32 MiB까지 지원합니다')
   const ext = name.split('.').pop()?.toLowerCase().replace(/^jpg$/, 'jpeg')
   if (!ext || !['jpeg', 'webp', 'png'].includes(ext))
@@ -139,18 +139,28 @@ export async function inspect(data: Buffer, name: string, source = '직접 가�
           ? data[0] === 255 && data[1] === 216
           : data.subarray(0, 4).toString() === 'RIFF' && data.subarray(8, 12).toString() === 'WEBP'
     if (!signature) throw Error()
-    const image = sharp(data, { limitInputPixels: false, failOn: 'warning' })
-    const m = await image.metadata()
+    const m = await sharp(data, { limitInputPixels: false, failOn: 'warning' }).metadata()
     if (m.format !== ext) throw Error()
     const { width, height } = m.autoOrient
     const frames = m.pages ?? 1
-    if (frames > 1)
-      throw new Problem(width + '×' + height + ' · ' + frames + '프레임 · 정지 이미지만 지원합니다')
-    if (width > 16384 || height > 16384 || width * height > 40_000_000)
-      throw new Problem(width + '×' + height + ' · 한 변 16384 또는 4천만 픽셀 초과')
+    const reason = frames > 1
+      ? width + '×' + height + ' · ' + frames + '프레임 · 정지 이미지만 지원합니다'
+      : width > 16384 || height > 16384 || width * height > 40_000_000
+        ? width + '×' + height + ' · 한 변 16384 또는 4천만 픽셀 초과'
+        : ''
+    return { ext, width, height, frames, alpha: m.hasAlpha, reason }
+  } catch {
+    throw new Problem('이미지 형식, 크기 또는 확장자를 확인하세요. 정지 이미지만 지원합니다.')
+  }
+}
+export async function inspect(data: Buffer, name: string, source = '직접 가져오기'): Promise<Asset> {
+  const m = await inspectMetadata(data, name)
+  if (m.reason) throw new Problem(m.reason)
+  try {
+    const { ext, width, height } = m
     const pixels = sharp(data, { limitInputPixels: 40_000_000, failOn: 'warning' })
     let transparent = false
-    if (m.hasAlpha) {
+    if (m.alpha) {
       const channel = await pixels.ensureAlpha().extractChannel('alpha').raw().toBuffer()
       transparent = channel.includes(0) && channel.some((v) => v > 0)
     } else await pixels.resize(8, 8).raw().toBuffer()
@@ -160,12 +170,11 @@ export async function inspect(data: Buffer, name: string, source = '직접 가�
       height,
       name: name.slice(0, 150),
       source,
-      alpha: m.hasAlpha,
+      alpha: m.alpha,
       transparent,
       bytes: data.length,
     })
-  } catch (err) {
-    if (err instanceof Problem) throw err
+  } catch {
     throw new Problem('이미지 형식, 크기 또는 확장자를 확인하세요. 정지 이미지만 지원합니다.')
   }
 }
@@ -275,7 +284,9 @@ async function populate(
 export function exportScene(p: Project) {
   const { layers, background, effects, properties, duration, loop, fit } = p
   const visible = layers.flatMap(({ name, locked, ...l }, i) =>
-    l.visible ? [{ ...l, follow: l.follow + (effects.parallax * (i + 1)) / layers.length }] : [],
+    l.visible && (!l.rig || layers.find((x) => x.id === l.rig!.parent)?.visible)
+      ? [{ ...l, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
+      : [],
   )
   const scene = {
     layers: visible,

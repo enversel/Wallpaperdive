@@ -45,6 +45,14 @@ export const layer = z.strictObject({
   id: uid,
   name: z.string().max(80),
   assetId: hash.nullable(),
+  rig: z
+    .strictObject({
+      parent: uid,
+      px: unit,
+      py: unit,
+      kind: z.enum(['hair', 'cloth', 'chest', 'eye', 'tail', 'character', 'foreground', 'other']),
+    })
+    .optional(),
   color,
   visible: flag,
   locked: flag,
@@ -132,6 +140,11 @@ export const project = z
     for (const l of p.layers) {
       const a = p.assets.find((a) => a.id === l.assetId)
       if (l.assetId && !a) error('연결된 이미지가 없습니다')
+      if (l.rig) {
+        const parent = p.layers.find((v) => v.id === l.rig!.parent)
+        if (!parent || parent.rig || parent.frames !== 1 || l.frames !== 1 || !a)
+          error('고정 이미지인 상위 레이어를 선택하세요')
+      }
       const rows = Math.ceil(l.frames / l.columns)
       if (
         l.columns > l.frames ||

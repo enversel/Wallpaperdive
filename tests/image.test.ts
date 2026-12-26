@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { readFileSync, mkdtempSync, rmSync, existsSync, mkdirSync, writeFileSync, symlinkSync, utimesSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
@@ -18,12 +18,31 @@ test('app-server pagination, selection, attachment isolation, job binding and ex
   })
     .png()
     .toBuffer()
-  installFake(dir, png)
+  const opaque = await sharp({create:{width:5,height:5,channels:3,background:'#ff00ff'}})
+    .composite([{input:Buffer.from('<svg width="5" height="5"><rect x="1" y="1" width="3" height="3" fill="#0000ff"/></svg>')}]).png().toBuffer()
+  installFake(dir, png, opaque)
   process.env.PATH = dir
   process.env.WALLPAPERDIVE_HOME = dir
   const db = await import('../apps/server/storage')
   const { detect } = await import('../apps/server/providers')
-  const { stageImage, preview, decide, imageRequest } = await import('../apps/server/images')
+  const { readGeneratedImage } = await import('../apps/server/image-result')
+  const { stageImage, preview, decide, imageRequest, keyDraft, resetDraft } = await import('../apps/server/images')
+  const thread = '223f23f1-970a-4c1f-af0f-827f021289ad'
+  const canonical = realpathSync.native(dir)
+  const artifacts = join(canonical, 'generated_images', thread)
+  mkdirSync(artifacts, { recursive: true })
+  const expected = join(artifacts, 'tool.png'), start = Date.now()
+  writeFileSync(expected, png)
+  assert.ok(readGeneratedImage({ id: 'tool', savedPath: expected }, thread, canonical, start, canonical).equals(png))
+  assert.throws(() => readGeneratedImage({ id: 'wrong', savedPath: expected }, thread, canonical, start, canonical))
+  assert.throws(() => readGeneratedImage({ id: 'tool', savedPath: expected }, crypto.randomUUID(), join(canonical, 'other'), start, canonical))
+  utimesSync(expected, new Date(1000), new Date(1000))
+  assert.throws(() => readGeneratedImage({ id: 'tool', savedPath: expected }, thread, canonical, start, canonical))
+  if (process.platform !== 'win32') {
+    const link = join(artifacts, 'linked.png')
+    symlinkSync(expected, link)
+    assert.throws(() => readGeneratedImage({ id: 'linked', savedPath: link }, thread, canonical, start, canonical))
+  }
   const info = await detect()
   assert.ok(info.feature && info.skill && info.subscription)
   assert.equal(info.models.length, 2)
@@ -55,8 +74,36 @@ test('app-server pagination, selection, attachment isolation, job binding and ex
     })
     return asset!.generation!.job
   }
-  for (const mode of ['path-only', 'no-tool', 'wrong-ref', 'bad-bytes']) await assert.rejects(run(mode))
+  // A cleanup error must not masquerade as rejection of an invalid tool result.
+  for (const [mode, reason] of [
+    ['path-only', /ImageGen PNG 데이터 없음/],
+    ['no-tool', /ImageGen 도구 출력 없음/],
+    ['wrong-ref', /예상하지 않은 참조/],
+    ['bad-bytes', /이미지 형식/],
+  ] as const) await assert.rejects(run(mode), reason)
+  const delayed = await run('delay-close')
+  const marker = join(dir, 'closed.json')
+  assert.ok(existsSync(marker), 'wait for app-server to finish after stdin EOF')
+  const { cwd, attachment } = JSON.parse(readFileSync(marker, 'utf8'))
+  assert.ok(attachment, 'keep the attachment until the child closes')
+  assert.ok(!existsSync(cwd), 'release and remove the job directory before returning')
+  await decide(p, delayed, false)
   await assert.rejects(run('cancel', AbortSignal.timeout(200)))
+  for (const mode of ['early-event', 'saved-artifact']) {
+    const job = await run(mode)
+    assert.ok(preview(p.id, job).data.equals(png))
+    await decide(p, job, false)
+  }
+  const opaqueJob = await run('opaque-test')
+  assert.equal(preview(p.id,opaqueJob).asset.transparent,false)
+  await assert.rejects(decide(p,opaqueJob,true))
+  const keyed = await keyDraft(p,opaqueJob,'#ff00ff',0)
+  assert.ok(keyed.transparent && keyed.derivedFrom)
+  assert.equal((await resetDraft(p,opaqueJob)).transparent,false)
+  await keyDraft(p,opaqueJob,'#ff00ff',0)
+  const pair=await decide(p,opaqueJob,true) as Asset & {original:Asset}
+  assert.ok(pair.transparent&&pair.original.id===pair.derivedFrom)
+  assert.ok(db.bytes(p.id,pair.original.id).equals(opaque))
   const first = await run('first')
   const draft = preview(p.id, first)
   assert.ok(draft.data.equals(png) && draft.asset.transparent)

@@ -4,11 +4,12 @@ import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { uid, project } from '../../packages/schema.ts'
-import { bytes, check, create, exportScene, list, load, Problem, read, save, store } from './storage.ts'
+import { bytes, check, create, exportScene, inspectMetadata, list, load, Problem, read, save, store } from './storage.ts'
 import { chat, chats, detect, request } from './providers.ts'
 
-import { preview, stageImage, decide, imageRequest } from './images.ts'
+import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from './images.ts'
 
+import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 const port = z.coerce
   .number()
   .int()
@@ -67,6 +68,10 @@ const server = http.createServer(async (req, res) => {
           fs.readFileSync('dist' + route),
           route.endsWith('js') ? 'text/javascript' : 'text/css',
         )
+      if (route.startsWith('/part/') && h.cookie?.split('; ').includes('wd=' + assetToken)) {
+        const [, , id, job, key] = route.split('/')
+        return binary(partBytes(id, job, key), 'image/png')
+      }
       if (route.startsWith('/draft/') && h.cookie?.split('; ').includes('wd=' + assetToken)) {
         const [, , id, job] = route.split('/')
         return binary(preview(id, job).data, 'image/png')
@@ -82,14 +87,19 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(403).end()
       return
     }
-    const max = route === '/import' ? 96 * 1024 ** 2 : route === '/upload' ? 32 * 1024 ** 2 : 2e6
+    const max = route === '/import' ? 96 * 1024 ** 2 : ['/upload', '/inspect-image'].includes(route) ? 32 * 1024 ** 2 : 2e6
     if (!h['content-length'] || Number(h['content-length']) > max || imports >= 4)
       throw new Problem('요청 크기 또는 동시 작업 수 제한 초과')
     const parts: Buffer[] = []
     imports++
     res.once('close', () => imports--)
-    for await (const chunk of req) parts.push(chunk)
+    let received = 0
+    for await (const chunk of req) {
+      if ((received += chunk.length) > max) throw new Problem('요청 크기 제한 초과')
+      parts.push(chunk)
+    }
     const data = Buffer.concat(parts)
+    if (route === '/inspect-image') return send(await inspectMetadata(data, url.searchParams.get('name') || ''))
     if (route === '/upload') {
       const id = uid.parse(url.searchParams.get('id'))
       return send(
@@ -111,7 +121,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
-    if (['/chat', '/generate'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
       const job = new AbortController(),
@@ -122,6 +132,8 @@ const server = http.createServer(async (req, res) => {
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
+        if (route === '/suggest') return send(await suggest(p, input, signal))
+        if (route === '/split') return send(await prepare(p, input))
         res.setHeader('Content-Type', 'application/x-ndjson')
         const emit = (event: object) => res.write(JSON.stringify(event) + '\n')
         emit({ status: '요청 시작' })
@@ -148,8 +160,13 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if (route === '/parts/decide')
+      return send(await finishParts(p, uid.parse(input.job), z.boolean().parse(input.accept)))
+    if (route === '/draft/key')
+      return send(await keyDraft(p, uid.parse(input.job), z.string().regex(/^#[0-9a-f]{6}$/i).parse(input.color), z.number().min(0).max(100).parse(input.tolerance)))
+    if (route === '/draft/reset') return send(await resetDraft(p, uid.parse(input.job)))
     if (route === '/decide')
-      return send(await decide(p, uid.parse(input.job), z.boolean().parse(input.accept)))
+      return send(await decide(p, uid.parse(input.job), z.boolean().parse(input.accept), input.allowOpaque === true))
     if (route === '/duplicate') return send(await create(title.parse(input.title), false, p))
     if (route === '/export') return send(exportScene(p))
     if (route === '/backup') {
@@ -178,7 +195,10 @@ server.on('error', () => {
   process.exitCode = 1
 })
 server.listen(port, '127.0.0.1', () => {
+  try { list() } catch (error) {
+    console.error(error instanceof Problem ? error.message : '저장 폴더 초기화 실패')
+    server.close(); process.exitCode=1; return
+  }
   console.log('Wallpaperdive ' + origin + ' · Ctrl+C 종료')
-  list()
   if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [origin])
 })
