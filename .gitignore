@@ -13,4 +13,5 @@ revisions/
 
 # Locally downloaded Windows launcher and its build output
 /WallpaperdiveLauncher.exe
+/SHA256SUMS.txt
 /launcher-build/

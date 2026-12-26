@@ -39,9 +39,9 @@ jobs:
           $process = Start-Process -FilePath ..\launcher-build\WallpaperdiveLauncher.exe -ArgumentList '--smoke-test' -PassThru -Wait
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
           $hash = (Get-FileHash ..\launcher-build\WallpaperdiveLauncher.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  WallpaperdiveLauncher.exe" | Set-Content -Encoding ascii ..\launcher-build\SHA256SUMS.txt
+          "WallpaperdiveLauncher.exe SHA-256: $hash" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
       - uses: actions/upload-artifact@v4
         with:
           name: WallpaperdiveLauncher-win-x64
-          path: launcher-build/
+          path: launcher-build/WallpaperdiveLauncher.exe
           if-no-files-found: error
