@@ -1,0 +1,41 @@
+# Wallpaperdive Windows 서버 실행기
+
+Windows 10/11 x64용 네이티브 실행기입니다. 기존 로컬 웹 편집기는 그대로이며, 실행기는 Electron이나 별도 .NET 런타임을 요구하지 않습니다. 기존 Node.js 22.17 이상/npm이 서버에 필요하고 Git 업데이트에는 Git for Windows가 필요합니다.
+
+## 사용
+
+1. GitHub Actions의 **Windows launcher** 워크플로에서 `WallpaperdiveLauncher-win-x64` 빌드 아티팩트를 내려받아 압축을 풉니다. 또는 검증된 실행기 파일을 받아 사용하세요.
+2. `WallpaperdiveLauncher.exe`를 `start.bat`과 `package.json`이 있는 Wallpaperdive 저장소의 루트에 넣습니다(예: `C:\Wallpaperdive`). 다른 위치에서 실행했을 때는 **폴더 선택**으로 기존 설치 위치를 지정할 수도 있습니다.
+3. **업데이트 확인**: 공식 `origin`의 현재 추적 브랜치를 fetch하고 로컬/원격 커밋과 차이를 표시합니다. 새 버전이 있고 변경 사항이 없으면 적용할지 묻습니다. 확인 후 정확히 그 커밋으로 fast-forward 업데이트합니다. GitHub의 Pull Request를 생성하거나 다른 브랜치로 전환하는 동작은 아닙니다.
+4. **실행**: Node.js/npm을 확인합니다. 필요한 경우 잠금 파일 기반 `npm ci`를 수행하고 현재 소스로 `npm run build`를 실행한 뒤 실제 `start.bat`을 새 서버 콘솔에서 실행합니다. 배치 파일이 기존 방식대로 기본 브라우저를 엽니다. 첫 실행은 패키지 설치 때문에 시간이 걸릴 수 있습니다.
+5. 에디터의 상단 **저장됨**을 확인하고 서버 콘솔에서 Ctrl+C로 서버를 종료합니다. 배치 파일의 pause가 남으면 키를 한 번 누르거나 해당 콘솔을 닫으세요. 실행기는 콘솔이 종료되면 다음 실행을 허용합니다. 실행기 자체를 닫아도 서버를 강제 종료하지 않습니다.
+
+설치·빌드에 실패하면 구체적인 오류가 실행기 하단에 보이고 서버 시작을 중단합니다. 기존 수동 `start.bat` 및 PowerShell 실행 절차는 계속 사용 가능합니다.
+
+## 업데이트 보호
+
+- 현재 브랜치가 공식 `enversel/Wallpaperdive`의 동명 `origin` 브랜치를 추적할 때만 Git 업데이트합니다. 로컬 수정/추적되지 않은 다른 파일, 앞선 커밋, 갈라진 브랜치, detached HEAD, 다른 원격 저장소에는 자동 적용하지 않습니다. 실행기 EXE 자체는 Git에서 제외합니다.
+- 확인된 SHA를 적용 직전에 재검사하고 `git merge --ff-only`로만 갱신합니다. 강제 reset/clean/stash, 브랜치 전환, 관리자 권한 상승을 하지 않습니다.
+- 지정 로컬 포트(PORT 환경 변수, 기본 4731)에 서버가 이미 실행 중이면 새 서버 시작과 업데이트 적용을 거부합니다. 프로젝트 데이터는 기존 `%LOCALAPPDATA%\Wallpaperdive` 또는 `WALLPAPERDIVE_HOME`에 그대로 보존합니다. 업데이트 전에 중요한 프로젝트는 편집기에서 백업하세요.
+- 소스 ZIP으로 설치한 사용자는 Git 업데이트 확인만 제한됩니다. 실행은 가능합니다. 정식 배포용 설치/서명 및 자동 업데이트 채널은 후속 작업입니다.
+- 현 개발판 EXE는 서명된 설치 프로그램이 아닙니다. 제작한 소스와 일치하는 GitHub Actions 빌드 및 SHA-256 체크섬을 확인하세요. 시스템 보안 경고를 무시하거나 보호 설정을 비활성화하지 마세요.
+
+## 직접 빌드 (개발자)
+
+Go 표준 라이브러리만 사용합니다(Go 1.24 이상; CI는 고정 1.27.5). Windows PowerShell에서:
+
+```powershell
+cd launcher
+go test ./...
+go build -trimpath -buildvcs=false -ldflags="-s -w -H windowsgui -buildid=" -o ..\WallpaperdiveLauncher.exe .
+```
+
+Linux/macOS 크로스 빌드:
+
+```bash
+cd launcher
+go test ./...
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldflags="-s -w -H windowsgui -buildid=" -o ../WallpaperdiveLauncher.exe .
+```
+
+Windows CI는 Git fast-forward/오류 조건과 설치/빌드 로직의 테스트, 네이티브 버튼 생성과 실제 배치 실행 테스트, x64 GUI 바이너리 빌드 및 창 생성 smoke test를 수행합니다. 사용자 PC의 Node.js/Git 환경과 실제 브라우저 동작은 별도 확인이 필요합니다.

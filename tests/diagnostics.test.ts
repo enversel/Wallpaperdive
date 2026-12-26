@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { createDiagnostics, type LogPhase, type LogDetails } from '../apps/server/diagnostics.ts'
 import { AssemblyInputError } from '../packages/assembly.ts'
+import {resolveStorageRoot} from '../apps/server/storage.ts'
 
 function fixture(t:TestContext){
  const root=fs.mkdtempSync(path.join(os.tmpdir(),'wd-log-test-'))
@@ -122,4 +123,28 @@ test('unsafe directory/file paths are refused; any logging fault is non-fatal',t
  assert.throws(()=>d.withDiagnosticRequest(d.beginDiagnosticRequest('POST','/chat'),()=>{throw Error('main workflow error')}),/main workflow error/)
  const hostile={get outcome(){throw Error('do not throw')}} as LogDetails
  assert.doesNotThrow(()=>d.logEvent('request-error',hostile))
+})
+
+test('Windows DOS-alias temporary root resolves to the same safe log directory',t=>{
+ if(process.platform!=='win32'){t.skip('DOS aliases are specific to Windows');return}
+ const raw=fixture(t),canonical=resolveStorageRoot(raw)
+ if(path.relative(raw,canonical)===''){t.skip('temporary directory does not expose a DOS 8.3 alias');return}
+ const d=createDiagnostics(raw,{warn:false,maxBytes:512,backups:1})
+ const request=d.beginDiagnosticRequest('POST','/dive/sheet-approve')
+ d.withDiagnosticRequest(request,()=>{
+  for(let i=0;i<20;i++)d.logEvent('sheet-inventory',{stats:{components:i}})
+ })
+ d.endDiagnosticRequest(request,200)
+ assert(fs.existsSync(filename(raw)));assert(fs.existsSync(filename(canonical)))
+ assert.equal(fs.realpathSync.native(filename(raw)),fs.realpathSync.native(filename(canonical)))
+ assert(rows(canonical).some(x=>x.request===request.id&&x.phase==='request-end'))
+ assert(fs.existsSync(filename(canonical,1)))
+})
+test('diagnostics refuses a linked storage root before creating logs',t=>{
+ const root=fixture(t),outside=path.join(root,'outside');fs.mkdirSync(outside)
+ const linkedRoot=path.join(root,'linked')
+ try{fs.symlinkSync(outside,linkedRoot,process.platform==='win32'?'junction':'dir')}catch{t.skip('directory link unavailable');return}
+ const d=createDiagnostics(linkedRoot,{warn:false})
+ assert.doesNotThrow(()=>d.logEvent('server-start'))
+ assert(!fs.existsSync(path.join(outside,'logs')))
 })

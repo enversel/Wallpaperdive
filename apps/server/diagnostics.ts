@@ -118,8 +118,9 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
  const level=levelOf(options.level),maxBytes=validInteger(options.maxBytes,1024*1024,512,8*1024*1024),backups=validInteger(options.backups,3,0,5)
  const context=new AsyncLocalStorage<RequestState>(),states=new WeakMap<RequestTrace,RequestState>()
  let warned=false
- const directory=path.join(storageRoot,'logs'),activeName='Wallpaperdive.log'
- const pathFor=(i=0)=>path.join(directory,activeName+(i?'.'+i:''))
+ let canonicalRoot:string|undefined
+ const activeName='Wallpaperdive.log'
+ const pathFor=(directory:string,i=0)=>path.join(directory,activeName+(i?'.'+i:''))
  function validateDir(name:string){
   const stat=fs.lstatSync(name)
   if(stat.isSymbolicLink()||!stat.isDirectory()||path.relative(name,fs.realpathSync.native(name))!=='')throw Error('diagnostic directory unavailable')
@@ -128,21 +129,29 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
   // Re-check every path component; storage's canonical-root helper also rejects
   // junctions and DOS alias redirection. Re-check after creation before use.
   const canonical=resolveStorageRoot(storageRoot)
-  if(path.relative(path.resolve(storageRoot),canonical)!=='')throw Error('diagnostic root unavailable')
+  // A verified Windows 8.3 alias may differ from the caller's spelling.
+  // Use only the canonical path returned by the link-rejecting resolver and
+  // pin it on first use so an alias cannot switch to another directory later.
+  if(canonicalRoot&&path.relative(canonicalRoot,canonical)!=='')throw Error('diagnostic root changed')
+  canonicalRoot=canonical
   fs.mkdirSync(canonical,{recursive:true,mode:0o700})
+  if(path.relative(canonical,resolveStorageRoot(storageRoot))!=='')throw Error('diagnostic root changed')
   validateDir(canonical)
+  const directory=path.join(canonical,'logs')
   try{fs.mkdirSync(directory,{mode:0o700})}catch(e){if((e as NodeJS.ErrnoException).code!=='EEXIST')throw e}
   validateDir(directory)
+  return directory
  }
- function safeFile(index=0){
-  const file=pathFor(index),stat=fs.lstatSync(file,{throwIfNoEntry:false})
+ function safeFile(directory:string,index=0){
+  validateDir(directory)
+  const file=pathFor(directory,index),stat=fs.lstatSync(file,{throwIfNoEntry:false})
   if(stat&&(stat.isSymbolicLink()||!stat.isFile()||stat.nlink!==1||path.relative(file,fs.realpathSync.native(file))!==''))throw Error('diagnostic file unavailable')
   return {file,stat}
  }
- function rotate(){
-  readyDirectory()
+ function rotate(directory:string){
+  if(path.relative(directory,readyDirectory())!=='')throw Error('diagnostic directory changed')
   // Validate all destinations and sources *before* altering any file.
-  const entries=Array.from({length:backups+1},(_,i)=>safeFile(i))
+  const entries=Array.from({length:backups+1},(_,i)=>safeFile(directory,i))
   const oldest=entries[backups]
   if(oldest.stat)fs.unlinkSync(oldest.file)
   for(let i=backups-1;i>=0;i--)if(entries[i].stat)fs.renameSync(entries[i].file,entries[i+1].file)
@@ -151,14 +160,14 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
   try{
    const line=Buffer.from(JSON.stringify(record)+'\n','utf8')
    if(line.length>maxBytes)return
-   readyDirectory()
-   let target=safeFile()
-   if(target.stat&&target.stat.size+line.length>maxBytes){rotate();target=safeFile()}
+   const directory=readyDirectory()
+   let target=safeFile(directory)
+   if(target.stat&&target.stat.size+line.length>maxBytes){rotate(directory);target=safeFile(directory)}
    const fd=fs.openSync(target.file,fs.constants.O_WRONLY|fs.constants.O_CREAT|fs.constants.O_APPEND|(fs.constants.O_NOFOLLOW??0),0o600)
    try{
     const actual=fs.fstatSync(fd)
     if(!actual.isFile()||actual.nlink!==1)throw Error('diagnostic file changed')
-    const verified=safeFile()
+    const verified=safeFile(directory)
     if(!verified.stat||actual.dev!==verified.stat.dev||actual.ino!==verified.stat.ino)throw Error('diagnostic file changed')
     if(actual.size+line.length>maxBytes)return // another local process appended; do not exceed the cap
     fs.writeFileSync(fd,line)

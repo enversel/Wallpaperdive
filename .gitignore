@@ -10,3 +10,7 @@ wallpaperdive.json
 exports/
 chats/
 revisions/
+
+# Locally downloaded Windows launcher and its build output
+/WallpaperdiveLauncher.exe
+/launcher-build/
