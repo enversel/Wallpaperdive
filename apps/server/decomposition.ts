@@ -7,6 +7,7 @@ import {
   type Box, type DecomposedPart, type DecompositionQA, type SemanticPlan,
 } from '../../packages/decomposition.ts'
 import { bytes, check, inspect, load, Problem, store } from './storage.ts'
+import type { AssemblyPlan } from '../../packages/assembly.ts'
 
 export const decompositionRequest = z.strictObject({
   id: uid,
@@ -50,6 +51,7 @@ export interface DecompositionView {
   plan: SemanticPlan
   parts: DecompositionPartView[]
   qa: DecompositionQA
+  assembly?: {sheet: Asset; ignoredPixels: number; plan: AssemblyPlan}
 }
 type Draft = {
   project: string
@@ -63,6 +65,7 @@ type Draft = {
   composite: Buffer
   busy: boolean
   expires: number
+  assembly?: DecompositionView['assembly']
 }
 const drafts = new Map<string,Draft>()
 const TTL = 15*60*1000
@@ -86,6 +89,7 @@ export function decompositionPrompt(p:Project,assetId:string) {
     'Return exactly one JSON object matching the schema. Do not generate files. Identify only relevant anatomical/scene parts, not an arbitrary grid.',
     'Use normalized top-left image coordinates in [0,1]. ID must be stable ASCII lower snake_case; do not use the reserved base ID. Use meaningful name, role, side, parentId (null or another valid ID), unique zOrder back to front and pivot at the joint. Joint optional.',
     'Tight visible polygons (points) may overlap; frontmost wins. Include optional disjoint interior holes if needed. Leave unclaimed pixels to the preserved base layer. Avoid self-intersections.',
+    'Keep anatomy and clothing independent: hand contains only hand, tail contains only tail, sleeve is its own part. Central torso/hips/neck/face must never descend from a movable limb, sleeve, or tail. Use the shoulder joint as the upper-arm pivot and the elbow as the forearm pivot. A hidden region needs reconstruction, not a visible neighboring part assigned to the wrong bone.',
     'For a part genuinely occluded by another visible part, optionally propose repairPoints and explicitly name occludedBy IDs of the parts in front. Repair may only extend under the declared occluders; never mark visible source pixels for replacement. Omit if unnecessary. Confidence optional. Guessed hidden art is not an observed layer.',
     'Source is '+a.width+'×'+a.height+', category '+(a.category??'unknown')+'.',
     JSON.stringify(z.toJSONSchema(semanticPlan)),
@@ -160,7 +164,7 @@ function lookup(projectId:string,job:string,verifyCurrent=true) {
 }
 function publicView(job:string,d:Draft):DecompositionView {
   return {
-    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),
+    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),
     parts:d.chunks.map(c=>{
       const {rgba:_rgba,visibleMask:_visibleMask,repairMask:_repairMask,...metadata}=c.raw
       return {...structuredClone(metadata),asset:structuredClone(c.asset),repairSource:c.repairSource,repairPlacement:c.repairPlacement&&{...c.repairPlacement}}
@@ -266,6 +270,32 @@ export async function finishDecomposition(p:Project,job:string,accept:boolean) {
     check(p)
     const result=publicView(job,d)
     drafts.delete(job)
-    return {ok:true as const,...result,assets:result.parts.map(x=>x.asset)}
+    return {ok:true as const,...result,assets:[...result.parts.map(x=>x.asset),...(result.assembly?[result.assembly.sheet]:[])]}
   }finally{d.busy=false}
+}
+
+/** Independent generated meshes: unlike splitSemantic, pixel identity to the reference is
+ * deliberately not required. Quantitative source similarity is review information only. */
+export async function prepareAssemblyDecomposition(p:Project,source:Asset,sheet:Asset,plan:SemanticPlan,parts:DecomposedPart[],ignoredPixels:number,warnings:string[],assemblyPlan:AssemblyPlan){
+  sourceAsset(p,{id:p.id,revision:p.revision,asset:source.id})
+  if(preparing)throw new Problem('다른 분할 작업 계산 중입니다.')
+  preparing=true
+  try{
+    const rgba=await decode(bytes(p.id,source.id),source)
+    const chunks:Chunk[]=[]
+    let size=0
+    for(const raw of parts){
+      const chunk=await encodeChunk(raw,source)
+      chunk.asset={...chunk.asset,source:'독립 복원 시트 · 조립 파트',derivedFrom:sheet.id}
+      size+=chunk.image.length+chunk.mask.length+chunk.repairMask.length
+      if(size>MAX_ENCODED_BYTES)throw new Problem('조립 PNG 합계 제한 초과')
+      chunks.push(chunk)
+    }
+    const qa=measureDecomposition(rgba,source.width,source.height,parts,0,warnings)
+    const composite=await rgbaPng(compositeParts(source.width,source.height,parts),source.width,source.height)
+    check(p)
+    const job=randomUUID(),draft:Draft={project:p.id,revision:p.revision,source,plan,rgba,chunks,qa,composite,initialWarnings:warnings,busy:false,expires:Date.now()+TTL,assembly:{sheet,ignoredPixels,plan:assemblyPlan}}
+    retain(job,draft)
+    return publicView(job,draft)
+  }finally{preparing=false}
 }

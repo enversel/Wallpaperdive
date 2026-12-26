@@ -117,3 +117,10 @@ test('two named native clips enter their own states and return to base; overlap 
  const tampered=structuredClone(b.document);tampered.stateMachines[0].layers[0].states.find(s=>s.animation===a.id)!.onComplete=undefined
  assert.throws(()=>validateRigDocument(tampered,ids))
 })
+
+test('new rig rejects a central body part below a movable limb ancestor',async()=>{
+ const {parts}=await fixture()
+ // Acyclic face → hair → tail → body: indirect limb ancestor must be rejected.
+ const changed=parts.map(p=>p.id==='face'?{...p,parentId:'hair'}:p.id==='hair'?{...p,parentId:'tail'}:p)
+ await assert.rejects(createRig({width:120,height:120,parts:changed}),/중심 부위/)
+})

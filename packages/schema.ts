@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { semanticPlan } from './decomposition.ts'
+import { assemblyPlan } from './assembly.ts'
 const num = (min: number, max: number) => z.number().min(min).max(max)
 const unit = num(0, 1),
   flag = z.boolean(),
@@ -54,6 +55,7 @@ export const boneRig = z.strictObject({
   stateMachine: z.string().min(1).max(80),
   enabled: flag,
   plan: semanticPlan.optional(),
+  assembly:z.strictObject({sheetAssetId:hash,plan:assemblyPlan}).optional(),
   parts: z.array(z.strictObject({
     id: z.string().min(1).max(64),
     name: z.string().min(1).max(80),
@@ -67,6 +69,7 @@ export const boneRig = z.strictObject({
 }).superRefine((r,c)=>{
   if(new Set(r.assetIds).size!==r.assetIds.length || new Set(r.parts.map(p=>p.id)).size!==r.parts.length || r.parts.some(p=>!r.assetIds.includes(p.assetId)||p.box.x+p.box.width>r.width||p.box.y+p.box.height>r.height))
     c.addIssue({code:'custom',message:'리깅 파트 참조 또는 원본 범위 오류'})
+  if(r.assembly&&(r.assembly.plan.parts.length!==r.parts.length||r.assembly.plan.parts.some(x=>!r.parts.some(p=>p.id===x.id))))c.addIssue({code:'custom',message:'조립 계획 파트 참조 오류'})
   if(r.width*r.height>12_000_000 || r.document.format!=='openbone'||JSON.stringify(r.document).length>1_200_000)
     c.addIssue({code:'custom',message:'OpenBone 장면 형식 또는 크기 제한'})
 })
@@ -188,6 +191,7 @@ export const project = z
         if (!a || l.rig || l.frames !== 1 || l.boneRig.width !== a.width || l.boneRig.height !== a.height ||
             l.boneRig.parts.some(part=>!p.assets.some(x=>x.id===part.assetId && x.width===part.box.width && x.height===part.box.height)))
           error('OpenBone 리깅 에셋 연결 오류')
+        if(l.boneRig.assembly&&!p.assets.some(x=>x.id===l.boneRig!.assembly!.sheetAssetId))error('원본 복원 시트 누락')
         if (l.boneRig.assetIds.some(id=>!p.assets.some(x=>x.id===id))) error('OpenBone 이미지 누락')
       }
       if (l.rig) {

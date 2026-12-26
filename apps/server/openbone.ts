@@ -83,6 +83,19 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
  if(width*height>12_000_000||raw.reduce((n,p)=>n+p.box.width*p.box.height,0)>RIG_MAX_PIXELS||raw.reduce((n,p)=>n+p.png.length,0)>64*1024*1024)throw Error('리깅 이미지 예산 초과')
  const parts=[...raw].sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id))
  const ordered=graphOrder(parts)
+ // A torso/head/hip attached to a moving arm or tail can disappear from the
+ // body during a pose change. Reject that new rig without invalidating old
+ // saved projects or the original image; the semantic plan can be corrected.
+ const central=new Set(['neck','chest','torso','hips','face'])
+ const limb=new Set(['sleeve','upper_arm','forearm','hand','leg','boot','tail'])
+ const partById=new Map(parts.map(p=>[p.id,p]))
+ for(const part of parts){
+  let parent=part.parentId?partById.get(part.parentId):undefined
+  while(parent){
+   if(central.has(part.role)&&limb.has(parent.role))throw Error(part.name+': 중심 부위의 부모를 팔·다리·꼬리가 아닌 몸통/중심 부위로 수정하세요.')
+   parent=parent.parentId?partById.get(parent.parentId):undefined
+  }
+ }
  const store=new DocumentStore(createDocument(name??'Character',{width,height,originX:width/2,originY:height/2,fps:30,textureFilter:pixel?'nearest':'linear',background:null}))
  const root=store.doc.skeleton.bones[0].id
  const by=new Map<string,{p:RigPartInput;slot:string;image:string;attachment:string;alpha:Uint8Array}>()

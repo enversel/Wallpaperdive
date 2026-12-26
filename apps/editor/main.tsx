@@ -37,6 +37,7 @@ import { Icon, download } from './controls'
 import { Stage } from './Stage'
 import { Inspector } from './Inspector'
 import { Assistant } from './Assistant'
+import { DiveAgent } from './DiveAgent'
 import './styles.css'
 import { Analyze } from './Analyze'
 type State = {
@@ -441,6 +442,7 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
           </div>
         </div>
       )}
+      <DiveAgent s={s} showRight={()=>R(true)} restoredSheet={true}/>
       {s.error && (
         <button className="error" onClick={() => s.setError('')}>
           {s.error}

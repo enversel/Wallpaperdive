@@ -303,7 +303,7 @@ export function exportScene(p: Project) {
   const { layers, background, effects, properties, duration, loop, fit } = p
   const visible = layers.flatMap(({ name, locked, ...l }, i) =>
     l.visible && (!l.rig || layers.find((x) => x.id === l.rig!.parent)?.visible)
-      ? [{ ...l, boneRig:l.boneRig?.enabled?{...l.boneRig,parts:[],plan:undefined}:undefined, rigClickRegions:l.boneRig?.enabled?l.rigClickRegions:undefined, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
+      ? [{ ...l, boneRig:l.boneRig?.enabled?{...l.boneRig,parts:[],plan:undefined,assembly:undefined}:undefined, rigClickRegions:l.boneRig?.enabled?l.rigClickRegions:undefined, follow: l.follow + (l.rig ? 0 : (effects.parallax * (i + 1)) / layers.length) }]
       : [],
   )
   const scene = {

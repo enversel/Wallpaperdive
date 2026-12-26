@@ -1,0 +1,41 @@
+import { z } from 'zod'
+import { category, hash, uid, layer, pose, effects } from './schema'
+
+// No selectors, arbitrary scripts, file paths, shell commands, or tool calls
+// are accepted from the model. The editor provides a closed typed adapter.
+const title=z.string().trim().min(1).max(80)
+const brief=z.string().trim().min(1).max(4000)
+const target=z.union([uid,z.literal('selected')])
+const label=z.string().trim().min(1).max(160)
+const layerPatch=z.strictObject({
+ pose:pose.pick({x:true,y:true,scale:true,rotation:true,opacity:true}).partial().optional(),
+ motion:layer.shape.motion.optional(),amplitude:layer.shape.amplitude.optional(),
+ trigger:layer.shape.trigger.optional(),action:layer.shape.action.optional(),
+ follow:layer.shape.follow.optional(),visible:layer.shape.visible.optional(),
+})
+const info={label}
+export const diveAgentStep=z.discriminatedUnion('op',[
+ z.strictObject({op:z.literal('navigate'),...info,tab:z.enum(['assets','animation','interaction','effects','export','connection'])}),
+ z.strictObject({op:z.literal('select_layer'),...info,layer:uid}),
+ z.strictObject({op:z.literal('add_asset'),...info,asset:hash}),
+ z.strictObject({op:z.literal('set_layer'),...info,layer:target,patch:layerPatch}),
+ z.strictObject({op:z.literal('set_effects'),...info,patch:effects.partial()}),
+ z.strictObject({op:z.literal('generate_image'),...info,category,prompt:brief,reference:hash.optional(),transparent:z.boolean().optional()}),
+ z.strictObject({op:z.literal('rig_character'),...info,layer:target,brief,method:z.enum(['outline','restored_sheet']).default('outline')}),
+ z.strictObject({op:z.literal('create_motion'),...info,layer:target,name:title,duration:z.number().min(.2).max(12),brief}),
+ z.strictObject({op:z.literal('assign_click'),...info,layer:target,animation:title,part:title,name:title,cooldown:z.number().min(0).max(30).default(.4)}),
+ z.strictObject({op:z.literal('preview'),...info}),
+ z.strictObject({op:z.literal('export_review'),...info}),
+ z.strictObject({op:z.literal('ask'),...info,question:z.string().trim().min(1).max(400)}),
+])
+export const diveAgentPlan=z.strictObject({
+ goal:z.string().trim().min(1).max(400),answer:z.string().max(1500),steps:z.array(diveAgentStep).max(12),
+})
+export type AgentStep=z.infer<typeof diveAgentStep>
+export type AgentPlan=z.infer<typeof diveAgentPlan>
+export function parseAgentPlan(raw:unknown):AgentPlan {
+ const p=diveAgentPlan.parse(raw)
+ const question=p.steps.findIndex(s=>s.op==='ask')
+ if(question!==-1&&question!==p.steps.length-1)throw Error('질문 이후 자동 실행 단계는 허용하지 않습니다.')
+ return p
+}

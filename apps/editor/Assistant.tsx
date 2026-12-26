@@ -70,13 +70,14 @@ export function Assistant({ s }: { s: Studio }) {
     // Do not switch accounts/vendors merely because the user requested a repair.
     // The user selects a reference-compatible image provider and confirms sending.
     setMode('image')
-    setImageFiles([s.imageIntent.id])
+    setImageFiles(s.imageIntent.id?[s.imageIntent.id]:[])
     setImagePrompt(s.imageIntent.prompt)
-    transparent(['캐릭터', '모브', '이펙트'].includes(s.imageIntent.category))
+    transparent(s.imageIntent.transparent??['캐릭터', '모브', '이펙트'].includes(s.imageIntent.category))
+    if(s.imageIntent.reset){split(s.imageIntent.sheet===true);describe('')}
     s.setImageIntent(undefined)
   }, [s.imageIntent, job, draft])
   useEffect(() => {
-    if (source !== 'manual') transparent(['캐릭터', '모브', '이펙트'].includes(s.category))
+    if (source !== 'manual'&&!s.imageIntent) transparent(['캐릭터', '모브', '이펙트'].includes(s.category))
   }, [source, s.category])
   useEffect(() => () => cancel.current?.abort(), [])
   async function run() {
@@ -145,7 +146,7 @@ export function Assistant({ s }: { s: Studio }) {
   }
   const open = s.ai || s.tab === 0
   return (
-    <div className={open ? 'assistant open' : 'assistant'} hidden={!open}>
+    <div className={open ? 'assistant open' : 'assistant'} hidden={!open} data-agent-image-mode={mode} data-agent-job={job?'busy':'idle'} data-agent-draft={draft?'ready':'none'}>
       <h3>
         <Sparkles />
         AI 도우미
@@ -298,7 +299,7 @@ export function Assistant({ s }: { s: Studio }) {
         {(!imageMode && (provider !== 'manual' || diveTarget)) || imageMode ? <>
           <textarea value={input} maxLength={4000} onChange={(e) => type(e.target.value)}
             placeholder={imageMode ? '생성하거나 복원할 이미지 설명' : '장면을 어떻게 바꿀까요?'} />
-          {(imageMode || provider !== 'manual') && <button className="primary wide"
+          {(imageMode || provider !== 'manual') && <button className="primary wide" data-agent-target={imageMode?'image-generate':undefined}
             disabled={!input.trim() || !canRequest || (s.providerChecking && (imageMode || provider !== 'mock')) || (generate && !!draft)}
             onClick={run}>
             <Send />
@@ -320,7 +321,7 @@ export function Assistant({ s }: { s: Studio }) {
         <p>
           {job}
           {cancel.current && (
-            <button onClick={() => cancel.current?.abort()}>
+            <button data-agent-cancel onClick={() => cancel.current?.abort()}>
               <Square />
               중지
             </button>
@@ -352,7 +353,7 @@ export function Assistant({ s }: { s: Studio }) {
           </details>}
           {[true, false].map((accept) => (
             <button
-              key={String(accept)}
+              key={String(accept)} data-agent-target={accept?'image-approve':undefined} data-agent-reject={!accept?'image':undefined}
               disabled={!!job}
               onClick={async () => {
                 start('처리 중')

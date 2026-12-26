@@ -649,7 +649,7 @@ function Export({ s }: { s: Studio }) {
         <p>키프레임의 시작과 끝이 자연스럽게 이어지는지 확인하세요.</p>
       )}
       <button
-        className="primary wide"
+        className="primary wide" data-agent-target="export"
         onClick={() =>
           s
             .flush()
@@ -665,7 +665,7 @@ function Export({ s }: { s: Studio }) {
         <div className="result">
           <h3>
             <CheckCircle2 />
-            내보내기 완료
+            <span data-agent-state="export-done">내보내기 완료</span>
           </h3>
           <p>
             {result.files.length}개 파일 · {Math.ceil(result.size / 1024)} KB

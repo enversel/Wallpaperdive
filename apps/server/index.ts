@@ -12,6 +12,8 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import { prepareDecomposition, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
+import { planDiveAgent } from './dive-agent.ts'
+import { generateAssemblySheet, importAssemblySheet, reopenAssemblySheet, assemblySheetPreview, keyAssemblySheet, approveAssemblySheet, analyzeAssemblySheet, prepareAssemblySheet } from './assembly.ts'
 import { analyzeDive, textDirectDive, repairDive, approveRepair, repairPreview, prepareRig, decideRig, rigPreview, rigPartBytes, standaloneRig } from './dive.ts'
 const port = z.coerce
   .number()
@@ -76,6 +78,8 @@ const server = http.createServer(async (req, res) => {
         if(m){const [,id,job,key,kind]=m;return binary(decompositionBytes(id,job,key,z.enum(['image','mask','repairMask']).parse(kind)),'image/png')}
         const composite=route.match(/^\/dive-composite\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
         if(composite)return binary(decompositionCompositeBytes(composite[1],composite[2]),'image/png')
+        const sheet=route.match(/^\/dive-sheet-preview\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
+        if(sheet)return binary(assemblySheetPreview(sheet[1],sheet[2]),'image/png')
         const aiRepair=route.match(/^\/dive-repair-preview\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
         if(aiRepair)return binary(repairPreview(aiRepair[1],aiRepair[2]),'image/png')
         const previewRig=route.match(/^\/dive-rig-preview\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
@@ -102,7 +106,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(403).end()
       return
     }
-    const max = route === '/import' ? 96 * 1024 ** 2 : ['/upload', '/inspect-image','/dive/repair-file'].includes(route) ? 32 * 1024 ** 2 : 2e6
+    const max = route === '/import' ? 96 * 1024 ** 2 : ['/upload', '/inspect-image','/dive/repair-file','/dive/sheet-import'].includes(route) ? 32 * 1024 ** 2 : 2e6
     if (!h['content-length'] || Number(h['content-length']) > max || imports >= 4)
       throw new Problem('요청 크기 또는 동시 작업 수 제한 초과')
     const parts: Buffer[] = []
@@ -115,6 +119,11 @@ const server = http.createServer(async (req, res) => {
     }
     const data = Buffer.concat(parts)
     if (route === '/inspect-image') return send(await inspectMetadata(data, url.searchParams.get('name') || ''))
+    if (route === '/dive/sheet-import') {
+      const id=uid.parse(url.searchParams.get('id')),p=load(id)
+      const revision=z.coerce.number().int().nonnegative().parse(url.searchParams.get('revision'))
+      return send(await importAssemblySheet(p,{id,revision,asset:url.searchParams.get('asset'),confirmed:url.searchParams.get('confirmed')==='true'},data))
+    }
     if (route === '/dive/repair-file') {
       const id=uid.parse(url.searchParams.get('id')),p=load(id)
       const revision=z.coerce.number().int().nonnegative().parse(url.searchParams.get('revision'))
@@ -144,20 +153,24 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
-    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
       const job = new AbortController(),
         signal = AbortSignal.any([
           job.signal,
-          AbortSignal.timeout(route === '/generate' || route === '/dive/repair' ? 300000 : 180000),
+          AbortSignal.timeout(route === '/generate' || route === '/dive/repair' || route === '/dive/sheet-generate' ? 300000 : 180000),
         ])
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
         if (route === '/suggest') return send(await suggest(p, input, signal))
+        if (route === '/dive/sheet-generate') return send(await generateAssemblySheet(p,input,signal))
+        if (route === '/dive/sheet-analyze') return send(await analyzeAssemblySheet(p,input,signal))
+        if (route === '/dive/sheet-prepare') return send(await prepareAssemblySheet(p,input))
         if (route === '/dive/analyze') return send(await analyzeDive(p,input,signal))
         if (route === '/dive/direct') return send(await textDirectDive(p,input,signal))
+        if (route === '/dive/agent-plan') return send(await planDiveAgent(p,input,signal))
         if (route === '/dive/rig-edit') return send(await proposeRigEdit(p,input,signal))
         if (route === '/dive/prepare') return send(await prepareDecomposition(p,input))
         if (route === '/dive/repair') return send(await repairDive(p,input,signal))
@@ -190,6 +203,9 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if (route === '/dive/sheet-reopen') return send(await reopenAssemblySheet(p,input))
+    if (route === '/dive/sheet-key') return send(await keyAssemblySheet(p,input))
+    if (route === '/dive/sheet-approve') return send(await approveAssemblySheet(p,input))
     if (route === '/dive/repair-decide') return send(await approveRepair(p,input))
     if (route === '/dive/standalone') {res.setHeader('Content-Disposition','attachment; filename="OpenBone-character.html"');return binary(await standaloneRig(p,input),'text/html; charset=utf-8')}
     if (route === '/dive/decide') return send(await decideRig(p,input))

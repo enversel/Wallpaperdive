@@ -1,0 +1,17 @@
+.dive-agent {position:fixed;z-index:30;left:50%;top:100px;transform:translateX(-50%);width:min(440px,calc(100vw - 24px));border:1px solid #406b68;border-radius:12px;background:#161c24f5;color:#e6edf4;box-shadow:0 6px 24px #0008;backdrop-filter:blur(12px);overflow:hidden;max-height:calc(100vh - 120px)}
+.dive-agent.collapsed{width:min(340px,calc(100vw - 24px))}
+.dive-agent-heading {display:flex;align-items:center;gap:8px;padding:7px 12px;color:#77ead4}
+.dive-agent-heading strong{font-size:14px}.dive-agent-heading button{margin-left:auto;display:grid;place-items:center;padding:3px;border:0;background:transparent}
+.dive-agent-badge{color:#a2b1c3;font-size:11px;background:#30404d;border-radius:20px;padding:2px 7px}.dive-agent-badge.running{color:#8bf4ce;background:#163f3d}
+.dive-agent-progress{height:3px;background:#333f50;overflow:hidden}.dive-agent-progress span{display:block;height:100%;background:#65e0c6;transition:width .22s ease}.dive-agent-progress.indeterminate span{animation:dive-agent-plan 1.2s infinite alternate ease-in-out}@keyframes dive-agent-plan{from{margin-left:0}to{margin-left:70%}}
+.dive-agent-status{padding:6px 10px;font-size:11px;line-height:1.4;color:#a9bac9;min-height:25px;display:flex;justify-content:space-between;align-items:center;gap:5px}.dive-agent-status button{flex:none;padding:3px;color:#ffb7b7}
+.dive-agent-body{display:flex;flex-direction:column;max-height:min(57vh,480px);border-top:1px solid #34414d;padding:10px;gap:8px;overflow:auto}
+.dive-agent .dive-agent-account,.dive-agent .dive-agent-warn{margin:0;color:#aebdc9;font-size:11px}.dive-agent .dive-agent-warn{color:#ecc6a1}
+.dive-agent-messages{min-height:56px;max-height:190px;overflow:auto;font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:6px}
+.dive-agent-message{white-space:pre-wrap;overflow-wrap:anywhere;padding:7px 9px;background:#253442;border-radius:8px}.dive-agent-message.user{align-self:flex-end;background:#23564e;max-width:90%}.dive-agent-message.agent{align-self:flex-start}
+.dive-agent-details{padding:5px}.dive-agent ol{margin:4px 0;padding-left:24px;color:#aebecb}.dive-agent li.current{color:#73ebcd}
+.dive-agent form{display:flex;align-items:stretch;gap:6px}.dive-agent textarea{flex:1;min-width:0;min-height:56px;max-height:120px;resize:vertical;font-size:12px}.dive-agent form button{display:grid;place-items:center;width:42px;color:#83efd8}
+.dive-agent-confirm{background:#41262e;border:1px solid #a85260;border-radius:6px;padding:7px}.dive-agent-confirm p{font-size:12px;margin:4px 0;color:#f8d4d4}.dive-agent-confirm>div:last-child{display:flex;gap:6px}.dive-agent-compare{display:grid;grid-template-columns:1fr 1fr;gap:5px;max-height:120px}.dive-agent-compare img{width:100%;height:120px;object-fit:contain;background:#1d2630}
+.dive-agent-pointer{position:fixed;z-index:40;pointer-events:none;border:3px solid #ff494e;border-radius:5px;box-shadow:0 0 8px #ff494e85;outline:1px solid #fff5;animation:dive-agent-pulse 1s infinite alternate}.dive-agent-pointer span{position:absolute;top:50%;margin-top:-29px;color:#ff4347;font-size:47px;line-height:58px;text-shadow:0 1px 4px #000;font-weight:bold}@keyframes dive-agent-pulse{from{box-shadow:0 0 2px #ff494e85}to{box-shadow:0 0 16px #ff494ec8}}
+@media(max-height:650px){.dive-agent{top:66px}.dive-agent-body{max-height:min(57vh,360px)}}
+@media(prefers-reduced-motion:reduce){.dive-agent-progress.indeterminate span,.dive-agent-pointer{animation:none}}
