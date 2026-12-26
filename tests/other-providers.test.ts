@@ -26,7 +26,7 @@ test('independent Claude vision/text and image providers, safe options and no im
   assert.equal(v.message.content[1].source.media_type,'image/png')
   if(v.message.content[0].text.includes('cancel fixture'))setTimeout(()=>{},30000)
   else if(v.message.content[0].text.includes('tool fixture'))console.log(JSON.stringify({type:'assistant',message:{content:[{type:'tool_use'}]}}))
-  else{console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:'{"motion":"sway"}'}))}
+  else{console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:v.message.content[0].text.includes('long-json-fixture')?'{"parts":['+' '.repeat(v.message.content[0].text.includes('over-limit')?181000:40000)+']}':'{"motion":"sway"}'}))}
  }`,{mode:0o755})
  const {detect,chat,analyzeVision,produceImage}=await import('../apps/server/providers.ts')
  const db=await import('../apps/server/storage.ts')
@@ -39,6 +39,8 @@ test('independent Claude vision/text and image providers, safe options and no im
  const out:any[]=[]
  await chat(p,q,AbortSignal.timeout(5000),e=>out.push(e));assert.equal(out.at(-1).change.motion,'sway')
  const v=await analyzeVision(p,q,'analyze',AbortSignal.timeout(5000),()=>{});assert.equal(v.model,'fixture-claude')
+ const long=await analyzeVision(p,q,'long-json-fixture',AbortSignal.timeout(5000),()=>{});assert(long.answer.length>32000);assert.deepEqual(JSON.parse(long.answer),{parts:[]})
+ await assert.rejects(analyzeVision(p,q,'long-json-fixture over-limit',AbortSignal.timeout(5000),()=>{}),/크기 한도 초과/)
  await assert.rejects(analyzeVision(p,{...q,model:'invented'},'analyze',AbortSignal.timeout(5000),()=>{}))
  await assert.rejects(analyzeVision(p,q,'tool fixture',AbortSignal.timeout(5000),()=>{}),/도구 요청/)
  await assert.rejects(analyzeVision(p,q,'cancel fixture',AbortSignal.timeout(150),()=>{}))

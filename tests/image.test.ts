@@ -24,7 +24,7 @@ test('app-server pagination, selection, attachment isolation, job binding and ex
   process.env.PATH = dir
   process.env.WALLPAPERDIVE_HOME = dir
   const db = await import('../apps/server/storage')
-  const { detect } = await import('../apps/server/providers')
+  const { detect, analyzeVision } = await import('../apps/server/providers')
   const { readGeneratedImage } = await import('../apps/server/image-result')
   const { stageImage, preview, decide, imageRequest, keyDraft, resetDraft } = await import('../apps/server/images')
   const thread = '223f23f1-970a-4c1f-af0f-827f021289ad'
@@ -66,6 +66,9 @@ test('app-server pagination, selection, attachment isolation, job binding and ex
     resolution: '1024×1024',
     style: '',
   })
+  const long=await analyzeVision(p,{...q,provider:'codex'},'long-json-fixture',AbortSignal.timeout(5000),()=>{})
+  assert(long.answer.length>32000);assert.deepEqual(JSON.parse(long.answer),{parts:[]})
+  await assert.rejects(analyzeVision(p,{...q,provider:'codex'},'long-json-fixture over-limit',AbortSignal.timeout(5000),()=>{}),/크기 한도 초과/)
   assert.throws(() => imageRequest.parse({ ...q, confirmed: false }))
   const run = async (prompt: string, signal = AbortSignal.timeout(5000)) => {
     let asset: Asset | undefined

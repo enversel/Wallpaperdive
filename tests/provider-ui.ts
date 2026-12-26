@@ -61,13 +61,13 @@ try {
       resolutions:ready?['1024×1024','1536×1024']:[],
       capabilities:{generate:ready?'ready':'unavailable',referenceImageEdit,transparentOutput:'unknown'},
     })
-    let detects=0
+    let detects=0,codexReady=false
     await page.route(url+'/detect',route=>route.fulfill({json:{
       providers:[
-        provider('codex',false), provider('claude',true,'ready'), provider('gemini',true,'ready'),
+        provider('codex',codexReady,'ready'), provider('claude',true,'ready'), provider('gemini',true,'ready'),
         provider('grok',true), provider('cursor',false), provider('antigravity',false), provider('mock',true),
       ],
-      imageProviders:[image('codex',false,'unavailable'),image('api',true,'unavailable'),
+      imageProviders:[image('codex',codexReady,'ready'),image('api',true,'unavailable'),
         image('gemini-api',true,'ready'),image('manual',true,'unavailable')],
       ready:false,subscription:false,status:'미설치',diagnostic:'',feature:false,skill:false,
       marker:++detects,
@@ -146,6 +146,25 @@ try {
     assert.equal(await chatSelect.inputValue(),'claude')
     assert.equal(await imageSelect.inputValue(),'gemini-api')
     assert.equal(detects,1,'tab changes should not rediscover CLIs')
+    await page.reload()
+    await page.waitForFunction(()=>document.querySelector('select[aria-label="추론"]')?.getAttribute('disabled')===null&&Array.from(document.querySelectorAll('select[aria-label="모델"] option')).some(x=>(x as HTMLOptionElement).value==='claude-fixture'))
+    assert.equal(await chatSelect.inputValue(),'claude')
+    assert.equal(await imageSelect.inputValue(),'gemini-api')
+    assert.equal(await page.getByLabel('추론',{exact:true}).inputValue(),'high')
+    // Distinct Codex conversation/image model choices persist independently.
+    codexReady=true;await page.reload()
+    await page.waitForFunction(()=>!document.querySelector('select[aria-label="대화 제공자"] option[value=codex]')?.hasAttribute('disabled'))
+    await chatSelect.selectOption('codex')
+    await page.getByLabel('추론',{exact:true}).selectOption('high')
+    await imageSelect.selectOption('codex')
+    await page.getByLabel('추론',{exact:true}).selectOption('standard')
+    await page.reload()
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="모델"] option')).some(x=>(x as HTMLOptionElement).value==='codex-fixture'))
+    assert.equal(await chatSelect.inputValue(),'codex')
+    assert.equal(await imageSelect.inputValue(),'codex')
+    assert.equal(await page.getByLabel('추론',{exact:true}).inputValue(),'high')
+    await page.getByLabel('도우미 작업',{exact:true}).selectOption('image')
+    assert.equal(await page.getByLabel('추론',{exact:true}).inputValue(),'standard')
     assert.deepEqual(errors,[])
     console.log('Provider UI: six CLI choices, Codex-free analysis and generation dispatch, independent models, no hidden vendor switch, no silent attachment loss, persistent tab selection OK')
   } finally {

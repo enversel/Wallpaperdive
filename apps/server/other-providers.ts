@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { Problem } from './storage.ts'
+import {boundedProviderAnswer} from './provider-answer.ts'
 
 export const conversationIds = ['codex','claude','gemini','grok','cursor','antigravity','mock'] as const
 export const imageIds = ['codex','api','gemini-api'] as const
@@ -90,7 +91,7 @@ export async function detectOthers():Promise<ProviderStatus[]> {
   return status
  }))
 }
-export async function otherTurn(id:Other, selection:{model:string;effort:string},instruction:string,attachments:Attachment[],signal:AbortSignal,emit:(e:object)=>void) {
+export async function otherTurn(id:Other, selection:{model:string;effort:string},instruction:string,attachments:Attachment[],signal:AbortSignal,emit:(e:object)=>void,maxAnswer=32000) {
  const cached=cache.get(id),cli=installed(id),profile=envFor(id)
  if(!cached||!cli?.command||cached.executable!==cli.file||cached.profile!==JSON.stringify(profile.env)||(id!=='claude'&&(!profile.dedicated||!profileClean(id,profile.env))))throw new Problem('CLI 탐지 및 안전한 헤드리스 지원 확인 필요')
  if(selection.model||selection.effort)throw new Problem('이 제공자의 검증된 모델/추론 목록이 없어 CLI 기본값만 사용할 수 있습니다')
@@ -136,7 +137,7 @@ export async function otherTurn(id:Other, selection:{model:string;effort:string}
    }else if(v.event==='result'){if(v.result?.status!=='SUCCESS')throw new Problem('Antigravity CLI 요청 실패');answer=v.result?.response||v.result?.text||''}
   }
   if(typeof answer!=='string'||!answer.trim())throw new Problem('CLI 응답 누락')
-  return {answer:answer.slice(0,32000),model:actual,effort:''}
+  return {answer:boundedProviderAnswer(answer,maxAnswer),model:actual,effort:''}
  }catch(e){signal.throwIfAborted();throw e instanceof Problem?e:new Problem('CLI 응답 또는 실행 오류 · 인증과 버전을 확인하세요')}
  finally {await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
 }

@@ -60,6 +60,7 @@ else if(args[0]==='app-server'){
    if(text.includes('wrong-ref'))item.inputImages=[{sha256:'unknown'}]
    if(text.includes('bad-bytes'))item.result='AAAA'
    if(text.includes('no-tool'))event('item/completed',{item,turnId:'old'})
+   else if(p.sandboxPolicy.type==='readOnly'&&text.includes('long-json-fixture'))event('item/completed',{item:{type:'agentMessage',text:'{"parts":['+' '.repeat(text.includes('over-limit')?181000:40000)+']}'}})
    else if(p.sandboxPolicy.type==='readOnly')event('item/completed',{item:{type:'agentMessage',text:JSON.stringify([{name:'앞머리',kind:'hair',points:[[0,0],[1,0],[0.5,0.3]],pivot:[0.5,0],occlusion:'이마'}])}})
    else {
      assert.equal(p.sandboxPolicy.type,'workspaceWrite')

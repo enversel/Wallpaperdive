@@ -29,6 +29,8 @@ test('diagnostics: request correlation survives awaits and never writes prompts,
    await new Promise(r=>setTimeout(r,10))
    d.logEvent('sheet-inventory',{stats:{width:1536,height:1024,components:33,alphaThreshold:16,omittedPixels:200,omittedAlphaSum:120,fringePixels:10,secret:secret,filename:hidden} as LogDetails['stats']})
    d.logEvent('request-error',{error:err,reason:'component-count',provider:secret})
+   d.logEvent('decomposition-plan',{outcome:'error',field:'points',stats:{partIndex:3,pointIndex:7}})
+   d.logEvent('decomposition-plan',{outcome:'error',field:secret})
   }),
   d.withDiagnosticRequest(b,async()=>{
    d.logEvent('provider-selected',{provider:'claude',stats:{attachments:2}})
@@ -48,6 +50,7 @@ test('diagnostics: request correlation survives awaits and never writes prompts,
  assert.deepEqual(inventory.stats,{width:1536,height:1024,fringePixels:10,components:33,alphaThreshold:16,omittedPixels:200,omittedAlphaSum:120})
  const failure=lines.find(x=>x.phase==='request-error')
  assert.deepEqual(failure.error,{name:'AssemblyInputError',code:'ASSEMBLY_COMPONENT_LIMIT'});assert.equal(failure.reason,'component-count');assert.equal(failure.provider,undefined)
+ assert.deepEqual(lines.find(x=>x.phase==='decomposition-plan'&&x.field==='points').stats,{partIndex:3,pointIndex:7})
  assert.deepEqual(lines.find(x=>x.phase==='provider-error').error,{name:'Error',status:429})
  assert.equal(lines.find(x=>x.request===c.id&&x.phase==='unknown').route,'/unknown')
  assert(lines.every(x=>!Number.isNaN(Date.parse(x.ts))))

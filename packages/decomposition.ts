@@ -15,7 +15,7 @@ const point = z.tuple([unit, unit])
 export type SemanticPoint = z.infer<typeof point>
 const polygon = z.array(point).min(3).max(96)
 const id = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
-const partSchema = z.strictObject({
+export const partSchema = z.strictObject({
   id,
   name: z.string().trim().min(1).max(80),
   role: z.enum(decompositionRoles),
@@ -91,31 +91,33 @@ function shapeValid(outer: SemanticPoint[], holes: SemanticPoint[][] = []) {
 export const semanticPlan = z.strictObject({
   parts: z.array(partSchema).min(1).max(32),
 }).superRefine(({ parts }, ctx) => {
-  const fail = (message: string) => ctx.addIssue({ code: 'custom', message })
+  const fail = (message: string, path: (string|number)[] = ['parts']) => ctx.addIssue({ code: 'custom', message, path })
   const byId = new Map(parts.map((p) => [p.id, p]))
-  if (byId.size !== parts.length || byId.has('base')) fail('파트 ID는 고유해야 하며 base는 예약되어 있습니다.')
-  if (new Set(parts.map((p) => p.zOrder)).size !== parts.length) fail('레이어 순서(zOrder)는 중복될 수 없습니다.')
+  const duplicateId=parts.findIndex((p,i)=>p.id==='base'||parts.slice(0,i).some(q=>q.id===p.id))
+  if (duplicateId!==-1) fail('파트 ID는 고유해야 하며 base는 예약되어 있습니다.',['parts',duplicateId,'id'])
+  const duplicateZ=parts.findIndex((p,i)=>parts.slice(0,i).some(q=>q.zOrder===p.zOrder))
+  if (duplicateZ!==-1) fail('레이어 순서(zOrder)는 중복될 수 없습니다.',['parts',duplicateZ,'zOrder'])
   const nodes = parts.reduce((n, p) => n + p.points.length + (p.repairPoints?.length ?? 0)
     + (p.holes ?? []).reduce((s, h) => s + h.length, 0)
     + (p.repairHoles ?? []).reduce((s, h) => s + h.length, 0), 0)
   // Geometric checks are deliberately bounded even for malicious JSON.
   if (nodes > 3000) { fail('분할 경계가 너무 복잡합니다.'); return }
-  for (const p of parts) {
-    if (!shapeValid(p.points, p.holes)) fail(p.name + ': 자기교차, 겹친 구멍 또는 잘못된 다각형')
-    if (p.repairPoints && !shapeValid(p.repairPoints, p.repairHoles)) fail(p.name + ': 잘못된 복원 영역')
-    if (p.repairHoles?.length && !p.repairPoints) fail(p.name + ': 복원 영역이 필요합니다.')
-    if (p.parentId && p.parentId !== 'base' && !byId.has(p.parentId)) fail(p.name + ': 부모 부위 없음')
+  for (const [i,p] of parts.entries()) {
+    if (!shapeValid(p.points, p.holes)) fail(p.name + ': 자기교차, 겹친 구멍 또는 잘못된 다각형', ['parts',i,'points'])
+    if (p.repairPoints && !shapeValid(p.repairPoints, p.repairHoles)) fail(p.name + ': 잘못된 복원 영역', ['parts',i,'repairPoints'])
+    if (p.repairHoles?.length && !p.repairPoints) fail(p.name + ': 복원 영역이 필요합니다.', ['parts',i,'repairHoles'])
+    if (p.parentId && p.parentId !== 'base' && !byId.has(p.parentId)) fail(p.name + ': 부모 부위 없음', ['parts',i,'parentId'])
     let parent = p.parentId
     const seen = new Set([p.id])
     while (parent && parent !== 'base') {
-      if (seen.has(parent)) { fail(p.name + ': 부모 관계 순환'); break }
+      if (seen.has(parent)) { fail(p.name + ': 부모 관계 순환', ['parts',i,'parentId']); break }
       seen.add(parent); parent = byId.get(parent)?.parentId ?? null
     }
     const occluders = p.occludedBy ?? []
-    if (new Set(occluders).size !== occluders.length) fail(p.name + ': 가림 부위 중복')
+    if (new Set(occluders).size !== occluders.length) fail(p.name + ': 가림 부위 중복', ['parts',i,'occludedBy'])
     for (const o of occluders)
-      if (!byId.has(o) || byId.get(o)!.zOrder <= p.zOrder) fail(p.name + ': 복원 대상보다 앞에 있는 가림 부위를 지정하세요.')
-    if (p.repairPoints && !occluders.length) fail(p.name + ': 복원 영역에는 명시적 가림 부위가 필요합니다.')
+      if (!byId.has(o) || byId.get(o)!.zOrder <= p.zOrder) fail(p.name + ': 복원 대상보다 앞에 있는 가림 부위를 지정하세요.', ['parts',i,'occludedBy'])
+    if (p.repairPoints && !occluders.length) fail(p.name + ': 복원 영역에는 명시적 가림 부위가 필요합니다.', ['parts',i,'occludedBy'])
   }
 })
 export type SemanticPlan = z.infer<typeof semanticPlan>

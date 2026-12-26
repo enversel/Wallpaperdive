@@ -14,9 +14,9 @@ import { root, resolveStorageRoot, Problem } from './storage.ts'
 export type LogLevel = 'off'|'errors'|'normal'|'debug'
 const phases = [
  'server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
- 'provider-selected','provider-start','provider-complete','provider-error','image-output',
+ 'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
- 'sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
+ 'decomposition-plan','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
  'rig-prepare','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
@@ -39,12 +39,13 @@ const reasons = new Set([
  'invalid-rig','validation-failed','revision-mismatch','expired','provider-unavailable','provider-timeout','provider-refused',
  'provider-quota','provider-format','studio-render','dive-render','storage-unavailable','budget-exceeded','cancelled','unsupported','unknown',
 ])
+const planFields=new Set(['parts','id','name','role','side','parentId','zOrder','points','holes','pivot','joint','occludedBy','repairPoints','repairHoles','confidence','unknown'])
 const knownErrorNames = new Set(['Error','Problem','AssemblyInputError','ZodError','TypeError','SyntaxError','ReferenceError','RangeError','AbortError','TimeoutError','AggregateError'])
 const knownErrorCodes = new Set([
  'ENOENT','EACCES','EPERM','ENOSPC','EBUSY','EMFILE','ENFILE','EINVAL','EISDIR','ENOTDIR','EEXIST','ELOOP','EXDEV','EROFS','ENAMETOOLONG',
  'EPIPE','ETIMEDOUT','ECONNRESET','ECONNREFUSED','EHOSTUNREACH','ENETUNREACH','EADDRINUSE','EAI_AGAIN','ENOTFOUND',
  'ERR_ABORTED','ABORT_ERR','ERR_INVALID_ARG_TYPE','ERR_INVALID_ARG_VALUE','ERR_STREAM_PREMATURE_CLOSE','ERR_STREAM_DESTROYED',
- 'ASSEMBLY_COMPONENT_LIMIT','ASSEMBLY_PIXEL_LIMIT','ASSEMBLY_ALPHA_EMPTY','ASSEMBLY_INVALID_PLAN',
+ 'PROVIDER_ANSWER_LIMIT','DECOMPOSITION_JSON_SYNTAX','DECOMPOSITION_SCHEMA','DECOMPOSITION_GEOMETRY','ASSEMBLY_COMPONENT_LIMIT','ASSEMBLY_PIXEL_LIMIT','ASSEMBLY_ALPHA_EMPTY','ASSEMBLY_INVALID_PLAN',
  'ERR_HTTP_HEADERS_SENT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET',
 ])
 const allowedStats = [
@@ -52,13 +53,14 @@ const allowedStats = [
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
  'removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','ignoredPixels','sourcePixels','assignedPixels',
  'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent',
- 'revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate',
+ 'partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate',
 ] as const
 type StatsKey=typeof allowedStats[number]
 export type LogDetails = {
  provider?: unknown
  error?: unknown
  reason?: unknown
+ field?: unknown
  outcome?: unknown
  stats?: Partial<Record<StatsKey,number>>
 }
@@ -186,11 +188,11 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
    const failure=!!error||outcome==='error'||outcome==='cancelled'||safePhase==='server-error'||safePhase==='request-error'||safePhase==='provider-error'||safePhase==='cancelled'
    if(level==='errors'&&!failure)return
    if(state&&level==='normal'&&state.method!=='POST'&&!failure)return
-   const provider=safeChoice(detail.provider,providers),stats=safeStats(detail.stats),reason=safeChoice(detail.reason,reasons)
+   const provider=safeChoice(detail.provider,providers),stats=safeStats(detail.stats),reason=safeChoice(detail.reason,reasons),field=safeChoice(detail.field,planFields)
    append({
     ts:new Date().toISOString(),
     ...(state?{request:state.id,method:state.method,route:state.route}:{route:'system'}),
-    phase:safePhase,...(outcome?{outcome}:{}),...(provider?{provider}:{}),...(reason?{reason}:{}),...(error?{error}:{}),...(stats?{stats}:{}),
+    phase:safePhase,...(outcome?{outcome}:{}),...(provider?{provider}:{}),...(reason?{reason}:{}),...(field?{field}:{}),...(error?{error}:{}),...(stats?{stats}:{}),
    })
   }catch{/* diagnostics cannot affect an application operation */}
  }

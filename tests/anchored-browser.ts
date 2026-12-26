@@ -21,7 +21,7 @@ const source=join(dir,'source.png'),repair=join(dir,'repair.png');writeFileSync(
 writeFileSync(repair,await sharp({create:{width:100,height:100,channels:4,background:{r:151,g:85,b:68,alpha:1}}}).png().toBuffer())
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
-writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8')),prompt=m.message.content[0].text,images=m.message.content.filter(x=>x.type==='image');let answer;if(prompt.startsWith('You are Wallpaperdive')){if(images.length)throw Error('planner image leak');answer={goal:'원본 위치 유지',answer:'',steps:[{op:'rig_character',label:'고정 좌표 리깅',layer:'selected',method:'anchored',brief:'보이는 팔과 몸통 원위치 보존'}]}}else if(prompt.includes('OVERRIDE OCCLUSION INSTRUCTIONS')){if(images.length!==1)throw Error('visible cut references');answer={plan:${JSON.stringify(plan)}}}else if(prompt.startsWith('You are a second-stage occlusion')){if(images.length!==2)throw Error('order must compare actual mask map');const png=Buffer.from(images[1].source.data,'base64');if(png.readUInt32BE(16)!==100||png.readUInt32BE(20)!==100)throw Error('mask coordinate mismatch');answer=${JSON.stringify(order)}}else throw Error('unexpected fixture request');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(answer)}));}`,{mode:0o755})
+writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8')),prompt=m.message.content[0].text,images=m.message.content.filter(x=>x.type==='image');let answer;if(prompt.startsWith('You are Wallpaperdive')){if(images.length)throw Error('planner image leak');answer={goal:'원본 위치 유지',answer:'',steps:[{op:'rig_character',label:'고정 좌표 리깅',layer:'selected',method:'anchored',brief:'보이는 팔과 몸통 원위치 보존'}]}}else if(prompt.includes('ONLY visible source segmentation')){if(images.length!==1)throw Error('visible cut references');answer={plan:${JSON.stringify({parts:[plan.parts[0],{...plan.parts[1],zOrder:1}]})}}}else if(prompt.startsWith('You are a second-stage occlusion')){if(images.length!==2)throw Error('order must compare actual mask map');const png=Buffer.from(images[1].source.data,'base64');if(png.readUInt32BE(16)!==100||png.readUInt32BE(20)!==100)throw Error('mask coordinate mismatch');answer=${JSON.stringify(order)}}else throw Error('unexpected fixture request');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(answer)}));}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
 const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects'),WALLPAPERDIVE_LOG:'normal'},stdio:['ignore','pipe','inherit']})
 try{
@@ -31,6 +31,12 @@ try{
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined)})
  try{
   const page=await browser.newPage({viewport:{width:1440,height:900}}),errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());page.setDefaultTimeout(10000)
+  await page.addInitScript(()=>{
+   const start=OscillatorNode.prototype.start
+   ;(window as any).__approvalNotes=0
+   OscillatorNode.prototype.start=function(...args:Parameters<OscillatorNode['start']>){(window as any).__approvalNotes++;return start.apply(this,args)}
+  })
+  const notes=()=>page.evaluate(()=>(window as any).__approvalNotes as number)
   await page.goto(origin);await page.getByText('철길과 전봇대',{exact:true}).first().waitFor()
   await page.locator('.library input').setInputFiles(source);await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
   await page.getByLabel('에셋 분류').selectOption('캐릭터')
@@ -40,7 +46,15 @@ try{
   await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 요청',{exact:true}).fill('원본 위치 고정 분절 및 가려진 영역만 복원');await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
   const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'}),state=(name:string)=>dialog.locator('[data-agent-state="'+name+'"]:visible')
   const gate=async(id:string,description:RegExp)=>{await status.getByText(description).waitFor();await dialog.locator('[data-agent-target="'+id+'"]').click()}
+  await status.getByText(/보이는 원본 파트 분절 분석 승인/).waitFor()
+  await page.waitForFunction(()=>(window as any).__approvalNotes===1)
+  await page.waitForTimeout(450);assert.equal(await notes(),1,'no repeated notification while waiting')
   await gate('rig-analyze',/보이는 원본 파트 분절 분석 승인/)
+  await dialog.getByRole('alert').filter({hasText:/parts.1.zOrder/}).waitFor()
+  const editor=dialog.getByLabel('의미 계획 JSON'),rejected=JSON.parse(await editor.inputValue())
+  assert.equal(rejected.parts.length,2);assert.equal(rejected.parts[1].id,'arm');assert.equal(rejected.parts[1].zOrder,1)
+  assert(await dialog.locator('[data-agent-target="rig-split"]').isDisabled())
+  await editor.fill(JSON.stringify(plan));await dialog.getByRole('button',{name:'JSON 계획 적용'}).click()
   await gate('rig-split',/원본 위치 고정 분절 검수 승인/)
   await state('anchor-cut').waitFor()
   await dialog.getByText(/정지 원본 픽셀 일치 100.00%/).waitFor()
@@ -53,8 +67,16 @@ try{
   const mapPng=await (await page.request.get(origin+mapUrl)).body()
   assert.equal((await sharp(mapPng).metadata()).width,100)
   await dialog.getByRole('button',{name:'고정 전경',exact:true}).click()
+  const mute=agent.getByRole('button',{name:'Dive 승인 알림음'})
+  await status.getByText(/고정 분절 기준 가림·관절 분석 승인/).waitFor()
+  await page.waitForTimeout(400)
+  await mute.click();assert.equal(await mute.getAttribute('aria-pressed'),'false')
+  const muted=await notes()
   await gate('anchor-order',/고정 분절 기준 가림·관절 분석 승인/)
   await state('anchor-order-ready').waitFor()
+  await status.getByText(/가림 순서와 숨은 영역 마스크 승인/).waitFor()
+  await page.waitForTimeout(450);assert.equal(await notes(),muted,'muted gate produces no sound')
+  await mute.click();assert.equal(await mute.getAttribute('aria-pressed'),'true')
   await gate('anchor-apply',/가림 순서와 숨은 영역 마스크 승인/)
   await state('anchor-occlusion').waitFor()
   await dialog.getByRole('button',{name:'다음 미복원 부위 선택: Body'}).click()
@@ -73,6 +95,8 @@ try{
   assert(p.layers.some((v:any)=>v.assetId===rig.assetId&&!v.visible))
   assert.deepEqual(rig.boneRig.plan.parts.map((x:any)=>x.points),plan.parts.map(x=>x.points))
   const asset=p.assets.find((a:any)=>a.id===rig.assetId);assert.deepEqual(await (await page.request.get(origin+'/image/'+id+'/'+asset.id)).body(),sourcePng)
+  await mute.click();await page.reload()
+  await mute.waitFor();assert.equal(await mute.getAttribute('aria-pressed'),'false','mute survives reload')
   assert.deepEqual(errors,[])
   console.log('Anchored browser: fixed visible cut (100% source) → mask-based order → hidden-only PNG merge → OpenBone, original preserved and poster background excluded')
  }finally{await browser.close()}

@@ -207,7 +207,7 @@ export function Assistant({ s }: { s: Studio }) {
             </option>
           })}
         </select>
-        <p>대화와 이미지 제공자는 독립적으로 유지됩니다. 수동 가져오기·OpenBone 리깅은 AI 연결 없이 이용할 수 있습니다.</p>
+        <p>대화·이미지 제공자 및 모델·추론 설정은 이 브라우저에 별도로 저장됩니다. 서버 재실행 후에도 유지되며, 실제 지원 여부는 다시 확인합니다.</p>
         <label className="row">도우미 작업
           <select aria-label="도우미 작업" value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
             <option value="chat">대화 · 분석</option>

@@ -1,7 +1,8 @@
+import {useApprovalSound} from './approval-sound'
 import {JobElapsed} from './JobElapsed'
 import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent as ReactPointerEvent,type KeyboardEvent as ReactKeyboardEvent} from 'react'
 import {createPortal} from 'react-dom'
-import {ChevronDown,ChevronUp,GripVertical,Send,Square,WandSparkles} from 'lucide-react'
+import {ChevronDown,ChevronUp,GripVertical,Send,Square,WandSparkles,Volume2,VolumeX} from 'lucide-react'
 import {parseAgentPlan,interventionResponse,validatedCorrection,type AgentPlan,type AgentStep} from '../../packages/dive-agent'
 import {getAssemblyIntervention} from './assembly-intervention'
 import {project,type Project,type Layer} from '../../packages/schema'
@@ -122,6 +123,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  }
 
  const [messages,setMessages]=useState<Message[]>([]),[plan,setPlan]=useState<AgentPlan>(),[status,setStatus]=useState<Status>(idle)
+ const sound=useApprovalSound(status.kind==='waiting'?status.index+':'+status.text:undefined)
  const [highlight,setHighlight]=useState<ActionTarget>(),[confirmation,setConfirmation]=useState<Confirmation>()
  const controller=useRef<AbortController|null>(null),decision=useRef<((yes:boolean)=>void)|null>(null)
  const question=useRef<string>(''),messageList=useRef<HTMLDivElement>(null)
@@ -509,7 +511,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  const percent=status.total?Math.round(status.index/status.total*100):0
  return createPortal(<>
   <aside ref={panel} className={'dive-agent '+(open?'expanded':'collapsed')+(dragging?' dragging':'')} style={position?{left:position.left,top:position.top,transform:'none'}:undefined} aria-label="Dive 플로팅 채팅">
-   <div className="dive-agent-heading" tabIndex={0} role="group" aria-label="Dive 창 위치 이동" title="제목 표시줄 드래그 또는 방향키로 이동 · Home 키로 위치 초기화" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd} onLostPointerCapture={dragEnd} onKeyDown={moveByKey}><GripVertical size={14} aria-hidden="true"/><WandSparkles size={16}/><strong>Dive</strong><span className={'dive-agent-badge '+(working&&status.kind!=='waiting'?'running':'')}>{status.kind==='waiting'?(active?'승인 대기':'입력 대기'):working?'활동 중':'대기'}</span><button type="button" aria-label={open?'Dive 채팅 접기':'Dive 채팅 펼치기'} onClick={()=>setOpen(!open)}>{open?<ChevronUp size={15}/>:<ChevronDown size={15}/>}</button></div>
+   <div className="dive-agent-heading" tabIndex={0} role="group" aria-label="Dive 창 위치 이동" title="제목 표시줄 드래그 또는 방향키로 이동 · Home 키로 위치 초기화" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd} onLostPointerCapture={dragEnd} onKeyDown={moveByKey}><GripVertical size={14} aria-hidden="true"/><WandSparkles size={16}/><strong>Dive</strong><span className={'dive-agent-badge '+(working&&status.kind!=='waiting'?'running':'')}>{status.kind==='waiting'?(active?'승인 대기':'입력 대기'):working?'활동 중':'대기'}</span><button type="button" className="dive-agent-sound" aria-label="Dive 승인 알림음" aria-pressed={sound.enabled} title={sound.enabled?'승인 알림음 끄기':'승인 알림음 켜기'} onClick={sound.toggle}>{sound.enabled?<Volume2 size={15}/>:<VolumeX size={15}/>}</button><button type="button" aria-label={open?'Dive 채팅 접기':'Dive 채팅 펼치기'} onClick={()=>setOpen(!open)}>{open?<ChevronUp size={15}/>:<ChevronDown size={15}/>}</button></div>
    <div role="progressbar" aria-label="Dive 작업 진행도" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.kind==='planning'?undefined:percent} className={'dive-agent-progress '+(status.kind==='planning'?'indeterminate':'')}><span style={{width:(status.kind==='planning'?30:percent)+'%'}}/></div>
    <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}{queued>0&&<small> · 보충 요청 {queued}개 대기</small>}<JobElapsed active={status.kind==='planning'||status.kind==='running'}/>{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
    {open&&<div className="dive-agent-body">

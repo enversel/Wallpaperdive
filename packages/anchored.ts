@@ -1,5 +1,5 @@
 import {z} from 'zod'
-import {semanticPlan,type SemanticPlan} from './decomposition.ts'
+import {semanticPlan,partSchema,type SemanticPlan,type SemanticPoint} from './decomposition.ts'
 const point=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
 const polygon=z.array(point).min(3).max(96),id=z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
 export const anchoredOcclusion=z.strictObject({parts:z.array(z.strictObject({
@@ -7,6 +7,34 @@ export const anchoredOcclusion=z.strictObject({parts:z.array(z.strictObject({
  occludedBy:z.array(id).max(16).optional(),repairPoints:polygon.optional(),repairHoles:z.array(polygon).max(8).optional()
 })).min(1).max(32)})
 export type AnchoredOcclusion=z.infer<typeof anchoredOcclusion>
+// Phase one is only geometry. Hierarchy and hidden repair requirements belong
+// exclusively to phase two. Keep zOrder provisional to resolve visible overlap.
+export const anchoredVisibleInput=z.strictObject({parts:z.array(partSchema.omit({
+ parentId:true,joint:true,repairPoints:true,repairHoles:true,occludedBy:true
+}).extend({pivot:point.optional()})).min(1).max(32)})
+const same=(a:unknown,b:unknown)=>Array.isArray(a)&&Array.isArray(b)&&a.length===2&&b.length===2&&a[0]===b[0]&&a[1]===b[1]
+// An explicitly repeated closing vertex or consecutive duplicate has exactly
+// the same geometric boundary. Never simplify, rescale or guess a bad polygon.
+function dedupeRing(raw:unknown):unknown{
+ if(!Array.isArray(raw))return raw
+ const out=raw.filter((v,i)=>!i||!same(v,raw[i-1]))
+ if(out.length>1&&same(out[0],out[out.length-1]))out.pop()
+ return out
+}
+export function parseAnchoredVisible(input:unknown):SemanticPlan{
+ const root=input as {parts?:unknown}
+ const candidate=root&&typeof root==='object'&&!Array.isArray(root)&&Array.isArray(root.parts)
+  ? {...root,parts:root.parts.map(v=>{
+   if(!v||typeof v!=='object'||Array.isArray(v))return v
+   const {parentId:_parent,joint:_joint,repairPoints:_repair,repairHoles:_holes,occludedBy:_occluded,...visible}=v
+   return {...visible,points:dedupeRing(visible.points),...(Array.isArray(visible.holes)?{holes:visible.holes.map(dedupeRing)}:{})}
+  })}:input
+ const first=anchoredVisibleInput.parse(candidate)
+ return semanticPlan.parse({parts:first.parts.map(v=>{
+  const pivot:SemanticPoint=v.pivot??[v.points.reduce((sum,p)=>sum+p[0],0)/v.points.length,v.points.reduce((sum,p)=>sum+p[1],0)/v.points.length]
+  return {...v,parentId:null,pivot}
+ })})
+}
 /** First pass is strictly visible source geometry, no generated pixel or hidden mask. */
 export function visibleOnly(input:unknown):SemanticPlan{
  const plan=semanticPlan.parse(input)

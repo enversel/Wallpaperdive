@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { z } from 'zod'
 import { proposal, apply, uid, hash, type Project } from '../../packages/schema.ts'
 import { atomic, bytes, check, local, Problem, read } from './storage.ts'
+import {boundedProviderAnswer,MAX_ANALYSIS_CHARS} from './provider-answer.ts'
 import { readGeneratedImage } from './image-result.ts'
 import { conversationIds, capabilities, detectOthers, otherTurn, type ConversationProviderId, type ProviderStatus } from './other-providers.ts'
 import { attachedAssets, directImage, imageProviders, type ImageSelection } from './image-providers.ts'
@@ -599,7 +600,7 @@ export async function productionTurn(
             emit({ status: 'ImageGen · 한 장 생성 중' })
           }
           if (method !== 'item/completed') continue
-          if (item.type === 'agentMessage') answer = String(item.text).slice(0, 32000)
+          if (item.type === 'agentMessage') answer = boundedProviderAnswer(String(item.text))
           if (item.type !== 'imageGeneration') continue
           if (item.failure?.type === 'usageLimitExceeded') throw new Problem('ImageGen 사용 한도 초과')
           if (
@@ -650,7 +651,7 @@ export async function analyzeVision(p: Project,q: Selection & {provider?:Convers
  const provider=q.provider??'codex'
  if(provider==='codex')return productionTurn(p,q,instruction,false,signal,emit,transient)
  if(provider==='mock')throw new Problem('로컬 고정 제안은 이미지 분석을 지원하지 않습니다')
- const result=await otherTurn(provider,q,instruction,attachedAssets(p,q,transient),signal,emit)
+ const result=await otherTurn(provider,q,instruction,attachedAssets(p,q,transient),signal,emit,MAX_ANALYSIS_CHARS)
  signal.throwIfAborted();check(p)
  return result
 }

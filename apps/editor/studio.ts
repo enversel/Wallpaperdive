@@ -86,6 +86,34 @@ export type ProviderInfo = {
   version?: string
 }
 type ModelSelection = { model: string; effort: string }
+const providerPrefsKey='wd-provider-preferences-v1'
+type ProviderPreferences={
+ provider:ConversationProvider; imageProvider:ImageProvider
+ conversationModels:Partial<Record<ConversationProvider,ModelSelection>>
+ imageChoices:Partial<Record<ImageProvider,ModelSelection>>
+}
+function savedProviderPreferences():ProviderPreferences{
+ const fallback:ProviderPreferences={provider:'manual',imageProvider:'manual',conversationModels:{},imageChoices:{}}
+ try{
+  const raw=JSON.parse(localStorage.getItem(providerPrefsKey)||'null')
+  if(!raw||typeof raw!=='object')return fallback
+  const choices=(input:unknown,keys:string[])=>{
+   const result:Record<string,ModelSelection>={}
+   if(input&&typeof input==='object'&&!Array.isArray(input))for(const k of keys){
+    if(!Object.hasOwn(input,k))continue
+    const v=(input as Record<string,unknown>)[k] as ModelSelection|undefined
+    if(v&&typeof v.model==='string'&&/^[a-z0-9_.:/-]{0,96}$/i.test(v.model)&&typeof v.effort==='string'&&/^[a-z0-9_-]{0,32}$/i.test(v.effort))result[k]={model:v.model,effort:v.effort}
+   }
+   return result
+  }
+  return {
+   provider:typeof raw.provider==='string'&&Object.hasOwn(providerNames,raw.provider)?raw.provider:fallback.provider,
+   imageProvider:typeof raw.imageProvider==='string'&&Object.hasOwn(imageProviderNames,raw.imageProvider)?raw.imageProvider:fallback.imageProvider,
+   conversationModels:choices(raw.conversationModels,Object.keys(providerNames)),
+   imageChoices:choices(raw.imageChoices,Object.keys(imageProviderNames))
+  }
+ }catch{return fallback}
+}
 function validModelSelection(models: ModelChoice[], choice?: ModelSelection): ModelSelection {
   const model = choice?.model === '' ? undefined : models.find((m) => m.model === choice?.model)
     ?? models.find((m) => m.isDefault)
@@ -141,13 +169,19 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     categorize(category); setImageIntent({id,category,prompt}); chat(true)
   }
   // Conversation and image generation have independent selections and model catalogs.
-  // These are session-level UI preferences, never written into a project or an export.
-  const [provider, chooseProvider] = useState<ConversationProvider>('manual')
-  const [imageProvider, setImageProvider] = useState<ImageProvider>('manual')
+  // Local browser preferences only: no keys, account data, permissions, project files or exports.
+  const [remembered] = useState(savedProviderPreferences)
+  const [provider, chooseProvider] = useState<ConversationProvider>(remembered.provider)
+  const [imageProvider, setImageProvider] = useState<ImageProvider>(remembered.imageProvider)
   const [providerInfo, setProviderInfo] = useState<ProviderInfo>()
   const [providerChecking, setProviderChecking] = useState(false)
-  const [conversationModels, setConversationModels] = useState<Partial<Record<ConversationProvider, ModelSelection>>>({})
-  const [imageChoices, setImageChoices] = useState<Partial<Record<ImageProvider, ModelSelection>>>({})
+  const [conversationModels, setConversationModels] = useState<Partial<Record<ConversationProvider, ModelSelection>>>(remembered.conversationModels)
+  const [imageChoices, setImageChoices] = useState<Partial<Record<ImageProvider, ModelSelection>>>(remembered.imageChoices)
+  useEffect(()=>{
+    // Save the chosen values, not the temporary discovery fallback. Validate
+    // them against the provider's real catalog after each server startup.
+    try{localStorage.setItem(providerPrefsKey,JSON.stringify({provider,imageProvider,conversationModels,imageChoices}))}catch{/* Private browsing/storage disabled: current session still works. */}
+  },[provider,imageProvider,conversationModels,imageChoices])
   const discovery = useRef<AbortController | null>(null)
   const activeProvider = providerInfo?.providers.find((v) => v.id === provider)
   const activeImageProvider = providerInfo?.imageProviders.find((v) => v.id === imageProvider)

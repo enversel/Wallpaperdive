@@ -20,7 +20,7 @@ import { reviewAssemblySheet } from './assembly-review.ts'
 import { planDiveAgent } from './dive-agent.ts'
 import {interveneDiveAgent} from './dive-intervention.ts'
 import { generateAssemblySheet, importAssemblySheet, reopenAssemblySheet, recoverAssemblySheet, assemblySheetPreview, keyAssemblySheet, approveAssemblySheet, analyzeAssemblySheet, prepareAssemblySheet } from './assembly.ts'
-import { analyzeDive, textDirectDive, repairDive, approveRepair, repairPreview, prepareRig, decideRig, rigPreview, rigPartBytes, standaloneRig } from './dive.ts'
+import { DivePlanError, analyzeDive, textDirectDive, repairDive, approveRepair, repairPreview, prepareRig, decideRig, rigPreview, rigPartBytes, standaloneRig } from './dive.ts'
 const port = z.coerce
   .number()
   .int()
@@ -274,6 +274,7 @@ const server = http.createServer(async (req, res) => {
             ? '입력값을 확인하세요 · ' + e.issues[0]?.path.join('.')
             : '파일이나 프로젝트를 처리할 수 없습니다. 저장 폴더와 로그를 확인하세요. · 진단 ID '+trace.id.slice(0,8),
       requestId:trace.id,
+      ...(e instanceof DivePlanError?{code:e.code,candidate:e.candidate}:{}),
     })
   }
   })

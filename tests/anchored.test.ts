@@ -73,3 +73,24 @@ test('anchored server cuts original, verifies hidden mask, aligns generated repa
  const rig=await dive.prepareRig(p,{id:p.id,revision:p.revision,job:recovered.job,motion:{idleDuration:6,sway:0},confirmed:true})
  assert(!rig.bone.parts.some(x=>x.role==='base'));assert.equal(rig.bone.parts.length,2)
 })
+
+test('phase-one analyzer accepts real visible geometry and reports actual invalid candidate, never a fallback template',async()=>{
+ const {parseDiveAnalysis,DivePlanError}=await import('../apps/server/dive.ts')
+ const visible={parts:[{...first.parts[0],points:[...first.parts[0].points,first.parts[0].points[0]],parentId:'missing',repairPoints:[[0,0]],occludedBy:['nonexistent'],pivot:undefined},first.parts[1]]}
+ const parsed=parseDiveAnalysis(JSON.stringify({plan:visible,motion:{idleDuration:99}}),true)
+ assert.deepEqual(parsed.plan.parts[0].points,first.parts[0].points)
+ assert.equal(parsed.plan.parts[0].parentId,null);assert.equal(parsed.plan.parts[0].repairPoints,undefined)
+ assert.equal(parsed.plan.parts[1].parentId,null)
+ assert(!('motion'in parsed))
+ const detailed={parts:Array.from({length:30},(_,i)=>({id:'part_'+i,name:'Part '+i,role:'other',zOrder:i,points:Array.from({length:80},(_,j)=>[Number((.5+.2*Math.cos(j/80*Math.PI*2)).toFixed(5)),Number((.5+.2*Math.sin(j/80*Math.PI*2)).toFixed(5))])}))}
+ const detailedText=JSON.stringify(detailed)
+ assert(detailedText.length>32000)
+ assert.equal(parseDiveAnalysis(detailedText,true).plan.parts.length,30)
+ const invalid={parts:[first.parts[0],{...first.parts[1],zOrder:1}]}
+ assert.throws(()=>parseDiveAnalysis(JSON.stringify({plan:invalid}),true),(e:unknown)=>e instanceof DivePlanError&&e.code==='DECOMPOSITION_GEOMETRY'&&e.message.includes('parts.1.zOrder')&&JSON.parse(e.candidate!).parts[1].id==='arm')
+ const crossed={parts:[{...first.parts[0],points:[[.1,.1],[.8,.8],[.8,.1],[.1,.8]]}]}
+ assert.throws(()=>parseDiveAnalysis(JSON.stringify(crossed),true),(e:unknown)=>e instanceof DivePlanError&&e.code==='DECOMPOSITION_GEOMETRY'&&e.message.includes('parts.0.points'))
+ assert.throws(()=>parseDiveAnalysis('{"parts":[',true),(e:unknown)=>e instanceof DivePlanError&&e.code==='DECOMPOSITION_JSON_SYNTAX')
+ const legacy=parseDiveAnalysis(JSON.stringify({plan:first,motion:{idleDuration:99}}))
+ assert.deepEqual(legacy.plan,first);assert(!('motion'in legacy))
+})
