@@ -15,7 +15,9 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import { prepareDecomposition, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
+import { reviewAssemblySheet } from './assembly-review.ts'
 import { planDiveAgent } from './dive-agent.ts'
+import {interveneDiveAgent} from './dive-intervention.ts'
 import { generateAssemblySheet, importAssemblySheet, reopenAssemblySheet, recoverAssemblySheet, assemblySheetPreview, keyAssemblySheet, approveAssemblySheet, analyzeAssemblySheet, prepareAssemblySheet } from './assembly.ts'
 import { analyzeDive, textDirectDive, repairDive, approveRepair, repairPreview, prepareRig, decideRig, rigPreview, rigPartBytes, standaloneRig } from './dive.ts'
 const port = z.coerce
@@ -166,10 +168,10 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
-    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-prepare'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
-      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze'].includes(route)
+      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review'].includes(route)
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
@@ -180,10 +182,12 @@ const server = http.createServer(async (req, res) => {
         if (route === '/suggest') return send(await suggest(p, input, signal))
         if (route === '/dive/sheet-generate') return send(await generateAssemblySheet(p,input,signal))
         if (route === '/dive/sheet-analyze') return send(await analyzeAssemblySheet(p,input,signal))
+        if (route === '/dive/sheet-review') return send(await reviewAssemblySheet(p,input,signal))
         if (route === '/dive/sheet-prepare') return send(await prepareAssemblySheet(p,input))
         if (route === '/dive/analyze') return send(await analyzeDive(p,input,signal))
         if (route === '/dive/direct') return send(await textDirectDive(p,input,signal))
         if (route === '/dive/agent-plan') return send(await planDiveAgent(p,input,signal))
+        if (route === '/dive/agent-intervene') return send(await interveneDiveAgent(p,input,signal))
         if (route === '/dive/rig-edit') return send(await proposeRigEdit(p,input,signal))
         if (route === '/dive/prepare') return send(await prepareDecomposition(p,input))
         if (route === '/dive/repair') return send(await repairDive(p,input,signal))

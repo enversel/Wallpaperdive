@@ -20,7 +20,7 @@ const plan={parts:[
 ],ignored:[]}
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
-writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));if(m.message.content.filter(x=>x.type==='image').length!==2||!m.message.content[0].text.includes('exact supplied component inventory'))throw Error('assembly references missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));setTimeout(()=>console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(${JSON.stringify(plan)})})),1800);}`,{mode:0o755})
+writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const images=m.message.content.filter(x=>x.type==='image').length;const reviewing=images===3;if(!reviewing&&(images!==2||!m.message.content[0].text.includes('exact supplied component inventory')))throw Error('assembly references missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));const answer=reviewing?{verdict:'needs_revision',findings:[{area:'joints',severity:'major',detail:'관절 위치 확인'}],suggestedPlan:${JSON.stringify({...plan,parts:[plan.parts[0],{...plan.parts[1],target:{...plan.parts[1].target,x:.16}}]})}}:${JSON.stringify(plan)};setTimeout(()=>console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(answer)})),reviewing?100:1800);}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
 const startServer=()=>spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects'),WALLPAPERDIVE_LOG:'normal'},stdio:['ignore','pipe','inherit']})
 let server=startServer()
@@ -59,8 +59,30 @@ try{
   assert.deepEqual(await (await page.request.get(origin+approvedUrl)).body(),sheetPng)
   await page.waitForTimeout(500)
   await dialog.locator('[data-agent-target="sheet-analyze"]').click();await state('sheet-plan').waitFor()
+  // The user's duplicate/unassigned error is diagnosed inline, no invalid
+  // request ever reaches the server; selecting a component transfers ownership.
+  await dialog.getByText('고급 조립 계획 JSON 편집',{exact:true}).click()
+  await dialog.getByLabel('조립 계획 JSON').fill(JSON.stringify({...plan,parts:[plan.parts[0],{...plan.parts[1],components:[1]}]}))
+  await dialog.getByRole('button',{name:'조립 JSON 계획 적용'}).click()
+  const audit=dialog.getByLabel('조각 배정 검수')
+  await audit.getByText(/중복 배정: 1.*미배정: 2/).waitFor()
+  assert(await dialog.locator('[data-agent-target="sheet-prepare"]').isDisabled())
+  await dialog.getByRole('button',{name:'Arm',exact:true}).click()
+  await dialog.getByRole('button',{name:'2번 · 미배정',exact:true}).click()
+  await dialog.getByRole('button',{name:/^1번 · /}).click()
+  await audit.getByText(/조각 배정 검수 통과/).waitFor()
   await dialog.locator('[data-agent-target="sheet-prepare"]').click();await state('sheet-composite').waitFor()
   await dialog.getByText(/동일 픽셀 보존 방식 아님/).waitFor()
+  await dialog.locator('[data-agent-target="sheet-review"]').click();await state('sheet-reviewed').waitFor()
+  await dialog.getByText('AI 비교 검수: 수정 권장',{exact:true}).waitFor()
+  await dialog.getByAltText('원본 비교').waitFor();await dialog.getByAltText('합성 비교').waitFor()
+  await dialog.getByRole('button',{name:'검수 수정안으로 계획 다시 열기'}).click();await state('sheet-plan').waitFor()
+  const jsonPanel=dialog.getByLabel('조립 계획 JSON')
+  if(!await jsonPanel.isVisible())await dialog.getByText('고급 조립 계획 JSON 편집',{exact:true}).click()
+  await dialog.getByRole('button',{name:'조립 계획 가져오기'}).click()
+  assert.equal(JSON.parse(await jsonPanel.inputValue()).parts[1].target.x,.16)
+  await jsonPanel.fill(JSON.stringify(plan));await dialog.getByRole('button',{name:'조립 JSON 계획 적용'}).click()
+  await dialog.locator('[data-agent-target="sheet-prepare"]').click();await state('sheet-composite').waitFor()
   const build=async()=>{await dialog.getByRole('button',{name:'OpenBone 자동 리깅 및 프리뷰'}).click();await dialog.getByLabel('OpenBone 반응형 미리보기').waitFor()}
   await build()
   // Reproduce the reported blank screen: exit both living and static previews.

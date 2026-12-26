@@ -487,7 +487,9 @@ export async function productionTurn(
   image: boolean,
   signal: AbortSignal,
   emit: (e: object) => void,
+  transient?:ReadonlyMap<string,Buffer>,
 ) {
+  if (image&&transient?.size)throw new Problem('임시 첨부는 비전 검토 전용입니다')
   if (!authenticated || authenticated !== JSON.stringify(codex()))
     throw new Problem('CLI 탐지를 먼저 실행하세요')
   const choice = models.find((m) => m.model === q.model)
@@ -499,13 +501,9 @@ export async function productionTurn(
     throw new Problem('저장 상태와 모델을 확인하세요')
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wd-job-')))
   try {
-    let size = 0
-    const inputs = q.attachments.map((id) => {
-      if (!p.assets.some((a) => a.id === id)) throw new Problem('첨부 누락')
-      const file = bytes(p.id, id)
-      if ((size += file.length) > 20 * 1024 ** 2) throw new Problem('참조 이미지 합계 20 MiB 초과')
-      const dest = path.join(dir, id)
-      fs.writeFileSync(dest, file, { flag: 'wx' })
+    const inputs = attachedAssets(p,q,transient).map(({data},i) => {
+      const dest = path.join(dir, q.attachments[i])
+      fs.writeFileSync(dest, data, { flag: 'wx' })
       return { type: 'localImage', path: dest }
     })
     return await session(
@@ -647,11 +645,11 @@ export async function productionTurn(
   }
 }
 
-export async function analyzeVision(p: Project,q: Selection & {provider?:ConversationProviderId},instruction:string,signal:AbortSignal,emit:(e:object)=>void) {
+export async function analyzeVision(p: Project,q: Selection & {provider?:ConversationProviderId},instruction:string,signal:AbortSignal,emit:(e:object)=>void,transient?:ReadonlyMap<string,Buffer>) {
  const provider=q.provider??'codex'
- if(provider==='codex')return productionTurn(p,q,instruction,false,signal,emit)
+ if(provider==='codex')return productionTurn(p,q,instruction,false,signal,emit,transient)
  if(provider==='mock')throw new Problem('로컬 고정 제안은 이미지 분석을 지원하지 않습니다')
- const result=await otherTurn(provider,q,instruction,attachedAssets(p,q),signal,emit)
+ const result=await otherTurn(provider,q,instruction,attachedAssets(p,q,transient),signal,emit)
  signal.throwIfAborted();check(p)
  return result
 }

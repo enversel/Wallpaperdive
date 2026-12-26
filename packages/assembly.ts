@@ -16,6 +16,40 @@ export const assemblyPlan=z.strictObject({
  ignored:z.array(componentId).max(512).default([])
 })
 export type AssemblyPlan=z.infer<typeof assemblyPlan>
+export type ComponentAssignmentAudit={missing:number[];duplicates:{id:number;owners:string[]}[];unknown:number[];emptyParts:string[];owners:Map<number,string[]>}
+export function auditComponentAssignments(plan:AssemblyPlan,componentIds:readonly number[]):ComponentAssignmentAudit{
+ const valid=new Set(componentIds),owners=new Map<number,string[]>()
+ const add=(id:number,name:string)=>owners.set(id,[...(owners.get(id)??[]),name])
+ for(const part of plan.parts)for(const id of part.components)add(id,part.name)
+ for(const id of plan.ignored)add(id,'제외 목록')
+ return {missing:[...valid].filter(id=>!owners.has(id)).sort((a,b)=>a-b),
+  duplicates:[...owners].filter(([,values])=>values.length>1).map(([id,values])=>({id,owners:values})).sort((a,b)=>a.id-b.id),
+  unknown:[...owners.keys()].filter(id=>!valid.has(id)).sort((a,b)=>a-b),emptyParts:plan.parts.filter(p=>!p.components.length).map(p=>p.name),owners}
+}
+export function assignmentProblems(audit:ComponentAssignmentAudit){
+ const list=(values:number[])=>values.slice(0,32).join(', ')+(values.length>32?' 외 '+(values.length-32)+'개':'')
+ return [audit.duplicates.length?'중복 배정: '+list(audit.duplicates.map(v=>v.id)):null,
+  audit.missing.length?'미배정: '+list(audit.missing):null,audit.unknown.length?'존재하지 않는 번호: '+list(audit.unknown):null,
+  audit.emptyParts.length?'조각 없는 파트: '+audit.emptyParts.slice(0,8).join(', '):null].filter((s):s is string=>!!s)
+}
+/** Transfer ownership, never silently duplicate a sprite or delete a part.
+ * Clicking an already selected owner explicitly unassigns that component.
+ * Empty owners are left for the user to refill or remove. */
+export function toggleComponentOwner(plan:AssemblyPlan,id:number,owner:string|null){
+ const selected=owner===null?plan.ignored.includes(id):plan.parts.find(p=>p.id===owner)?.components.includes(id)
+ if(owner!==null&&!plan.parts.some(p=>p.id===owner))return plan
+ if(selected)return {...plan,ignored:owner===null?plan.ignored.filter(i=>i!==id):plan.ignored,
+  parts:plan.parts.map(p=>p.id===owner?{...p,components:p.components.filter(i=>i!==id)}:p)}
+ return {...plan,ignored:owner===null?[...plan.ignored.filter(i=>i!==id),id]:plan.ignored.filter(i=>i!==id),
+ parts:plan.parts.map(p=>({...p,components:p.id===owner?[...p.components.filter(i=>i!==id),id]:p.components.filter(i=>i!==id)}))}
+}
+export function excludeAssemblyPart(plan:AssemblyPlan,partId:string):AssemblyPlan{
+ const removed=plan.parts.find(p=>p.id===partId);if(!removed)return plan
+ const parts=plan.parts.filter(p=>p.id!==partId).map(p=>p.parentId===partId?{...p,parentId:null}:p)
+ const used=new Set(parts.flatMap(p=>p.components))
+ return {...plan,parts,ignored:[...new Set([...plan.ignored.filter(id=>!used.has(id)),...removed.components.filter(id=>!used.has(id))])]}
+}
+
 export type Component={id:number;box:Box;pixels:number}
 export type AlphaCleanup={reason?:'component-count'|'sheet-connected';threshold:number;omittedPixels:number;omittedAlphaSum:number;fringePixels:number}
 export type Inventory={width:number;height:number;labels:Uint16Array;components:Component[];cleanup?:AlphaCleanup}
@@ -101,8 +135,8 @@ function targetBox(target:AssemblyPlan['parts'][number]['target'],w:number,h:num
 }
 export function validateAssembly(input:unknown,inventory:Inventory,width:number,height:number){
  const plan=assemblyPlan.parse(input)
- const listed=[...plan.ignored,...plan.parts.flatMap(p=>p.components)]
- if(new Set(listed).size!==listed.length||listed.length!==inventory.components.length||listed.some(i=>!inventory.components.some(v=>v.id===i)))throw new AssemblyInputError('모든 시트 조각은 정확히 한 파트 또는 제외 목록에 지정해야 합니다.')
+ const problems=assignmentProblems(auditComponentAssignments(plan,inventory.components.map(c=>c.id)))
+ if(problems.length)throw new AssemblyInputError('모든 시트 조각은 정확히 한 파트 또는 제외 목록에 지정해야 합니다. · '+problems.join(' / '))
  if(plan.parts.length<2)throw new AssemblyInputError('조립 파트는 두 개 이상이어야 합니다.')
  const byId=new Map(plan.parts.map(p=>[p.id,p]))
  const limb=new Set(['sleeve','upper_arm','forearm','hand','leg','boot','tail'])

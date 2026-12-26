@@ -1,5 +1,6 @@
 import sharp from 'sharp'
-import { type Project } from '../../packages/schema.ts'
+import {createHash} from 'node:crypto'
+import { hash, type Project } from '../../packages/schema.ts'
 import { bytes, check, inspect, Problem } from './storage.ts'
 import type { ImageProviderId } from './other-providers.ts'
 
@@ -8,13 +9,20 @@ export type ImageSelection = Selection & {provider:ImageProviderId;resolution:st
 export const resolutions=['1536×1024','1024×1536','1024×1024','1920×1080'] as const
 const openAIModel='gpt-image-1.5'
 function geminiModel(){const m=process.env.WALLPAPERDIVE_GEMINI_IMAGE_MODEL||'';return /^gemini-[a-z0-9-]{1,80}$/i.test(m)?m:''}
-export function attachedAssets(p:Project,q:Selection) {
+/** The optional transient map is server-only. The caller must provide an
+ * inspected content-addressed asset in its working project view. Unregistered
+ * buffers are never accepted from a request or looked up by arbitrary paths. */
+export function attachedAssets(p:Project,q:Selection,transient?:ReadonlyMap<string,Buffer>) {
  if (q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다')
  if(q.attachments.length>4||new Set(q.attachments).size!==q.attachments.length)throw new Problem('첨부 이미지 개수 또는 중복 오류')
+ if(transient&&[...transient.keys()].some(id=>!q.attachments.includes(id)))throw new Problem('임시 첨부 목록 불일치')
  let total=0
- return q.attachments.map(id=>{
-  const asset=p.assets.find(a=>a.id===id);if(!asset)throw new Problem('첨부 누락')
-  const data=bytes(p.id,id);if((total+=data.length)>20*1024**2)throw new Problem('참조 이미지 합계 20 MiB 초과')
+ return q.attachments.map(value=>{
+  const id=hash.parse(value),asset=p.assets.find(a=>a.id===id);if(!asset)throw new Problem('첨부 누락')
+  const data=transient?.has(id)?transient.get(id):bytes(p.id,id)
+  if(!Buffer.isBuffer(data)||data.length!==asset.bytes)throw new Problem('첨부 이미지 데이터 불일치')
+  if((total+=data.length)>20*1024**2)throw new Problem('참조 이미지 합계 20 MiB 초과')
+  if(transient?.has(id)&&createHash('sha256').update(data).digest('hex')!==id.split('.')[0])throw new Problem('임시 첨부 이미지 무결성 오류')
   const mimeType=({'png':'image/png','jpg':'image/jpeg','jpeg':'image/jpeg','webp':'image/webp'} as Record<string,string>)[id.split('.').at(-1)||'']
   if(!mimeType)throw new Problem('지원하지 않는 참조 이미지 형식')
   return {data,mimeType}

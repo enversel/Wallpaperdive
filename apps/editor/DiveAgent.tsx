@@ -2,7 +2,8 @@ import {JobElapsed} from './JobElapsed'
 import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent as ReactPointerEvent,type KeyboardEvent as ReactKeyboardEvent} from 'react'
 import {createPortal} from 'react-dom'
 import {ChevronDown,ChevronUp,GripVertical,Send,Square,WandSparkles} from 'lucide-react'
-import {parseAgentPlan,type AgentPlan,type AgentStep} from '../../packages/dive-agent'
+import {parseAgentPlan,interventionResponse,validatedCorrection,type AgentPlan,type AgentStep} from '../../packages/dive-agent'
+import {getAssemblyIntervention} from './assembly-intervention'
 import {project,type Project,type Layer} from '../../packages/schema'
 import {createRigClip,playableClips} from '../../packages/rig-clips'
 import {validateRigDocument} from '../../packages/openbone-runtime'
@@ -11,6 +12,9 @@ import './dive-agent.css'
 
 type Message={role:'user'|'agent';text:string}
 type Confirmation={text:string;images?:{before:string;after:string;time:number}}
+type InterventionReview={answer:string;before:string;after:string;changed:string[]}
+type InterventionStage={stage:string;description:string;error?:string}
+const maxInterventions=4
 type Status={kind:'idle'|'planning'|'running'|'waiting'|'done'|'error'|'cancelled';text:string;index:number;total:number}
 const idle:Status={kind:'idle',text:'대기 중 · 무엇을 만들까요?',index:0,total:0}
 type WindowPosition={left:number;top:number}
@@ -25,7 +29,7 @@ function clampPosition(p:WindowPosition,rect:{width:number;height:number}):Windo
 }
 type WindowDrag={pointer:number;x:number;y:number;start:WindowPosition;moving:boolean}
 const phase={connection:0,assets:1,animation:2,interaction:3,effects:4,export:5}
-type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'sheet-start'|'sheet-generate'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'export'|'agent-approve'|'agent-input'
+type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
 const targetSelector=(id:ActionTarget)=>'[data-agent-target="'+id+'"]'
 function visible(el:Element|null):el is HTMLElement {
  return el instanceof HTMLElement&&el.isConnected&&!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'
@@ -35,6 +39,12 @@ function state(selector:string){return [...document.querySelectorAll(selector)].
 function workshop(){return state('.dive-workshop')}
 function rigState(value:string){return state('.dive-workshop[data-agent-rig-state="'+value+'"]')}
 function sheetState(value:string){return state('.dive-workshop [data-agent-state="'+value+'"]')}
+// User imports, recovers or manually approves a sheet through the real
+// workbench. Exact observed downstream state is an equivalent completion,
+// only for those first three gates in the currently-open character workshop.
+const sheetPhases=['sheet-ready','sheet-preview','sheet-approved','sheet-plan','sheet-composite','sheet-reviewed']
+function sheetReached(value:string){const i=sheetPhases.indexOf(value);return i>=0&&sheetPhases.slice(i).some(sheetState)}
+function editorBusy(){return !!document.querySelector('.dive-workshop[data-agent-job="busy"],.assistant[data-agent-job="busy"]')}
 function enabled(el:HTMLElement|undefined){return !!el&&!el.matches(':disabled')}
 function wait(ms:number){return new Promise<void>(resolve=>setTimeout(resolve,ms))}
 async function waitUntil<T>(signal:AbortSignal,fn:()=>T|undefined|false,ms=12_000,checkError?:()=>void):Promise<T> {
@@ -115,11 +125,35 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  const question=useRef<string>(''),messageList=useRef<HTMLDivElement>(null)
  const gateOwned=useRef(false)
  const guard=useRef<(()=>void)|null>(null)
+ const queue=useRef<string[]>([]),intervening=useRef(false)
+ const [queued,setQueued]=useState(0),[correcting,setCorrecting]=useState(false),[correctionReview,setCorrectionReview]=useState<InterventionReview>()
+ const correctionDecision=useRef<((yes:boolean)=>void)|null>(null)
+ const runInfo=useRef<{goal:string;step?:AgentStep}>({goal:''})
+ const paused=()=>queue.current.length>0||intervening.current
+ function enqueue(prompt:string){
+  if(queue.current.length>=maxInterventions){append({role:'agent',text:'보충 요청은 한 번에 최대 '+maxInterventions+'개까지 대기할 수 있습니다.'});return false}
+  queue.current.push(prompt);setQueued(queue.current.length);append({role:'user',text:prompt});setInput('');setOpen(true)
+  return true
+ }
+
  const active=!!controller.current
  const canPlan=s.provider!=='manual'&&s.provider!=='mock'&&s.activeProvider?.ready&&s.activeProvider.capabilities.text==='ready'
  const append=(m:Message)=>setMessages(old=>[...old,m].slice(-36))
  useEffect(()=>{messageList.current?.scrollTo(0,messageList.current.scrollHeight)},[messages,open,confirmation])
- useEffect(()=>()=>{controller.current?.abort();decision.current?.(false)},[])
+ useEffect(()=>()=>{controller.current?.abort();decision.current?.(false);correctionDecision.current?.(false)},[])
+ // A queued correction takes priority over the original stage approval.
+ // This protects even the workbench's direct approval buttons, but leaves
+ // manual inspection / editing and the explicit Stop control available.
+ useEffect(()=>{
+  const gate=(e:MouseEvent)=>{
+   if(!paused())return
+   const el=e.target instanceof Element?e.target:null
+   if(!el||!el.closest('.dive-workshop,.assistant'))return
+   if(el.closest('[data-agent-target],[data-agent-reject]')&&!el.closest('[data-agent-cancel]')){e.preventDefault();e.stopImmediatePropagation()}
+  }
+  document.addEventListener('click',gate,true)
+  return()=>document.removeEventListener('click',gate,true)
+ },[])
  function progress(kind:Status['kind'],text:string,index?:number,total?:number){setStatus(old=>{const nextIndex=index??old.index,nextTotal=total??old.total;return old.kind===kind&&old.text===text&&old.index===nextIndex&&old.total===nextTotal?old:{kind,text,index:nextIndex,total:nextTotal}})}
  function cancel(){
   controller.current?.abort()
@@ -129,8 +163,8 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    const stop=[...document.querySelectorAll(scope+' [data-agent-cancel]')].find(visible)
    stop?.click()
   }
-  decision.current?.(false)
-  setHighlight(undefined);setConfirmation(undefined);question.current=''
+  queue.current=[];setQueued(0);correctionDecision.current?.(false);decision.current?.(false)
+  setHighlight(undefined);setConfirmation(undefined);setCorrectionReview(undefined);question.current=''
  }
  function getLayer(id:string,mutable=true):Layer{
   const x=latest.current,d=x.data.current.layers.find(l=>l.id===(id==='selected'?x.selected:id))
@@ -154,52 +188,126 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   await waitUntil(signal,()=>latest.current.tab===tab&&(!id||latest.current.selected===id))
  }
  function currentError(){return workshop()?document.querySelector('.dive-workshop [role=alert]')?.textContent||'':latest.current.error}
+ async function reviewCorrection(signal:AbortSignal,review:InterventionReview){
+  let result:boolean|undefined
+  correctionDecision.current=yes=>{result=yes}
+  setCorrectionReview(review);setOpen(true);setHighlight('intervention-approve')
+  progress('waiting','보충 수정 제안 검토 및 승인 대기')
+  try{await waitUntil(signal,()=>result!==undefined?{result}:false,900_000);return result===true}
+  finally{correctionDecision.current=null;setCorrectionReview(undefined);setHighlight(undefined)}
+ }
+ async function drainCorrections(signal:AbortSignal,stage:InterventionStage){
+  // Only called at a safe break between server jobs; no second CLI turn while
+  // a generation, analysis or previous corrective reasoning is in flight.
+  while(queue.current.length){
+   signal.throwIfAborted();guard.current?.()
+   if(editorBusy())await waitUntil(signal,()=>!editorBusy(),Infinity,()=>guard.current?.())
+   signal.throwIfAborted();guard.current?.()
+   if(!queue.current.length)break
+   const prompt=queue.current.shift()!;setQueued(queue.current.length)
+   intervening.current=true;setCorrecting(true);setHighlight(undefined)
+   progress('running','사용자 보충 설명 우선 추론 중');setOpen(true)
+   try{
+    const x=latest.current,base=x.data.current,selection=x.selected
+    const bridge=getAssemblyIntervention(),raw=bridge?.snapshot()
+    const snapshot=raw?structuredClone(raw):undefined,identity=snapshot?JSON.stringify(snapshot):''
+    const fresh=()=>latest.current.data.current===base&&latest.current.selected===selection&&(!snapshot||(getAssemblyIntervention()===bridge&&JSON.stringify(bridge?.snapshot())===identity))
+    const result=interventionResponse.parse((await json('dive/agent-intervene',{
+     ...(await x.flush()),provider:x.provider,model:x.model,effort:x.effort,selected:selection,imageProvider:x.imageProvider,restoredSheet,
+     prompt,goal:runInfo.current.goal.slice(0,400),stage:stage.stage.slice(0,80),description:stage.description.slice(0,600),
+     error:(stage.error||'').slice(0,800),currentStep:JSON.stringify(runInfo.current.step??{}).slice(0,1500),assembly:snapshot,
+    },signal)).result)
+    guard.current?.();signal.throwIfAborted()
+    if(!fresh()){append({role:'agent',text:'추론 중 작업실·조립 초안이 바뀌어 제안을 폐기했습니다. 현재 상태에서 다시 말씀해 주세요.'});continue}
+    append({role:'agent',text:result.answer})
+    if(!result.correction){append({role:'agent',text:'이 단계는 안내만 제공했습니다. 현재 작업 결과와 승인 대기 상태는 유지됩니다.'});continue}
+    const source=snapshot&&base.assets.find(a=>a.id===snapshot.source)
+    if(!snapshot||!bridge||!source)throw Error('현재 조립 초안에는 수정안을 적용할 수 없습니다.')
+    const next=validatedCorrection(result.correction.plan,snapshot.components,source.width,source.height)
+    const oldById=new Map(snapshot.plan.parts.map(p=>[p.id,p])),nextById=new Map(next.parts.map(p=>[p.id,p]))
+    const changed=[...new Set([...oldById.keys(),...nextById.keys()])].flatMap(id=>JSON.stringify(oldById.get(id))===JSON.stringify(nextById.get(id))?[]:[nextById.get(id)?.name||oldById.get(id)?.name||id])
+    if(JSON.stringify(snapshot.plan.ignored)!==JSON.stringify(next.ignored))changed.push('제외 조각')
+    if(!changed.length){append({role:'agent',text:'검증된 계획에 실제 변경이 없습니다. 기존 상태를 유지합니다.'});continue}
+    const accept=await reviewCorrection(signal,{answer:result.answer,before:JSON.stringify(snapshot.plan,null,2),after:JSON.stringify(next,null,2),changed})
+    signal.throwIfAborted();guard.current?.()
+    if(!accept){append({role:'agent',text:'수정 제안을 거절했습니다. 기존 조립 초안을 유지합니다.'});continue}
+    if(!fresh()||!bridge.apply(next)){append({role:'agent',text:'검토하는 동안 작업실·조립 초안이 변경되었습니다. 수정안을 적용하지 않았습니다.'});continue}
+    append({role:'agent',text:'승인된 수정안을 현재 조립 계획에 반영했습니다. 기존 생성 시트와 앞선 작업은 유지되며 원래 승인 단계에서 계속합니다.'})
+   }catch(e){
+    if(signal.aborted)throw e
+    append({role:'agent',text:'보충 요청 처리 실패: '+String((e as Error).message||e)+' · 기존 작업은 유지됩니다. 자동으로 다시 요청하지 않습니다.'})
+   }finally{intervening.current=false;setCorrecting(false);setCorrectionReview(undefined)}
+   await wait(100)
+  }
+ }
  async function humanGate(signal:AbortSignal,id:ActionTarget,reply:Confirmation){
   signal.throwIfAborted()
-  // Arm the decision before making the confirmation visible. A fast click
-  // (including keyboard activation) can arrive before DOM polling observes it.
-  const choice=await new Promise<boolean>((resolve,reject)=>{
-   const finish=(yes:boolean)=>{clearTimeout(timer);decision.current=null;signal.removeEventListener('abort',abort);try{guard.current?.();resolve(yes)}catch(e){reject(e)}}
-   const abort=()=>{clearTimeout(timer);decision.current=null;reject(Error('작업 취소됨'))}
-   const timer=setTimeout(()=>finish(false),900_000)
-   decision.current=finish;signal.addEventListener('abort',abort,{once:true})
-   if(signal.aborted){abort();return}
-   progress('waiting',reply.text);setConfirmation(reply);setOpen(true);setHighlight(id)
-  })
-  setConfirmation(undefined);setHighlight(undefined)
-  if(!choice)throw Error('사용자가 작업 또는 승인을 거절했습니다.')
+  // Keep the original confirmation armed while a user correction is queued
+  // or reviewed. It never consumes the correction's decision callback.
+  let choice:boolean|undefined
+  decision.current=yes=>{if(!paused())choice=yes}
+  progress('waiting',reply.text);setConfirmation(reply);setOpen(true);setHighlight(id)
+  let deadline=Date.now()+900_000
+  try{
+   while(choice===undefined){
+    signal.throwIfAborted();guard.current?.()
+    if(queue.current.length){
+     await drainCorrections(signal,{stage:id,description:reply.text,error:currentError()})
+     deadline=Date.now()+900_000;progress('waiting',reply.text);setHighlight(id)
+    }
+    if(Date.now()>=deadline)throw Error('사용자 승인 대기 시간이 만료되었습니다.')
+    await wait(100)
+   }
+   if(!choice)throw Error('사용자가 작업 또는 승인을 거절했습니다.')
+  }finally{decision.current=null;setConfirmation(undefined);setHighlight(undefined)}
   progress('running','승인된 작업을 실행하는 중…')
  }
- async function uiGate(signal:AbortSignal,id:ActionTarget,description:string,done:()=>boolean,scope:'workshop'|'assistant'|'export'){
-  const initialError=currentError()
-  const el=await waitUntil(signal,()=>target(id))
+ async function uiGate(signal:AbortSignal,id:ActionTarget,description:string,done:()=>boolean,scope:'workshop'|'assistant'|'export',equivalent=false){
+  let initialError=currentError()
+  const el=await waitUntil(signal,()=>target(id)||(equivalent&&done()?document.body:undefined))
+  if(equivalent&&done())return
   el.scrollIntoView({block:'center',inline:'nearest'})
-  let rejected=false,reediting=false,clicked=false,started=false,approvalDeadline=Date.now()+900_000
+  let rejected=false,reediting=false,clicked=false,started=false,blocked='',approvalDeadline=Date.now()+900_000
   const observe=(e:MouseEvent)=>{
    const node=e.target instanceof Element?e.target:null
    if(!node)return
-   if(node.closest(targetSelector(id))){try{guard.current?.()}catch{e.preventDefault();e.stopImmediatePropagation();rejected=true;return}clicked=true;gateOwned.current=true}
+   if(node.closest(targetSelector(id))){
+    if(paused()){e.preventDefault();e.stopImmediatePropagation();return}
+    try{guard.current?.()}catch{e.preventDefault();e.stopImmediatePropagation();rejected=true;return}
+    clicked=true;started=false;blocked='';initialError=currentError();gateOwned.current=true
+   }
    else if(node.closest('[data-agent-reject]')&&((scope==='assistant'&&node.closest('.assistant'))||(scope==='workshop'&&node.closest('.dive-workshop')))){rejected=true;reediting=node.closest('[data-agent-reject]')?.getAttribute('data-agent-reject')==='reedit'}
   }
   document.addEventListener('click',observe,true)
   setOpen(false);setHighlight(id);progress('waiting',description)
   append({role:'agent',text:description+' 빨간 화살표의 버튼에서 검토하고 진행해 주세요.'})
   try{
-   await waitUntil(signal,()=>{
-    guard.current?.();if(rejected)throw Error(reediting?'사용자가 조립 결과를 보류하고 직접 수정합니다. 현재 작업실과 시트는 유지됩니다.':'사용자가 결과를 거절했습니다.')
-    if(done()&&clicked)return true
+   while(true){
+    signal.throwIfAborted();guard.current?.()
+    if(rejected)throw Error(reediting?'사용자가 조립 결과를 보류하고 직접 수정합니다. 현재 작업실과 시트는 유지됩니다.':'사용자가 결과를 거절했습니다.')
+    if(done()&&(clicked||equivalent))break
     if(scope==='workshop'&&!workshop())throw Error('제작 작업실이 닫혔습니다.')
     if(scope==='assistant'&&!state('.assistant.open'))throw Error('이미지 도우미가 닫혔습니다.')
-    const selector=scope==='workshop'?'.dive-workshop[data-agent-job="busy"]':'.assistant[data-agent-job="busy"]'
-    if(clicked&&state(selector)){
-     started=true;approvalDeadline=Date.now()+900_000;setHighlight(undefined);progress('running',description+' · 처리 중')
-    }else{
-     if(clicked&&started)throw Error(currentError()||'작업이 결과 없이 종료되었습니다. 현재 화면을 확인해 주세요.')
-     if(Date.now()>=approvalDeadline)throw Error('사용자 승인 대기 시간이 만료되었습니다.')
-     if(target(id)){setHighlight(id);progress('waiting',description)}
+    if(editorBusy()){
+     approvalDeadline=Date.now()+900_000
+     if(clicked){started=true;setHighlight(undefined);progress('running',description+' · 처리 중')}
+     await wait(100);continue
     }
-    return false
-   },Infinity,()=>{const err=currentError();if(clicked&&err&&err!==initialError)throw Error(err)})
+    const error=currentError()
+    if(clicked&&(started||(error&&error!==initialError))){
+     blocked=error||'작업이 결과 없이 종료되었습니다. 현재 화면을 확인해 주세요.'
+     clicked=false;started=false;gateOwned.current=false;initialError=error;approvalDeadline=Date.now()+900_000
+     append({role:'agent',text:'이 단계에서 막혔습니다: '+blocked+'\n보충 설명을 채팅에 입력하거나 직접 수정할 수 있습니다. 기존 작업은 보존되며 자동 재시도하지 않습니다.'});setOpen(true)
+    }
+    if(queue.current.length){
+     await drainCorrections(signal,{stage:id,description,error:blocked||error})
+     initialError=currentError();if(blocked&&!initialError)blocked='';approvalDeadline=Date.now()+900_000
+    }
+    if(Date.now()>=approvalDeadline)throw Error('사용자 승인 대기 시간이 만료되었습니다.')
+    if(target(id))setHighlight(id)
+    progress('waiting',blocked?'막힘 · '+blocked+' · 보충 설명 또는 다시 승인 대기':description)
+    await wait(100)
+   }
   }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
   progress('running','승인 완료 · 다음 작업 준비')
  }
@@ -225,16 +333,18 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   const l=getLayer(step.layer),x=latest.current,a=x.data.current.assets.find(v=>v.id===l.assetId)
   if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요. 기존 리깅은 자동으로 교체하지 않습니다.')
   if(!x.activeProvider?.ready||x.activeProvider.capabilities.imageInput!=='ready')throw Error('이미지 분석을 지원하는 대화 제공자가 필요합니다.')
-  if(step.method==='restored_sheet'&&(!restoredSheet||x.imageProvider==='manual'||!x.activeImageProvider?.ready||x.activeImageProvider.capabilities.referenceImageEdit!=='ready'))throw Error('복원 파트 시트 제작에는 참조 편집이 가능한 이미지 제공자가 필요합니다.')
+  if(step.method==='restored_sheet'&&!restoredSheet)throw Error('이 작업실에는 독립 복원 시트 기능이 없습니다.')
+  const canGenerateSheet=x.imageProvider!=='manual'&&!!x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'
   await navigate(2,signal,l.id)
   latest.current.setDiveIntent({layerId:l.id,brief:step.brief})
   await waitUntil(signal,workshop)
   if(step.method==='restored_sheet'){
    await autoClick(signal,'sheet-start',()=>sheetState('sheet-ready'),'복원 파트 시트 제작 시작')
-   await uiGate(signal,'sheet-generate','복원 파트 시트 이미지 생성 승인',()=>sheetState('sheet-preview'),'workshop')
-   await uiGate(signal,'sheet-approve','투명 파트 시트 검수 및 승인 (불투명하면 먼저 배경을 제거해 주세요)',()=>sheetState('sheet-approved'),'workshop')
-   await uiGate(signal,'sheet-analyze','원본과 시트를 선택한 비전 모델에 전송 승인',()=>sheetState('sheet-plan'),'workshop')
+   if(!sheetReached('sheet-preview'))await uiGate(signal,canGenerateSheet?'sheet-generate':'sheet-import',canGenerateSheet?'복원 파트 시트 이미지 생성 승인 또는 기존 PNG 가져오기':'기존 투명 파트 PNG 가져오기 · 파일 선택',()=>sheetReached('sheet-preview'),'workshop',true)
+   if(!sheetReached('sheet-approved'))await uiGate(signal,'sheet-approve','투명 파트 시트 검수 및 승인 (불투명하면 먼저 배경을 제거해 주세요)',()=>sheetReached('sheet-approved'),'workshop',true)
+   if(!sheetReached('sheet-plan'))await uiGate(signal,'sheet-analyze','원본과 시트를 선택한 비전 모델에 전송 승인',()=>sheetReached('sheet-plan'),'workshop',true)
    await uiGate(signal,'sheet-prepare','파트 위치·가림·관절 계획 합성 승인',()=>sheetState('sheet-composite')||!!target('rig-build'),'workshop')
+   await uiGate(signal,'sheet-review','원본과 실제 합성 결과 AI 비교 검수 승인',()=>sheetState('sheet-reviewed'),'workshop')
   }else{
    await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
    await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')
@@ -315,10 +425,25 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   }
  }
  async function run(){
-  const prompt=input.trim();if(!prompt||controller.current||!canPlan)return
-  if(workshop()||document.querySelector('.assistant[data-agent-job="busy"],.assistant[data-agent-draft="ready"]')){append({role:'agent',text:'다른 작업 또는 승인 대기 결과를 먼저 마쳐 주세요.'});return}
+  const prompt=input.trim();if(!prompt||!canPlan)return
+  if(controller.current){enqueue(prompt);return}
+  if(workshop()||document.querySelector('.assistant[data-agent-job="busy"],.assistant[data-agent-draft="ready"]')){
+   if(!enqueue(prompt))return
+   const c=new AbortController();controller.current=c
+   const x=latest.current,base=x.data.current,provider=x.provider,model=x.model,effort=x.effort,imageProvider=x.imageProvider,imgModel=x.imageModel,imgEffort=x.imageEffort
+   guard.current=()=>{const v=latest.current;if(v.data.current.id!==base.id||v.provider!==provider||v.model!==model||v.effort!==effort||v.imageProvider!==imageProvider||v.imageModel!==imgModel||v.imageEffort!==imgEffort)throw Error('프로젝트 또는 AI 제공자/모델이 바뀌었습니다. 다시 요청해 주세요.')}
+   progress('waiting','기존 작업실 보충 요청 대기')
+   try{
+    await waitUntil(c.signal,()=>!editorBusy(),Infinity)
+    const stage=document.querySelector('.dive-workshop [data-agent-state]')?.getAttribute('data-agent-state')||'existing_editor'
+    await drainCorrections(c.signal,{stage,description:'기존 작업실의 중단 상태를 검토합니다.',error:currentError()})
+    progress('done','보충 요청 검토 완료 · 기존 작업실 유지')
+   }catch(e){const msg=c.signal.aborted?'보충 요청을 중지했습니다. 기존 작업은 유지됩니다.':String((e as Error).message||e);progress(c.signal.aborted?'cancelled':'error',msg);append({role:'agent',text:msg})}
+   finally{if(controller.current===c){controller.current=null;guard.current=null};queue.current=[];setQueued(0);setCorrecting(false);setCorrectionReview(undefined);setHighlight(undefined)}
+   return
+  }
   const c=new AbortController();controller.current=c
-  const prev=question.current;question.current=''
+  const prev=question.current;question.current='';runInfo.current={goal:prompt}
   append({role:'user',text:prompt});setInput('');setPlan(undefined);setHighlight(undefined)
   progress('planning','목표 이해 및 실행 계획 작성 중…',0,0)
   try{
@@ -327,12 +452,14 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    guard.current=()=>{const now=latest.current;if(now.data.current.id!==base.id||now.provider!==provider||now.model!==model||now.effort!==effort||now.imageProvider!==imageProvider||now.imageModel!==imageModel||now.imageEffort!==imageEffort)throw Error('프로젝트 또는 AI 제공자/모델이 바뀌었습니다. 다시 요청해 주세요.')}
    const response=await json('dive/agent-plan',{...(await x.flush()),provider,model,effort,selected,imageProvider,restoredSheet,prompt,previous:prev||undefined},c.signal)
    if(latest.current.data.current!==base||latest.current.selected!==selected)throw Error('계획 작성 중 장면이나 선택이 변경되었습니다. 다시 요청해 주세요.')
-   const p=parseAgentPlan(response.plan);setPlan(p)
+   const p=parseAgentPlan(response.plan);setPlan(p);runInfo.current={goal:p.goal}
    append({role:'agent',text:p.goal+(p.answer?'\n'+p.answer:'')})
    let expectedSelection=selected
    for(const [i,step] of p.steps.entries()){
     c.signal.throwIfAborted()
     guard.current?.();if(latest.current.selected!==expectedSelection)throw Error('선택 레이어가 바뀌었습니다. 다시 요청해 주세요.')
+    runInfo.current.step=step
+    if(queue.current.length)await drainCorrections(c.signal,{stage:step.op,description:step.label,error:currentError()})
     progress('running',step.label,i,p.steps.length)
     if(step.op==='ask'){
      const remaining=(prompt+'\n질문: '+step.question).slice(-1200)
@@ -345,15 +472,24 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     guard.current?.();expectedSelection=latest.current.selected
     c.signal.throwIfAborted();progress('running',step.label+' · 완료',i+1,p.steps.length)
    }
+   if(queue.current.length)await drainCorrections(c.signal,{stage:'completed_steps',description:'원래 계획의 단계가 완료되었습니다.',error:currentError()})
    await latest.current.flush()
    progress('done',p.steps.length?'계획 실행 완료 · 장면 저장됨':'답변 완료',p.steps.length,p.steps.length)
    if(p.steps.length)append({role:'agent',text:'계획의 '+p.steps.length+'개 작업을 실제 편집기에 반영했습니다.'})
   }catch(e){
    const msg=c.signal.aborted?'Dive 작업을 중지했습니다. 이미 승인·적용한 편집은 유지되며 실행 취소할 수 있습니다.':String((e as Error).message||e)
    progress(c.signal.aborted?'cancelled':'error',msg);append({role:'agent',text:msg});setOpen(true)
+   if(!c.signal.aborted&&queue.current.length){
+    try{
+     await waitUntil(c.signal,()=>!editorBusy(),Infinity)
+     await drainCorrections(c.signal,{stage:'stopped_plan',description:'원래 계획이 중단되어 현재 작업실을 검토합니다.',error:msg})
+    }catch(err){if(!c.signal.aborted)append({role:'agent',text:'대기 중이던 보충 요청은 전송할 수 없었습니다: '+String((err as Error).message||err)})}
+    progress(c.signal.aborted?'cancelled':'error',c.signal.aborted?'보충 요청을 중지했습니다. 기존 작업은 유지됩니다.':msg)
+   }
+   if(!c.signal.aborted&&queue.current.length)append({role:'agent',text:'보충 설명 '+queue.current.length+'개는 전송되지 않았습니다. 현재 상태에서 다시 말씀해 주세요.'})
   }finally{
    if(controller.current===c){controller.current=null;guard.current=null}
-   setConfirmation(undefined);if(!question.current)setHighlight(undefined)
+   queue.current=[];setQueued(0);setCorrecting(false);setCorrectionReview(undefined);setConfirmation(undefined);if(!question.current)setHighlight(undefined)
   }
  }
  const working=status.kind==='planning'||status.kind==='running'||(status.kind==='waiting'&&active)
@@ -362,7 +498,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   <aside ref={panel} className={'dive-agent '+(open?'expanded':'collapsed')+(dragging?' dragging':'')} style={position?{left:position.left,top:position.top,transform:'none'}:undefined} aria-label="Dive 플로팅 채팅">
    <div className="dive-agent-heading" tabIndex={0} role="group" aria-label="Dive 창 위치 이동" title="제목 표시줄 드래그 또는 방향키로 이동 · Home 키로 위치 초기화" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd} onLostPointerCapture={dragEnd} onKeyDown={moveByKey}><GripVertical size={14} aria-hidden="true"/><WandSparkles size={16}/><strong>Dive</strong><span className={'dive-agent-badge '+(working&&status.kind!=='waiting'?'running':'')}>{status.kind==='waiting'?(active?'승인 대기':'입력 대기'):working?'활동 중':'대기'}</span><button type="button" aria-label={open?'Dive 채팅 접기':'Dive 채팅 펼치기'} onClick={()=>setOpen(!open)}>{open?<ChevronUp size={15}/>:<ChevronDown size={15}/>}</button></div>
    <div role="progressbar" aria-label="Dive 작업 진행도" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.kind==='planning'?undefined:percent} className={'dive-agent-progress '+(status.kind==='planning'?'indeterminate':'')}><span style={{width:(status.kind==='planning'?30:percent)+'%'}}/></div>
-   <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}<JobElapsed active={status.kind==='planning'||status.kind==='running'}/>{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
+   <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}{queued>0&&<small> · 보충 요청 {queued}개 대기</small>}<JobElapsed active={status.kind==='planning'||status.kind==='running'}/>{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
    {open&&<div className="dive-agent-body">
     <p className="dive-agent-account">{providerNames[s.provider]}{s.model?' · '+s.model:''} · 화면·이미지 파일은 계획 요청에 보내지 않습니다.</p>
     {!canPlan&&<p className="dive-agent-warn">CLI 연결에서 사용 가능한 대화 AI를 선택해 주세요.</p>}
@@ -371,8 +507,10 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
      {messages.map((m,i)=><div className={'dive-agent-message '+m.role} key={i}>{m.text}</div>)}
      {plan&&<details open={working}><summary>실행 계획 ({plan.steps.length})</summary><ol>{plan.steps.map((step,i)=><li key={i} className={i===status.index?'current':''}>{i<status.index?'✓ ':''}{step.label}</li>)}</ol></details>}
     </div>
-    {confirmation&&<div className="dive-agent-confirm"><p>{confirmation.text}</p>{confirmation.images&&<><small>{confirmation.images.time.toFixed(2)}초 · 기존/수정 포즈</small><div className="dive-agent-compare"><img alt="기존 포즈" src={'data:image/png;base64,'+confirmation.images.before}/><img alt="수정 포즈" src={'data:image/png;base64,'+confirmation.images.after}/></div></>}<div><button className="primary" data-agent-target="agent-approve" onClick={()=>decision.current?.(true)}>승인 · 진행</button><button onClick={()=>decision.current?.(false)}>거절</button></div></div>}
-    <form onSubmit={e=>{e.preventDefault();void run()}}><textarea data-agent-target="agent-input" aria-label="Dive 요청" maxLength={4000} value={input} disabled={active} onChange={e=>setInput(e.target.value)} placeholder="예: 눈을 내리게 하고 머리를 클릭하면 인사하도록 만들어줘"/><button aria-label="Dive 요청 보내기" disabled={!canPlan||active||!input.trim()} type="submit"><Send size={18}/></button></form>
+    {correctionReview&&<div className="dive-agent-confirm" aria-label="보충 수정 제안"><p>{correctionReview.answer}</p><p>변경 예정: {correctionReview.changed.join(', ')}</p><details><summary>기존·수정 계획 비교</summary><pre>{correctionReview.before}</pre><pre>{correctionReview.after}</pre></details><div><button className="primary" data-agent-target="intervention-approve" onClick={()=>correctionDecision.current?.(true)}>수정안 승인</button><button onClick={()=>correctionDecision.current?.(false)}>수정안 거절</button></div></div>}
+    {confirmation&&<div className="dive-agent-confirm"><p>{confirmation.text}</p>{confirmation.images&&<><small>{confirmation.images.time.toFixed(2)}초 · 기존/수정 포즈</small><div className="dive-agent-compare"><img alt="기존 포즈" src={'data:image/png;base64,'+confirmation.images.before}/><img alt="수정 포즈" src={'data:image/png;base64,'+confirmation.images.after}/></div></>}<div><button className="primary" data-agent-target="agent-approve" disabled={correcting||queued>0} onClick={()=>decision.current?.(true)}>승인 · 진행</button><button disabled={correcting||queued>0} onClick={()=>decision.current?.(false)}>거절</button></div></div>}
+    <form onSubmit={e=>{e.preventDefault();void run()}}><textarea data-agent-target="agent-input" aria-label="Dive 요청" maxLength={4000} value={input} onChange={e=>setInput(e.target.value)} placeholder={active?"진행 중 추가 설명이나 막힌 부분을 말해 주세요":"예: 눈을 내리게 하고 머리를 클릭하면 인사하도록 만들어줘"}/><button aria-label="Dive 요청 보내기" disabled={!canPlan||queued>=maxInterventions||!input.trim()} type="submit"><Send size={18}/></button></form>
+    {active&&<p className="dive-agent-account">{correcting?'보충 설명을 우선 검토합니다.':queued?'현재 AI 요청을 마친 뒤 보충 설명부터 처리합니다.':'작업 중에도 채팅을 보낼 수 있습니다.'} 이미지 파일은 보충 요청으로 전송하지 않습니다.</p>}
    </div>}
   </aside>
   {highlight&&<Arrow id={highlight}/>}

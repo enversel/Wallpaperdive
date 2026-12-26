@@ -39,3 +39,27 @@ export function parseAgentPlan(raw:unknown):AgentPlan {
  if(question!==-1&&question!==p.steps.length-1)throw Error('질문 이후 자동 실행 단계는 허용하지 않습니다.')
  return p
 }
+
+// Interventions are deliberately narrower than a normal production plan. A
+// mid-job response can explain the blockage or propose a replacement of the
+// currently staged assembly plan; it cannot replay prior jobs or click UI.
+import {assemblyPlan,validateAssembly,type Component} from './assembly'
+const component=z.strictObject({id:z.int().min(1).max(512),box:z.strictObject({x:z.int().min(0).max(4095),y:z.int().min(0).max(4095),width:z.int().min(1).max(4096),height:z.int().min(1).max(4096)}),pixels:z.int().positive().max(12_000_000)})
+export const interventionSnapshot=z.strictObject({
+ source:hash,job:uid,
+ // Incomplete manual drafts are useful diagnostic data. The result, in
+ // contrast, must pass the full schema and component ownership checks.
+ plan:z.unknown().refine(v=>!!v&&typeof v==='object'&&!Array.isArray(v)&&JSON.stringify(v).length<=100_000),
+ components:z.array(component).min(2).max(512).refine(v=>new Set(v.map(c=>c.id)).size===v.length),
+})
+export const interventionResponse=z.strictObject({
+ answer:z.string().trim().min(1).max(2000),
+ correction:z.strictObject({kind:z.literal('assembly_plan'),plan:assemblyPlan}).nullable(),
+})
+export type InterventionResponse=z.infer<typeof interventionResponse>
+/** Shared validation of corrective plans using inventory metadata only. The
+ * actual sheet bytes and ownership are checked again by the prepare endpoint. */
+export function validatedCorrection(raw:unknown,components:Component[],width:number,height:number){
+ const inventory={width:Math.max(...components.map(c=>c.box.x+c.box.width)),height:Math.max(...components.map(c=>c.box.y+c.box.height)),components,labels:new Uint16Array(0)}
+ return validateAssembly(raw,inventory,width,height).plan
+}
