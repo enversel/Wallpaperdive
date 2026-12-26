@@ -441,7 +441,7 @@ M0–M1을 수동 예제로 먼저 완성하여 AI 이용 한도와 무관하게
 - 설계 브랜치: `Dive` (대소문자 유지)
 - 출발점: `codex/parts-idle` / `49c940ff6cbf5dcd62cd5dea15bc0a3e61832598` (2026-12-26).
 - 가정: 해당 브랜치의 기존 기능이 Windows에서 정상 동작한다. 이 문서는 **계획·분석·설계**이며, 구현 완료나 실제 Codex ImageGen 및 Wallpaper Engine 호환성 검증의 대체 증거가 아니다.
-- 기본 제작 방식: 사용자 개인 Codex CLI 계정 + 비전 분석 + 승인된 ImageGen 복원 + 경량 로컬 이미지 처리 + OpenBone. **See-through의 연구 아이디어를 적용하되 모델/코드/가중치 자체를 설치·호출·복제하지 않는다.** 원격 See-through 제공자 연동은 이번 범위에 포함하지 않는다.
+- 기본 제작 방식: **사용자가 선택한 AI 대화·비전 제공자 + 독립적으로 선택한 이미지 생성/편집 제공자 + 경량 로컬 이미지 처리 + OpenBone**. Codex CLI 구독 ImageGen은 첫 번째 검증 경로일 뿐 필수 설치/계정/런타임 의존성이 아니다. Claude Code, Gemini CLI, Grok CLI, Cursor CLI, Antigravity CLI 및 수동 파일 경로를 동등한 계약으로 지원한다 (§18.9). **See-through의 연구 아이디어를 적용하되 모델/코드/가중치 자체를 설치·호출·복제하지 않는다.** 원격 See-through 제공자 연동은 이번 범위에 포함하지 않는다.
 - OpenBone 분석 기준: [v0.6.0](https://github.com/UXCentury/open-bone/releases/tag/v0.6.0), 커밋 `48b0e553fef99fb4eda8daa31837fc717ec3b164`. 작업 시 최신 보안 상태 확인 후 버전 고정; 이 문서의 기능·API는 해당 태그를 기준으로 검토하였다.
 - 기존 README, main, `codex/parts-idle`, 수동 편집 및 기존 프로젝트/내보내기 유지. 본 절은 PART IV의 미래 리깅·제작 자동화 방향을 확장하며 이전 실기 기록을 수정하지 않는다.
 
@@ -464,16 +464,16 @@ M0–M1을 수동 예제로 먼저 완성하여 AI 이용 한도와 무관하게
 원칙:
 - AI는 원본/프로젝트를 읽고 제한된 **작업 명령과 구조화된 제안**을 통해 편집한다. 사용자 화면 자체의 커서를 조작할 필요가 없다. Playwright는 브라우저 테스트 및 평가에만 사용한다.
 - 현재의 수동 편집, 저장·되돌리기, 6개 탭을 없애고 새 편집기로 교체하지 않는다. OpenBone을 제작 도구/렌더러로 통합하되 Wallpaperdive가 최상위 프로젝트 상태와 사용자 경험을 소유한다.
-- 목표는 공개적으로 사용할 수 있는 MIT 제작 도구, 로컬 서버 기반 UI, 최종 월페이퍼는 완전 오프라인. 온라인 AI 호출은 제작 중에만 필요할 수 있다. 별도 API 키/유료 모델을 요구하지 않는 Codex 경로를 우선 검증하되, 계정 한도와 이미지 생성 capability를 정확히 표시한다.
+- 목표는 공개적으로 사용할 수 있는 MIT 제작 도구, 로컬 서버 기반 UI, 최종 월페이퍼는 완전 오프라인. 온라인 AI 호출은 제작 중에만 필요할 수 있다. 별도 API 키/유료 모델을 요구하지 않는 Codex 경로를 먼저 실기로 검증하되, Codex 미설치 사용자의 기능/라이선스를 제한하지 않는다. 계정별 한도·과금 및 비전/이미지 생성·참조 편집 capability를 정확히 표시한다.
 - 초기는 **정면의 한 캐릭터, 겹치지 않는 선명한 부위, 제한된 Idle·눈 깜빡임·클릭 반응**. 전신·복잡한 가림·회전·다수 캐릭터·자동 대사·자유로운 모션은 별도 난이도이며 1차 보장하지 않는다. SDK의 기능 존재와 AI 생성 품질을 구별한다.
 
 ### 16.2 단계 및 완료 정의
 
 | 단계 | 구현 목표 | 다음 단계로 넘어갈 기준 |
 | --- | --- | --- |
-| D0 기준 고정 | 기존 Windows 기능/구독 ImageGen 확인, OpenBone 고정 버전·라이선스·상태 머신·렌더러 스파이크 | Windows에서 실제 Codex 요청으로 PNG 한 장 성공 또는 명확한 미지원 판정; OpenBone은 자체 제작 3파트 모델로 독립 렌더/HTML 확인. 미지원 시 수동 가져오기 경로로 개발하되 구독 기능 완료 표시 금지 |
-| D1 분석·분절 | 비전 JSON 계획, 원본 픽셀 보존 마스크, 레이어 순서·좌표·QC | 고정 테스트 아트의 5~8 파트 분리, 합성 비교, 경계/픽셀 보전. 불완전 분절은 수동 편집 가능 |
-| D2 복원 | ImageGen으로 occlusion 영역 및 필요 표정 복원, 로컬 등록·정합·승인 | 원본 보이는 픽셀 보존, 빈틈·겹침 검사, 실패 시 원본/직전 승인본 유지 |
+| D0 기준 고정 | 기존 Windows 기능/구독 ImageGen 확인, 다중 제공자 계약·OpenBone 고정 버전/라이선스/스모크 | Codex PNG 한 장 성공 또는 명확한 미지원 판정; 6개 CLI 등록/인증/작업 capability mock, Codex 미설치 상태에서 수동 테스트; OpenBone 자체 제작 3파트 모델 독립 렌더/HTML 확인. Codex 실기실패가 나머지 경로를 막지 않음 |
+| D1 분석·분절 | 제공자 중립 비전 JSON 계획, 원본 픽셀 보존 마스크, 레이어 순서·좌표·QC | 고정 테스트 아트의 5~8 파트 분리, 합성 비교, 경계/픽셀 보전. 같은 fixture 결과를 다른 CLI/비전 mock 및 수동 입력으로 처리. 불완전 분절은 수동 편집 가능 |
+| D2 복원 | 선택한 독립 이미지 편집 도구로 occlusion 영역 및 필요 표정 복원, 로컬 등록·정합·승인 | 원본 보이는 픽셀 보존, 빈틈·겹침 검사, 실패 시 원본/직전 승인본 유지. Codex가 없어도 참조 편집 제공자 또는 수동 복원 PNG를 받아 동일 검증 |
 | D3 OpenBone | 투명 PNG를 뼈대·가중 메쉬·관절·Idle로 변환, 내장 프리뷰·수동 수정 | auto_rig dryRun/경고, 고정 포즈와 움직임 검증, 닫힌 루프 및 원본 일치, Save/Load/Undo |
 | D4 상호작용 | Idle, Blink, Hover, ClickReaction, Return; 입력/전이와 장면 효과 | headless 상태 머신 시뮬레이션과 실제 포인터 E2E, 중복 입력 디바운스, 전이 복귀/실패 검증 |
 | D5 통합 내보내기 | OpenBone 독립 HTML 검증 후 Wallpaperdive 오프라인 런타임으로 합성; FPS·pause·속성·반응 지원 | 실제 Wallpaper Engine의 1920×1080/2560×1080에서 좌표 정합·독립 실행·일시정지·장시간 성능 통과 |
@@ -495,11 +495,11 @@ M0–M1을 수동 예제로 먼저 완성하여 AI 이용 한도와 무관하게
 [See-through 논문/프로젝트](https://github.com/shitagaki-lab/see-through), [논문 DOI](https://doi.org/10.1145/3799902.3811209). 원본 일러스트 한 장에서 투명 레이어 생성용 확산 모델과 깊이 추정 모델을 함께 사용하여 가려진 영역을 생성하고 레이어의 앞뒤 관계를 추정한다. 핵심은 단순 배경 제거가 아니라 의미 분절·가려진 부분의 추정 복원·합성 순서를 한번에 고려하는 것이다. **이는 연구 방법 참고이며 해당 모델의 성능을 그대로 얻는다는 의미가 아니다.** 자체 신경망 학습이나 CUDA 추론은 이번 설계의 요구사항이 아니다.
 
 우리의 독립 방식 B:
-- Codex의 비전 이해를 통해 의미 라벨/마스크 초안/관절/pivot/가림 관계를 구조적으로 계획.
+- 사용자가 선택한 비전 지원 AI 제공자로 의미 라벨/마스크 초안/관절/pivot/가림 관계를 구조적으로 계획한다. 동일한 PartPlan JSON이 검증되면 어떤 제공자에서 왔든 처리 결과가 동일해야 한다.
 - 원본 RGBA에서 보이는 부분을 마스크 기반으로 추출. 원본에 존재하지 않는 부분에 한하여 생성 지원 도구 사용.
 - 윤곽·겹침·중심·색·스케일을 로컬에서 측정하고, 원본에 정합한 뒤 사용자 승인. 생성 결과를 복원 대상 영역으로 제한.
 - 추정 깊이는 실제 3D 깊이 지도가 아니라 명시적 앞뒤 관계 그래프와 z-order로 표현한다. 가림 관계가 부위에 따라 바뀌면 한 부위를 여러 슬롯/마스크로 분리하거나 수동 승인 요청.
-- 선택한 Codex 기능으로 생성이 안 되면 이미 분리된 에셋/사용자 편집을 사용한다. ImageGen이 정확한 RGBA·좌표·마스크·PSD·다중 레이어 출력·시드 고정을 지원한다고 가정하지 않는다. 기존 `productionTurn`은 1회 도구 결과만 받으므로 조정은 승인된 여러 개별 작업으로 모델링한다.
+- 선택한 생성/편집 제공자가 복원을 지원하지 않으면 사용자가 별도의 지원 제공자를 선택하거나 이미 분리된 에셋/수동 보정을 사용한다. 어느 이미지 모델도 정확한 RGBA·좌표·마스크·PSD·다중 레이어 출력·시드 고정을 당연히 지원한다고 가정하지 않는다. 기존 Codex `productionTurn`은 1회 도구 결과만 받으므로 해당 adapter에서 승인된 여러 개별 작업으로 모델링한다.
 - 로컬에서는 Sharp/경량 연산만 사용 (PNG 처리, 분석 결과 검증, 좌표/마스크 정합, atlas). 보이는 픽셀을 생성으로 지워버리지 않는다. 서비스 이용량/신뢰도 및 외부 전송 범위를 사용자가 통제한다.
 
 라이선스 분석: [Apache License §4](https://apache.org/licenses/LICENSE-2.0.html) 조건을 이행하면 Apache 코드와 MIT 코드의 합법적 공동 배포는 가능하지만 원본 Apache 저작권, 라이선스 전문, 변경 표시, 존재하는 NOTICE를 지워서는 안 된다. 실제 See-through [LayerDiff/Marigold 모델 가중치 별도 조건](https://github.com/shitagaki-lab/see-through/issues/43)은 기반 모델의 Open RAIL 계열 사용 제한도 포함한다. 이번 B 구현은 See-through 코드를 가져오지 않고 모델 가중치도 사용하지 않음으로써 해당 종속성·서비스 이용약관을 피하고, 연구 출처는 README 또는 문서에서 명시한다. 훗날 실제 모델 연동 시 모델별 조건을 다시 확인하고 사용 제한을 구현한다.
@@ -537,7 +537,9 @@ flowchart TD
  U[사용자: 이미지·참조·설명] --> UI[Wallpaperdive 6개 탭 / AI 도우미]
  UI --> S[로컬 Node 서버 / 권한 있는 프로젝트 관리]
  S --> J[작업 오케스트레이터 / 제한된 상태와 예산]
- J --> C[Codex CLI app-server: 비전 계획 / 사용 승인된 ImageGen]
+ J --> C[Provider Registry: 선택된 대화·비전 adapter]
+ J --> I[Image Provider Registry: 선택된 생성·참조 편집 adapter 또는 파일 가져오기]
+ I --> V
  C --> V[제안 스키마 및 생성 파일 검증]
  V --> P[Sharp 마스크·좌표 정합 / 원본 보존]
  P --> QA[재합성·가림 복원 시각 검수 / 승인]
@@ -550,7 +552,7 @@ flowchart TD
 ```
 
 - 제안 구조와 오퍼레이션은 사용자 의도 및 프로젝트 revision에 묶는다. UI에서 "AI에 전송"은 계획 세우기; 생성, 유료 한도 사용, 복원, 최종 반영 단계는 범위 및 예산을 표시한 승인 UX로 통제한다. 일괄 승인된 작업은 정해진 횟수 안에서 자동 실행하고 예산 확대·다른 파일/제공자 전송은 추가 승인.
-- 작업 모드: 기존 `propose` (설정값·효과), `analyze` (비전 JSON, 읽기 전용), `restorePart` (계정 capability에 따른 특정 참조 ImageGen), `rigPlan` (선언적 op 후보), `validatePreview` (프레임 비교/정량 검증). 실제 실행은 host에서 관리하고 모델이 자의적으로 쉘·네트워크·파일·권한·업로드를 호출하지 못하게 한다.
+- 작업 모드: 기존 `propose` (설정값·효과), `analyze` (비전 JSON, 읽기 전용), `restorePart` (별도 선택된 이미지 제공자의 참조·편집 capability 또는 수동 PNG import), `rigPlan` (선언적 op 후보), `validatePreview` (프레임 비교/정량 검증). 실제 실행은 host에서 관리하고 모델이 자의적으로 쉘·네트워크·파일·권한·업로드를 호출하지 못하게 한다.
 - 상태: Idle → Analyzing → PlanReview → Separating → RepairReview → Restoring → AssetReview → Rigging → RigReview → MotionReview → Validating → ReadyToApply → Applied → Exported. Cancelled/Failed는 기존 승인 데이터를 유지. 앵커·작업이 달라지면 파생 캐시만 무효화하고 승인본 다시 저장 금지.
 - 작업별 jobId, projectId, baseRevision, sourceHash, provider/model/effort, 각 stage의 input/output digest, 명시적 참조 ID, 취소 토큰, 계획/결과/승인 기록. 프로젝트 별 순차 적용, 서로 다른 프로젝트는 동시 작업 허용량 제한. 작업 중 프로젝트가 변경되면 저장을 막고 rebase/review 요청. 중간 생성물을 프로젝트에 자동 삽입하지 않는다.
 
@@ -566,17 +568,17 @@ flowchart TD
 - 저장소는 기존 사용자별 로컬 프로젝트 보안 규칙 안에서 콘텐츠 주소 지정된 원본/파생 PNG, 모델 JSON, 선언적 명령 및 제한된 manifest를 보존. 원본/수정본/임시본은 별개; 승인만 atomic save되어 undo/redo의 한 논리적 트랜잭션이 된다. 백업·복원·정리(삭제 전 참조 카운트)에서 캐릭터, 텍스처, 생성 기록까지 round trip. 외부 코드나 path를 참조하지 않는다.
 - `.obone`는 독립 프로젝트/검증 결과를 저장용으로 고려(대용량 data URI 중복 지양). 리소스는 승인된 내부 ID → 로컬 상대 경로 매핑만. `.obonb`와 다중 해상도 atlas는 D5 후 선택. `loadJson` 성격의 이름/클립/상태 매핑은 자체 선언적 RigManifest로 대체.
 
-### 18.3 Codex 비전 분절과 가림 복원
+### 18.3 제공자 중립 비전 분절과 가림 복원 (Codex 우선 검증)
 
 1. **사전 검사**: 원본 파일 signature, 압축/픽셀·프레임·EXIF 방향, alpha, 네이티브 크기 및 반투명성. 무거운 원본은 분석용 프리뷰를 만들되 원본에 마스크를 투영할 변환을 기록. 출력은 정지 RGBA PNG. 출처·사용 허락 명시 및 원본/파생의 권리·생성 기록 유지.
 2. **분할 계획**: 제공자에게 선택한 이미지와 사용자 요청, 엄격 JSON schema만 전달. 의미 부위 이름(영문 표준 role + 현지화 표시명)을 매핑: front/back hair, face, eye_L/R, brow_L/R, mouth, neck/chest, torso, sleeves/upper-arm/forearm/hand, hips, skirt/legs/boots, tail sections, accessories 등; 실제 보이고 움직일 파트만. 필요 없는 부위 생성 금지. 모브/소품은 기본 분리 또는 투명화만. 레퍼런스는 사용자 허용 범위 내, 다른 작품의 에셋 복제·무단 배포 금지.
 3. **마스크 추출**: 비전 폴리곤은 예측이므로 원본 알파·경계·연결성으로 refine, 되도록 pixel-exact 분리. 중복·틈·면적·경계 검사. 빈틈은 임의 삭제/채색하지 않고 마스크 미리보기에서 보정. 모든 원본 visible pixel의 owner를 일관된 순서로 지정하며 부분 알파는 보존. 품질 판단을 보이는 영역과 추정 영역으로 분리. 색이 같다고 내부나 다른 부위를 날리지 말 것.
 4. **가림 보정**: 부위 전체 모습은 추정값. 머리카락 아래 얼굴, 꼬리 뒤 옷, 눈꺼풀 닫힘 등 실제 애니메이션에 필요한 숨은 영역만 repairMask로 지정. 이미지 모델에 원본, 참조된 부위, 복원 의도, 좌표 기준/크기 및 가려진 영역을 요청한다. 이미지 반환 시 같은 위치/해상도를 보장하지 않으므로 자동 합성 전에 crop/affine 정합, 특징점·윤곽·색 비교. 지원 없는 진짜 mask-edit는 흉내 내지 않는다. 결과에서 승인한 복원 마스크 부분만 클리핑하여 사용; 원본에서 보였던 part 영역 픽셀은 원본에서 다시 복사/고정. 원본에 없는 내용은 '추정 복원' 시각 표시. 이상 결과는 재시도 또는 수동 수정.
-5. **복원 장수 및 예산**: 기존 생산 경로는 1회 ImageGen에 검증된 PNG 하나만 수신. 편의상 1차는 최소 파트(앞머리/뒤머리/얼굴/눈·입/몸/장식·꼬리)로 시작하고 사용자가 승인한 장수 안에서 부위별 또는 규칙적인 parts sheet로 작업. 생성물이 시트라면 각각 경계/알파·원점 분리 가능 여부 확인. 잘렸거나 겹치는 시트, 다른 그림으로 변형된 결과, 전체 재그림은 실패. 기본 권고 1회 원본당 1~3회 복원 (정확한 장수·모델·한도 정보를 사전에 표시하며 실제 가격/토큰 미확정이면 숫자를 만들어내지 않음). 추가 요청 승인 없이 무한 재시도 금지.
+5. **복원 장수 및 예산**: 공통 생산 경로는 승인 범위 내의 작업 단위마다 검증된 이미지 출력을 수신하며 Codex 첫 구현은 한 요청 한 PNG로 제한. 편의상 1차는 최소 파트(앞머리/뒤머리/얼굴/눈·입/몸/장식·꼬리)로 시작하고 사용자가 승인한 장수 안에서 부위별 또는 규칙적인 parts sheet로 작업. 생성물이 시트라면 각각 경계/알파·원점 분리 가능 여부 확인. 잘렸거나 겹치는 시트, 다른 그림으로 변형된 결과, 전체 재그림은 실패. 기본 권고 1회 원본당 1~3회 복원 (정확한 장수·모델·한도 정보를 사전에 표시하며 실제 가격/토큰 미확정이면 숫자를 만들어내지 않음). 추가 요청 승인 없이 무한 재시도 금지.
 6. **정합과 시각 검사**: 원본 pose로 PNG 합성, 원본→재합성 overlay/difference map, visible alpha ownership, 선택 파트 마스크/audit. 표준 fixture의 불투명 visible 픽셀 RGBA 정확 일치율 100% 목표(생성 영역·반투명 합성 제외), 원본 silhouette IoU >= 0.98 목표, 눈/손/머리 등 중요 부분의 체크리스트 및 사용자 승인 유지. 자동 수치 통과가 자연스러운 모션을 보장하지 않는다. 새 그림이 결정적으로 다르면 재작업.
 7. **승인**: 사용자가 원본-파생/메쉬 프리뷰와 추정 영역 UI를 비교 확인; approve/reject, 특정 파트 재생성/수동 브러시 또는 다각형 편집. 파트가 등록된 후에도 원본은 참조 가능한 상태로 보존.
 
-Codex 통합 참고: [공식 Codex app-server 통합](https://developers.openai.com/blog/codex-as-a-platform), [Sign in with ChatGPT preview 제한](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), [Iki의 개발자 공개 워크플로](https://github.com/zeikar/iki). 기존 CLI 로그인/공식 기능 검증 과정을 존중한다. 공식 SIWC preview 경로에는 이미지 생성 미지원 제한이 있으므로 이 경로와 설치된 Codex CLI 자체 ImageGen 지원을 혼동하지 않는다. D0 실제 Windows 실행 성공 전 어느 경로도 확정 기능으로 취급하지 않으며, 미지원일 때 파일 가져오기를 제공한다. 토큰 추출/숨은 엔드포인트/계정 한도 우회/전체 권한 모드 금지.
+Codex 통합 참고: [공식 Codex app-server 통합](https://developers.openai.com/blog/codex-as-a-platform), [Sign in with ChatGPT preview 제한](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), [Iki의 개발자 공개 워크플로](https://github.com/zeikar/iki). 기존 CLI 로그인/공식 기능 검증 과정을 존중한다. 공식 SIWC preview 경로에는 이미지 생성 미지원 제한이 있으므로 이 경로와 설치된 Codex CLI 자체 ImageGen 지원을 혼동하지 않는다. D0 실제 Windows 실행 성공 전 해당 Codex 경로를 확정 기능으로 취급하지 않는다. 다른 제공자는 각자의 공식 헤드리스/이미지 입력·출력/인증 계약을 실기에서 검증하며, Codex 자체에 종속시키지 않는다. 미지원 단계에서는 독립 제공자 선택 또는 수동 파일 가져오기를 제공한다. 토큰 추출/숨은 엔드포인트/계정 한도 우회/전체 권한 모드 금지.
 
 ### 18.4 OpenBone 통합 어댑터 및 리깅·모션
 
@@ -622,7 +624,7 @@ OpenBone `export_file`의 `format: web`, `singleFile: true`는 캐릭터 단독 
 
 ### 18.7 화면 흐름과 수동·AI 공동 편집
 
-- CLI 연결: 기존 로그인 모델/추론 선택 및 진단. "분절 분석", "ImageGen 복원", "OpenBone 실행" capability 상태를 각각 미확인/준비/미지원/실패/완료로 표시. 요청 아티팩트 수/예상 생성 횟수 및 승인.
+- CLI 연결: 기존 로그인 모델/추론 선택 및 진단. "분절 분석", "이미지 생성", "참조 기반 복원", "OpenBone 실행" capability 상태를 각각 미확인/준비/미지원/실패/완료로 표시. 요청 아티팩트 수/예상 생성 횟수 및 승인.
 - 이미지·에셋: 원본/마스크/파츠/복원 비교 탭, 앞뒤 순서 조정, mask preview, 파트 재생성, source-visible/estimated badges, 원본 복구, 선택 파트 승인. 캐릭터와 모브/배경·이펙트 분리. 기존 파일 가져오기 유지.
 - 애니메이션: 기존 레이어 키프레임 UI와 분리된 캐릭터 편집 모드(뼈대·메쉬 오버레이, 관절/pivot 및 가중치 선택, 타임라인, 이전·다음 pose 비교, Play/Step, 자동/수동 선택). OpenBone draft를 하나의 rig 그룹으로 승인. 부위 편집이 변경되면 이전 animation revision을 보존하고 필요한 경우 retarget/revalidate.
 - 상호작용: 상태 그래프와 클릭 영역/툴팁, Idle, Hover, Reaction, Recover, 테스트 트리거 및 simulator 로그, cooldown/전이 시간, mouse follow sensitivity.
@@ -636,10 +638,24 @@ OpenBone `export_file`의 `format: web`, `singleFile: true`는 캐릭터 단독 
 **라이선스 정리**: MIT Wallpaperdive 및 OpenBone 고지/라이선스 유지(원본 OpenBone 코드 포함 시 copyright 및 MIT 원문, 의존성 SPDX/sbom와 이미지·폰트·오디오 개별 라이선스). See-through 연구 출처 표기, 코드와 모델 미포함. AI 출력과 사용자가 준 캐릭터 IP 권리를 별도로 판단하고 Workshop 가이드 준수. 공식 Spine/Cubism SDK·모델·예제 에셋 배포 없음. 버전 고정, lockfile, npm integrity 및 릴리스·보안 검토. 자동 설치가 필요하면 설명하고 사용자 승인. 
 **실제 검증 항목** (CI는 구독 한도 사용 금지; mock/자체 제작 fixture로 테스트):
 - D0: 49c940f 기준 `npm.cmd ci`, `npm.cmd run build`, `npm.cmd test` 12/12 기대, `npm.cmd run e2e`; 서버 start.bat/실기 및 구독 ImageGen 단일 이미지로 확인. 실패한 경우 로그·모델/환경 상태 분리, 기존 기능 비교 후 수정은 별도 커밋. OpenBone 고정 버전 unit, 렌더, native dependency, 최소 3 파트 독립 HTML 및 직접 runtime 렌더 검증.
-- D1/D2: 마스크 rasterization/alpha/visible 픽셀/부모 관계/crop mapping/가림 graph, 선명/반투명/애니/픽셀아트 fixture, 생성 파일 및 잘못된 참조/링크/크기/작업 만료/취소/반복 승인/충돌/revision 실패. 원본 재합성 점수와 프레임 QA 기록. 실제 AI 1~3회는 사용자 승인 및 로컬 account usage 확인; 모의 데이터 테스트만 성공하면 실기 성공으로 표시하지 않음.
+- D1/D2: 마스크 rasterization/alpha/visible 픽셀/부모 관계/crop mapping/가림 graph, 선명/반투명/애니/픽셀아트 fixture, 생성 파일 및 잘못된 참조/링크/크기/작업 만료/취소/반복 승인/충돌/revision 실패. 원본 재합성 점수와 프레임 QA 기록. 실제 AI 1~3회는 사용자가 선택한 제공자의 한도·과금 및 외부 전송 승인 확인; 모의 데이터 테스트만 성공하면 실기 성공으로 표시하지 않음.
 - D3: bone tree, weight sum, mesh indices/UV/IK constraints, y-down→y-up→screen round-trip, `auto_rig` dryRun/잘못된 이름·누락·가림 실패, render sample frames, loop seam, 임의 JSON/잘못된 animation/asset ref, undo/redo/snapshot/backup/restore.
 - D4: Idle→Hover→React→Recover→Idle/Hover 전이 및 repeated clicks/exit during react/cooldown, gaze clamp, 중립 포즈/눈깜빡임/의상 물리. `simulate_state_machine`와 실제 브라우저 클릭/좌표 확인. OpenBone과 기존 씬 효과 중복 이벤트 방지.
 - D5: 기존 수동 project v1 regression, AI rig가 포함된 프로젝트 저장/불러오기/다른 프로젝트/내보내기 취소. 독립 HTML 및 최종 전용 폴더를 서버 종료한 뒤 offline Chromium/Edge `file://`로 확인. 모든 asset 요청 local only(토큰/CLI/MCP 미포함), FPS 15/30/60 제한 측정, pause/resume 후 time gap·CPU/GPU/audio 동작 검증. 1920×1080·2560×1080 및 4K 테스트, 창 크기 변경과 DPR, 멀티 모니터, 숨김 탭/화면 멈춤, WebGL loss; 메모리/프레임/CPU/GPU를 고정 장면으로 baseline 대비 적어도 30분 측정. 30fps 목표에서 일시정지 중 업데이트·입력·오디오 중단 및, 사용 가능한 Windows 환경에서 실 Wallpaper Engine Editor/Apply로 테스트. 수치는 실제 측정값만 기록.
 - D6: 별도 승인된 대형/다캐릭터/고급 효과 테스트. 복잡한 single image로부터 논문/수동 리거 수준의 완전 자동 결과를 보장하지 않는다.
 
-**게이트**: 사용자에게 D0~D5의 증거(원본 비교 이미지, 프레임 미리보기, 테스트표, 실패/미지원 목록, 내보내기 검증)를 전달한다. Windows 테스트 및 실제 Wallpaper Engine 적용 확인 전 main merge·배포 요청 없음. 본 설계 브랜치는 우선 `PLANS.md`만 변경하며, 후속 구현자는 milestone별 별도 commit과 검증을 수행한다.
+
+### 18.9 다중 CLI 및 독립 이미지 제공자 — Codex 없는 사용자도 동일 제작 경험 (필수)
+
+**기준 코드의 현재 상태**: `apps/server/providers.ts`의 `detect()`는 Codex 인증/카탈로그를 확인하고 `claude`, `gemini`, `grok`, `cursor-agent`, `agy`의 경로 존재만 검사한다. 실제 `request.provider`는 `codex|mock`이고 `productionTurn`은 Codex 로그인 및 app-server 기능에 고정된다. `apps/server/images.ts`의 `imageRequest.provider`는 `codex|api`이다. `api`는 현재 OpenAI 텍스트→이미지 생성만 호출하며 참조 첨부 0개·1536×1024 제약이 있다. 따라서 현 시점 다른 CLI로 실제 대화/분절·복원까지 된다는 뜻이 아니다. 이전 문서의 "6종 연결"은 목표이며 미구현 부분을 이 설계의 필수 작업으로 승격한다.
+
+**공통 제공자 등록 구조** (후속 구현의 필수 계약, 아래 이름은 제안):
+- `ConversationProvider`/ `VisionProvider` registry: `codex`, `claude`, `gemini`, `grok`, `cursor`, `antigravity`, `mock`, 필요시 사용자 선택의 공식 직접 API adapter. 각 ID의 `detect`, `authenticateStatus`, `capabilities`, `listModels`, `listEfforts`, `chat`, `analyzeImage`, `proposeRigOps`, `cancel`. 이미지 입력 미지원 모델은 텍스트 계획만 가능하고 비전 분석은 독립 모델/수동 계획에 연결. 모델·추론 카탈로그 및 인증 상태를 global Codex 변수에 저장하지 않고 provider+account/session별로 격리. provider의 오류/중지/재인증 상태 역시 서로 영향 없음. API/CLI 연결법과 계정 이름은 사용자 선택을 유지. CLI 미지원·미설치 모델은 자동 전환하지 않는다.
+- `ImageProvider` registry: `codex-imagegen`(구독 경로 실제 확인), `openai-images-api`(별도 키, 현재는 텍스트→이미지; 복원에는 공식 이미지 edit adapter 추가 필요), `gemini-images-api`(별도 키 및 지원되는 생성/참조 편집 API 실제 검증 필요), 향후 CLI native image generation adapter(공식 기능과 권한 확인 시), `manual-import`(기존 PNG/PSD/파트 파일 등록). 다른 이미지 API는 공식 문서·자격증명·제한·실제 파일 응답 검증 후 추가. 사용자 선택 없는 자동 호출·Gemini 또는 유료 API로 몰래 대체 금지. API 키 저장/로그/네트워크 전송 관련 기존 지침 그대로 적용. Local GPU 확산 모델 없이 실행하는 방식 B를 유지.
+- 단계별 `ProviderCapability`: authInstalled/authenticated, executionMode, text, imageInput, structuredOutput, nativeImageGenerate, referenceImageEdit, trueMaskEdit, transparentOutput, maxAttachments/bytes, resolutionOptions, modelCatalog, effortOptions, streaming, cancellation, usageReporting, source/version/lastVerified. 각 기능 상태는 `unknown / unavailable / ready / error`; 텍스트 대화 가능을 이미지 생성 성공으로 혼동 금지. `mock`은 모의 테스트 상태만, 수동 모드는 외부 AI 비용 0. 텍스트 JSON을 생성할 수 있어도 실제 이미지 볼 수 있거나 편집 가능하다고 간주하지 않는다.
+- 작업 계획 및 결과는 자체 타입 `PlanRequest -> PartPlan / RigOpsProposal`, `ImageEditRequest -> VerifiedImageArtifact`, `RepairRequest`, `Provenance`를 사용. 모든 adapter 결과는 동일 Zod schema/콘텐츠 해시/좌표·마스크 검증 및 승인 이벤트를 통과해야 함. 기존 `provenance.provider`의 codex|api 하드코딩을 버전 호환 마이그레이션하여 providerId, 작업 목적, model, effort, account 유형(비민감), input/output digest, 비용 형태를 저장(토큰/계정 키/개인 정보 금지). **OpenBone·이미지 보정·export는 provider 인증 상태에 종속되지 않는다.** 생성 결과와 승인된 asset을 섞어 쓰되 provenance는 개별 보존.
+- 도우미에서 "대화·분석 AI"와 "이미지 생성·복원 AI"를 별도 드롭다운으로 선택. 예시: **Claude Code(분석/계획) + Gemini 이미지 API(그림·복원) + OpenBone(리깅)**, **Gemini CLI(분석) + OpenAI Images API(참조 edit 지원 검증 후) + OpenBone**, **Grok/Cursor/Antigravity의 텍스트 계획 + 사용자가 직접 준비한 투명 파츠 + OpenBone**, **Codex CLI(비전 및 구독 ImageGen)**, **모든 AI 연결 없이 직접 PNG/파트·마스크·메쉬 및 상태머신 편집 + OpenBone**. 추가 비전 모델이 필요한 경우 명시적 선택 후만 호출. 어떤 경우에도 Codex 설치가 전제되지 않는다. 생성/복원 능력이 부족할 때에도 기존 에셋 편집·애니메이션·상호작용·HTML 출력은 가능해야 한다.
+- **CLI별 실기 지원**: 이름/실행 파일은 설치 버전별 변경 가능. Claude Code [CLI reference](https://code.claude.com/docs/en/cli-reference), Gemini CLI [headless](https://geminicli.com/docs/cli/headless/), Grok Build [headless docs](https://github.com/xai-org/grok-build/blob/main/crates/codegen/xai-grok-pager/docs/user-guide/14-headless-mode.md) 및 [Cursor/Grok CLI 통합 변경](https://grok.com/product/build/changelog)을 참조. Cursor와 Grok의 실행 파일/이전 계정 연결/공식 지원 경로는 설치 버전으로 구별; 동일 shim을 중복 지원으로 표시하지 않는다. Antigravity는 공식 CLI의 headless/auth/출력 계약 및 제한을 따로 검증. 어느 경우든 공식 CLI 로그인/계정 정책, project-scoped 환경, 입력 파일 격리·tool allowlist·read-only·취소/정리 적용. 임의 `--force`/`--yolo`/무제한 권한 옵션 금지. 공식 제한된 자동화 경로가 없다면 해당 capability는 미지원으로 안내하고 수동 흐름 제공. CLI 하나마다 model/reasoning 기능을 동일하게 꾸며내지 않는다.
+- **검증/릴리스 필수 조건**: (1) Windows에서 Codex 없는 PATH/로그아웃으로 시작하여 다른 제공자 선택, mock CLI 비전 JSON → 이미지 참조 edit mock/수동 파트 → OpenBone 리깅 → 클릭 상태머신 → offline HTML/WE 폴더 export 전체 성공; (2) 6개 CLI adapter 계약 fixture에서 설치 탐지·인증/모델/추론·제한 권한·첨부·결과/교체/취소/실패 처리; (3) 실제 비-Codex 제공자 중 최소 Claude 또는 Gemini 한 종으로 사용자 허용 범위 내 분석·제안 단계를 실기 검증하고 다른 이미지 provider 또는 수동 파일과 연결하여 제작 완료; (4) 목표 6종에 대해 각각 실제 설치 버전·검증 날짜·기능별 지원 행렬과 실패 원인 문서화, 확인되지 않은 기능은 완료로 표시 금지; (5) 원본 프로젝트와 생성 기록이 다른 제공자로 변경되어도 정상 저장/불러오기/재편집, 기존 승인된 이미지로 Codex 없이 재생/출력; (6) 외부 호출이 없는 상태에서 mock+수동 모드의 전 단계 및 동일 scene 계약 검사. 다른 제공자의 실제 기능 검증을 사용자에게 요구하는 경우 그 계정은 사용자가 직접 선택/로그인; 비전/이미지 토큰·비용은 독립 안내. **다른 CLI를 탐지하는 것만으로 다중 제공자 구현 완료로 판단하지 않는다.**
+
+**게이트**: Codex 미설치·로그아웃 상태에서 비-Codex 완성 워크플로를 검증하고, 6종 제공자별 실제·미확인·미지원 기능을 구분하여 표시(§18.9). 사용자에게 D0~D5의 증거(원본 비교 이미지, 프레임 미리보기, 테스트표, 실패/미지원 목록, 내보내기 검증)를 전달한다. Windows 테스트 및 실제 Wallpaper Engine 적용 확인 전 main merge·배포 요청 없음. 본 설계 브랜치는 우선 `PLANS.md`만 변경하며, 후속 구현자는 milestone별 별도 commit과 검증을 수행한다.
