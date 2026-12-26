@@ -188,6 +188,11 @@ try {
     await click('경계 수정')
     await click('계획 확인 · PNG 분리')
     await click('승인 및 등록')
+    // The click starts an async write of all derived PNGs. Check the committed
+    // UI only after the editor has acknowledged approval, or surface its error.
+    const workshop = page.getByRole('dialog', { name: '파트 작업실' })
+    await page.waitForFunction(() => !document.querySelector('.workshop') || !!document.querySelector('.workshop [role=alert]'))
+    assert.deepEqual(await workshop.getByRole('alert').allTextContents(), [])
     assert.equal(await page.locator('.layer').count(), 11)
     assert.equal(await page.getByLabel('프리셋').inputValue(), 'breathe')
     await click('실행 취소')
