@@ -84,6 +84,7 @@ function launch(args: string[], cwd: string, signal: AbortSignal, limit = 2e6) {
     }
   }
   signal.addEventListener('abort', stop, { once: true })
+  if(signal.aborted)stop()
   child.on('error', () => child.stdout.destroy())
   child.stdin.on('error', () => {})
   let diagnostic = ''

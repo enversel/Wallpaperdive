@@ -1,3 +1,4 @@
+import {JobElapsed} from './JobElapsed'
 import {useState,useEffect,useRef} from 'react'
 import {assemblyPlan,type AssemblyPlan,type Component,type AlphaCleanup} from '../../packages/assembly'
 import {decompositionRoles} from '../../packages/decomposition'
@@ -63,7 +64,7 @@ export function AssemblySheet({s,a,brief,setBrief,pixel,busy,error,run,fail,onBa
     <label className="outline">독립 파트 시트 PNG 가져오기<input hidden type="file" accept="image/png" aria-label="복원 파트 시트 PNG" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)importFile(f)}}/></label>
    </>:!sheet.approved?<><h4>01　생성/가져온 후보 검수</h4><p>{sheet.asset.width}×{sheet.asset.height} · {sheet.asset.transparent?'투명 영역 확인됨':'불투명 시트 — 투명 정리 필요'}</p>
     <details open={!sheet.asset.transparent}><summary>시트 단색 배경 제거 (필요할 때)</summary><p>완전히 단색인 배경만 선택하세요. 가장자리에 연결된 색상만 제거합니다. 격자나 접촉하는 파트는 새 시트가 필요할 수 있습니다.</p><label className="row">배경색<input type="color" value={color} onChange={e=>setColor(e.target.value)}/></label><label className="row">허용 오차<input type="number" min={0} max={100} value={tolerance} onChange={e=>setTolerance(+e.target.value)}/></label><button onClick={key}>시트 단색 배경 제거</button></details>
-    <a className="outline wide" href={sheetUrl} download="Restored_Parts.png">복원 시트 PNG 다운로드</a><button className="primary wide" data-agent-target="sheet-approve" disabled={!sheet.asset.transparent} onClick={()=>approve(true)}>파트 시트 승인 · 조각 인식</button><button data-agent-reject="sheet-approve" onClick={()=>approve(false)}>시트 거절 및 다시 선택</button>
+    <button className="primary wide" data-agent-target="sheet-approve" disabled={!sheet.asset.transparent} onClick={()=>approve(true)}>파트 시트 승인 · 조각 인식</button><button data-agent-reject="sheet-approve" onClick={()=>approve(false)}>시트 거절 및 다시 선택</button>
    </>:<>
     <h4>02　투명 조각과 원본 자세 대응</h4><p>{sheet.components.length}개 연결된 투명 조각 · 별개 부위끼리 접촉하지 않는지 확인하세요.</p>{sheet.cleanup&&<p className="warn">미세 알파 노이즈가 많아 {sheet.cleanup.threshold}/255 기준으로 조각을 인식했습니다. {sheet.cleanup.omittedPixels.toLocaleString()}개 미세·분리 픽셀 제외, {sheet.cleanup.fringePixels.toLocaleString()}개 경계 픽셀 유지. 원본 PNG는 그대로입니다. 번호와 경계를 검수해 주세요.</p>}<div className="chips"><button onClick={()=>setView('sheet')}>시트 조각 번호</button>{plan&&<button onClick={()=>setView('placement')}>원본 배치·관절</button>}</div>
     <p>조립 분석 AI: {s.provider} · {canVision?'비전 준비':'비전 미지원/수동 가능'}</p>
@@ -91,7 +92,8 @@ export function AssemblySheet({s,a,brief,setBrief,pixel,busy,error,run,fail,onBa
     </>}
    </>}
    </fieldset>
-   {busy&&<p>{busy} <button data-agent-cancel="true" onClick={stop}>중지</button></p>}{error&&<p className="warn" role="alert">{error}</p>}
+   {sheet&&<a className="outline wide" href={sheetUrl} download="Restored_Parts.png">복원 시트 PNG 다운로드</a>}
+   {busy&&<p>{busy}<JobElapsed active={!!busy}/> <button data-agent-cancel="true" onClick={stop}>중지</button></p>}{error&&<p className="warn" role="alert">{error}</p>}
   </section>
  </>
 }

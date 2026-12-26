@@ -1,3 +1,4 @@
+import {expired,refresh,retainUntilIdle} from './draft-lifetime.ts'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { z } from 'zod'
@@ -141,7 +142,7 @@ function validateBudget(d:Draft) {
 }
 function prune() {
   const now=Date.now()
-  for(const [job,d] of drafts) if(!d.busy&&d.expires<=now) drafts.delete(job)
+  for(const [job,d] of drafts) if(expired(d,now)) drafts.delete(job)
 }
 function retain(job:string,d:Draft) {
   validateBudget(d)
@@ -153,12 +154,12 @@ function retain(job:string,d:Draft) {
     drafts.delete(old[0])
   }
   drafts.set(job,d)
-  setTimeout(()=>{if(drafts.get(job)===d&&!d.busy)drafts.delete(job)},TTL).unref()
+  retainUntilIdle(drafts,job,d)
 }
 function lookup(projectId:string,job:string,verifyCurrent=true) {
   prune()
   const d=drafts.get(uid.parse(job))
-  if(!d||d.project!==uid.parse(projectId)||d.expires<=Date.now())throw new Problem('분리 미리보기가 만료되었거나 다른 프로젝트입니다.')
+  if(!d||d.project!==uid.parse(projectId)||expired(d))throw new Problem('분리 미리보기가 만료되었거나 다른 프로젝트입니다.')
   if(verifyCurrent&&load(projectId).revision!==d.revision)throw new Problem('프로젝트가 변경되었습니다. 분리 계획부터 다시 확인하세요.')
   return d
 }
@@ -173,6 +174,13 @@ function publicView(job:string,d:Draft):DecompositionView {
 }
 export function getDecompositionDraft(id:string,job:string) {
   return publicView(job,lookup(id,job))
+}
+export async function withDecompositionDraft<T>(id:string,job:string,run:(draft:DecompositionView)=>Promise<T>){
+  const d=lookup(id,job)
+  if(d.busy)throw new Problem('복원 작업이 진행 중입니다.')
+  d.busy=true
+  try{return await run(publicView(job,d))}
+  finally{refresh(d,TTL);d.busy=false}
 }
 export function decompositionBytes(id:string,job:string,partId:string,kind:'image'|'mask'|'repairMask'='image'):Buffer {
   const d=lookup(id,job)
@@ -245,10 +253,10 @@ export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedI
     const otherBytes=[...drafts].filter(([key])=>key!==q.job).reduce((n,[,v])=>n+memorySize(v),0)
     if(otherBytes+memorySize(candidate)>MAX_PENDING_BYTES)throw new Problem('미리보기 메모리 한도 초과')
     check(p)
-    if(drafts.get(q.job)!==d||d.expires<=Date.now())throw new Problem('분리 미리보기가 만료됐습니다.')
+    if(drafts.get(q.job)!==d||expired(d))throw new Problem('분리 미리보기가 만료됐습니다.')
     d.chunks=chunks;d.qa=qa;d.composite=composite
     return publicView(q.job,d)
-  }finally{d.busy=false}
+  }finally{refresh(d,TTL);d.busy=false}
 }
 
 /** Commit content-addressed PNG assets only after explicit acceptance.
@@ -271,7 +279,7 @@ export async function finishDecomposition(p:Project,job:string,accept:boolean) {
     const result=publicView(job,d)
     drafts.delete(job)
     return {ok:true as const,...result,assets:[...result.parts.map(x=>x.asset),...(result.assembly?[result.assembly.sheet]:[])]}
-  }finally{d.busy=false}
+  }finally{refresh(d,TTL);d.busy=false}
 }
 
 /** Independent generated meshes: unlike splitSemantic, pixel identity to the reference is

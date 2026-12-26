@@ -20,7 +20,7 @@ const plan={parts:[
 ],ignored:[]}
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
-writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));if(m.message.content.filter(x=>x.type==='image').length!==2||!m.message.content[0].text.includes('exact supplied component inventory'))throw Error('assembly references missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(${JSON.stringify(plan)})}));}`,{mode:0o755})
+writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));if(m.message.content.filter(x=>x.type==='image').length!==2||!m.message.content[0].text.includes('exact supplied component inventory'))throw Error('assembly references missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));setTimeout(()=>console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(${JSON.stringify(plan)})})),1800);}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
 const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects'),WALLPAPERDIVE_LOG:'normal'},stdio:['ignore','pipe','inherit']})
 try{
@@ -42,6 +42,17 @@ try{
   await dialog.getByRole('link',{name:'복원 시트 PNG 다운로드'}).waitFor()
   await dialog.locator('[data-agent-target="sheet-approve"]').click();await state('sheet-approved').waitFor()
   await dialog.getByText(/미세 알파 노이즈가 많아 16\/255/).waitFor()
+  await dialog.getByRole('link',{name:'복원 시트 PNG 다운로드'}).waitFor()
+  const approvedUrl=await dialog.getByRole('link',{name:'복원 시트 PNG 다운로드'}).getAttribute('href')
+  assert.deepEqual(await (await page.request.get(origin+approvedUrl)).body(),sheetPng)
+  // Cancel a quiet in-flight CLI turn, retain the approved PNG, then retry.
+  await dialog.locator('[data-agent-target="sheet-analyze"]').click()
+  await dialog.locator('[data-job-elapsed]').filter({hasText:/0:01/}).waitFor()
+  await dialog.getByRole('button',{name:'중지',exact:true}).click()
+  await dialog.getByRole('alert').getByText('작업 취소됨',{exact:true}).waitFor()
+  await state('sheet-approved').waitFor()
+  assert.deepEqual(await (await page.request.get(origin+approvedUrl)).body(),sheetPng)
+  await page.waitForTimeout(500)
   await dialog.locator('[data-agent-target="sheet-analyze"]').click();await state('sheet-plan').waitFor()
   await dialog.locator('[data-agent-target="sheet-prepare"]').click();await state('sheet-composite').waitFor()
   await dialog.getByText(/동일 픽셀 보존 방식 아님/).waitFor()

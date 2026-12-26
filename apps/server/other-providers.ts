@@ -144,9 +144,9 @@ function run(command:string,args:string[],cwd:string,env:NodeJS.ProcessEnv,input
  return new Promise((resolve,reject)=>{
   const c=spawn(command,args,{cwd,env,windowsHide:true,detached:process.platform!=='win32',stdio:['pipe','pipe','pipe']})
   let count=0,output:Buffer[]=[],failure=false; const stop=()=>{failure=true;if(!c.pid)return;try{if(process.platform==='win32'){const result=spawnSync(path.join(process.env.SystemRoot!,'System32','taskkill.exe'),['/pid',String(c.pid),'/t','/f'],{windowsHide:true,timeout:3000});if(result.status!==0)c.kill()}else process.kill(-c.pid,'SIGKILL')}catch{c.kill()}}
-  const timeout=setTimeout(stop,120000);signal.addEventListener('abort',stop,{once:true});if(signal.aborted)stop()
+  signal.addEventListener('abort',stop,{once:true});if(signal.aborted)stop()
   c.stdout.on('data',chunk=>{count+=chunk.length;if(count>2e6)stop();else output.push(Buffer.from(chunk))})
-  c.stderr.resume();c.stdin.on('error',()=>{});c.on('error',()=>{failure=true});c.on('close',code=>{clearTimeout(timeout);signal.removeEventListener('abort',stop);if(failure||code!==0)reject(new Problem('CLI 실행 실패 또는 취소 · 권한과 로그인 확인'));else resolve(Buffer.concat(output).toString('utf8'))})
+  c.stderr.resume();c.stdin.on('error',()=>{});c.on('error',()=>{failure=true});c.on('close',code=>{signal.removeEventListener('abort',stop);if(failure||code!==0)reject(new Problem('CLI 실행 실패 또는 취소 · 권한과 로그인 확인'));else resolve(Buffer.concat(output).toString('utf8'))})
   c.stdin.end(input)
  })
 }

@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import { boneRig, effects, hash, uid, type BoneRig, type Project, type Asset } from '../../packages/schema.ts'
 import { semanticPlan } from '../../packages/decomposition.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
-import { decompositionPrompt, parseSemanticPlan, getDecompositionDraft, decompositionBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
+import { decompositionPrompt, parseSemanticPlan, getDecompositionDraft, withDecompositionDraft, decompositionBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { createRig, exportRigHtml } from './openbone.ts'
 import { bytes, check, Problem } from './storage.ts'
 
@@ -48,7 +48,8 @@ export async function textDirectDive(p:Project,input:unknown,signal:AbortSignal)
 export async function repairDive(p:Project,input:unknown,signal:AbortSignal){
   const q=jobRequest.extend({...selection,provider:z.enum(['codex','api','gemini-api']),partId:z.string().min(1).max(64),confirmed:z.literal(true),brief:z.string().max(2000),resolution:z.enum(['1536×1024','1024×1536','1024×1024','1920×1080']),align:z.enum(['exact','full','part']).default('exact')}).parse(input)
   if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다')
-  const draft=getDecompositionDraft(p.id,q.job),part=draft.parts.find(x=>x.id===q.partId)
+  return withDecompositionDraft(p.id,q.job,async draft=>{
+  const part=draft.parts.find(x=>x.id===q.partId)
   if(!part||!part.repairPixels)throw new Problem('이 파트에 승인된 가림 복원 영역이 없습니다')
   const original=p.assets.find(x=>x.id===draft.source.id)
   if(!original)throw new Problem('원본 누락')
@@ -66,7 +67,7 @@ export async function repairDive(p:Project,input:unknown,signal:AbortSignal){
   repairs.set(id,{id,project:p.id,revision:p.revision,job:q.job,partId:part.id,mark:fingerprint(draft.parts),width:meta.width,height:meta.height,data:output,generation,expires})
   setTimeout(()=>repairs.delete(id),900_000).unref()
   return {job:id,width:meta.width,height:meta.height,generation}
-
+  })
 }
 
 type RepairGeneration={provider:'codex'|'api'|'gemini-api';model:string;effort:string;source:string;output:string}

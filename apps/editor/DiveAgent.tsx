@@ -1,3 +1,4 @@
+import {JobElapsed} from './JobElapsed'
 import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent as ReactPointerEvent,type KeyboardEvent as ReactKeyboardEvent} from 'react'
 import {createPortal} from 'react-dom'
 import {ChevronDown,ChevronUp,GripVertical,Send,Square,WandSparkles} from 'lucide-react'
@@ -173,7 +174,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   const initialError=currentError()
   const el=await waitUntil(signal,()=>target(id))
   el.scrollIntoView({block:'center',inline:'nearest'})
-  let rejected=false,clicked=false
+  let rejected=false,clicked=false,started=false,approvalDeadline=Date.now()+900_000
   const observe=(e:MouseEvent)=>{
    const node=e.target instanceof Element?e.target:null
    if(!node)return
@@ -190,10 +191,15 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     if(scope==='workshop'&&!workshop())throw Error('제작 작업실이 닫혔습니다.')
     if(scope==='assistant'&&!state('.assistant.open'))throw Error('이미지 도우미가 닫혔습니다.')
     const selector=scope==='workshop'?'.dive-workshop[data-agent-job="busy"]':'.assistant[data-agent-job="busy"]'
-    if(clicked&&state(selector)){setHighlight(undefined);progress('running',description+' · 처리 중')}
-    else if(target(id)){setHighlight(id);progress('waiting',description)}
+    if(clicked&&state(selector)){
+     started=true;approvalDeadline=Date.now()+900_000;setHighlight(undefined);progress('running',description+' · 처리 중')
+    }else{
+     if(clicked&&started)throw Error(currentError()||'작업이 결과 없이 종료되었습니다. 현재 화면을 확인해 주세요.')
+     if(Date.now()>=approvalDeadline)throw Error('사용자 승인 대기 시간이 만료되었습니다.')
+     if(target(id)){setHighlight(id);progress('waiting',description)}
+    }
     return false
-   },900_000,()=>{const err=currentError();if(clicked&&err&&err!==initialError)throw Error(err)})
+   },Infinity,()=>{const err=currentError();if(clicked&&err&&err!==initialError)throw Error(err)})
   }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
   progress('running','승인 완료 · 다음 작업 준비')
  }
@@ -355,7 +361,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   <aside ref={panel} className={'dive-agent '+(open?'expanded':'collapsed')+(dragging?' dragging':'')} style={position?{left:position.left,top:position.top,transform:'none'}:undefined} aria-label="Dive 플로팅 채팅">
    <div className="dive-agent-heading" tabIndex={0} role="group" aria-label="Dive 창 위치 이동" title="제목 표시줄 드래그 또는 방향키로 이동 · Home 키로 위치 초기화" onPointerDown={dragStart} onPointerMove={dragMove} onPointerUp={dragEnd} onPointerCancel={dragEnd} onLostPointerCapture={dragEnd} onKeyDown={moveByKey}><GripVertical size={14} aria-hidden="true"/><WandSparkles size={16}/><strong>Dive</strong><span className={'dive-agent-badge '+(working&&status.kind!=='waiting'?'running':'')}>{status.kind==='waiting'?(active?'승인 대기':'입력 대기'):working?'활동 중':'대기'}</span><button type="button" aria-label={open?'Dive 채팅 접기':'Dive 채팅 펼치기'} onClick={()=>setOpen(!open)}>{open?<ChevronUp size={15}/>:<ChevronDown size={15}/>}</button></div>
    <div role="progressbar" aria-label="Dive 작업 진행도" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.kind==='planning'?undefined:percent} className={'dive-agent-progress '+(status.kind==='planning'?'indeterminate':'')}><span style={{width:(status.kind==='planning'?30:percent)+'%'}}/></div>
-   <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
+   <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}<JobElapsed active={status.kind==='planning'||status.kind==='running'}/>{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
    {open&&<div className="dive-agent-body">
     <p className="dive-agent-account">{providerNames[s.provider]}{s.model?' · '+s.model:''} · 화면·이미지 파일은 계획 요청에 보내지 않습니다.</p>
     {!canPlan&&<p className="dive-agent-warn">CLI 연결에서 사용 가능한 대화 AI를 선택해 주세요.</p>}

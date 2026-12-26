@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
 import { uid, project } from '../../packages/schema.ts'
 import { AssemblyInputError } from '../../packages/assembly.ts'
+import {requestDeadline,requestSignal,isTimeout} from './job-lifecycle.ts'
 import {beginDiagnosticRequest,withDiagnosticRequest,endDiagnosticRequest,logEvent} from './diagnostics.ts'
 import { bytes, check, create, exportScene, inspectMetadata, list, load, Problem, read, save, store } from './storage.ts'
 import { chat, chats, detect, request } from './providers.ts'
@@ -167,10 +168,7 @@ const server = http.createServer(async (req, res) => {
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
-        signal = AbortSignal.any([
-          job.signal,
-          AbortSignal.timeout(route === '/generate' || route === '/dive/repair' || route === '/dive/sheet-generate' ? 300000 : 180000),
-        ])
+        signal = requestSignal(job.signal,requestDeadline(route,input?.provider,modelRequest))
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
@@ -195,14 +193,14 @@ const server = http.createServer(async (req, res) => {
           else await chat(p, request.parse(input), signal, emit)
         } catch (err) {
           modelFailed=true
-          logEvent('provider-error',{error:err,provider:input?.provider,outcome:'error'})
-          emit({ error: err instanceof Problem||err instanceof AssemblyInputError ? err.message : '작업 중단 또는 시간 초과 · 진단 ID '+trace.id.slice(0,8) })
+          logEvent('provider-error',{error:err,provider:input?.provider,outcome:'error',reason:isTimeout(err)?'provider-timeout':undefined})
+          emit({ error: isTimeout(err)?'AI 제공자 응답 시간 초과 · 진단 ID '+trace.id.slice(0,8):err instanceof Problem||err instanceof AssemblyInputError ? err.message : '작업 중단 또는 응답 오류 · 진단 ID '+trace.id.slice(0,8) })
         }
         res.end()
         return
       } catch(error) {
         modelFailed=true
-        if(modelRequest)logEvent('provider-error',{provider:input?.provider,error,outcome:'error'})
+        if(modelRequest)logEvent('provider-error',{provider:input?.provider,error,outcome:'error',reason:isTimeout(error)?'provider-timeout':undefined})
         throw error
       } finally {
         if(modelRequest&&!modelFailed)logEvent('provider-complete',{provider:input?.provider,outcome:'ok'})
@@ -246,11 +244,13 @@ const server = http.createServer(async (req, res) => {
     }
     throw new Problem('지원하지 않는 작업')
   } catch (e) {
-    logEvent('request-error',{error:e,outcome:'error'})
+    logEvent('request-error',{error:e,outcome:'error',reason:isTimeout(e)?'provider-timeout':undefined})
     res.statusCode = 400
     send({
       error:
-        e instanceof Problem || e instanceof AssemblyInputError
+        isTimeout(e)
+          ? 'AI 제공자 응답 시간 초과 · 진단 ID '+trace.id.slice(0,8)
+          : e instanceof Problem || e instanceof AssemblyInputError
           ? e.message
           : e instanceof z.ZodError
             ? '입력값을 확인하세요 · ' + e.issues[0]?.path.join('.')

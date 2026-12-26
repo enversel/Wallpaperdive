@@ -1,3 +1,4 @@
+import {JobElapsed} from './JobElapsed'
 import { useRef, useState, useEffect } from 'react'
 import { Sparkles, RefreshCw, Send, Square, X } from 'lucide-react'
 import {
@@ -319,7 +320,7 @@ export function Assistant({ s }: { s: Studio }) {
         s.records.at(-1)?.provider === provider && <p>{s.records.at(-1)?.answer}</p>}
       {job && (
         <p>
-          {job}
+          {job}<JobElapsed active={!!job}/>
           {cancel.current && (
             <button data-agent-cancel onClick={() => cancel.current?.abort()}>
               <Square />

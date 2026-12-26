@@ -8,6 +8,7 @@ import { bytes, check, inspect, Problem, store } from './storage.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
 import { prepareAssemblyDecomposition } from './decomposition.ts'
 import {logEvent} from './diagnostics.ts'
+import {expired,refresh,retainUntilIdle} from './draft-lifetime.ts'
 
 const ref=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
 const jobRef=ref.extend({job:uid})
@@ -23,7 +24,7 @@ function source(p:Project,q:z.infer<typeof ref>){
 function find(p:Project,q:z.infer<typeof jobRef>){
  source(p,q)
  const d=pending.get(q.job)
- if(!d||d.project!==p.id||d.revision!==p.revision||d.source!==q.asset||d.expires<=Date.now())throw new Problem('파트 시트 미리보기 만료 또는 프로젝트 변경')
+ if(!d||d.project!==p.id||d.revision!==p.revision||d.source!==q.asset||expired(d))throw new Problem('파트 시트 미리보기 만료 또는 프로젝트 변경')
  return d
 }
 function publicView(d:Sheet){return {job:d.job,asset:d.asset,approved:d.approved,components:d.inventory?.components??[],cleanup:d.inventory?.cleanup}}
@@ -44,8 +45,9 @@ async function stage(p:Project,q:z.infer<typeof ref>,data:Buffer,generation?:{pr
  const asset:Asset=existing??{...a,derivedFrom:q.asset,...(generation?{generation:provenance.parse({job,...generation,references:[q.asset],output:a.id})}:{})}
  const d:Sheet={job,project:p.id,revision:p.revision,source:q.asset,asset,data,approved:false,busy:false,expires:Date.now()+ttl}
  check(p)
- if(pending.size>=2)pending.delete(pending.keys().next().value!)
- pending.set(job,d);setTimeout(()=>pending.delete(job),ttl).unref()
+ for(const [key,value] of pending)if(expired(value))pending.delete(key)
+ if(pending.size>=2){const oldest=[...pending].find(([,value])=>!value.busy);if(!oldest)throw new Problem('다른 시트 작업이 진행 중입니다.');pending.delete(oldest[0])}
+ pending.set(job,d);retainUntilIdle(pending,job,d)
  logEvent('sheet-stage',{outcome:'ok',stats:{width:a.width,height:a.height,bytes:data.length,transparent:a.transparent?1:0}})
  return publicView(d)
 }
@@ -71,7 +73,7 @@ export async function reopenAssemblySheet(p:Project,input:unknown){
  if(!a)throw new Problem('저장된 복원 시트가 없습니다.')
  return stage(p,q,bytes(p.id,a.id),undefined,a)
 }
-export function assemblySheetPreview(id:string,job:string){const d=pending.get(uid.parse(job));if(!d||d.project!==uid.parse(id)||d.expires<=Date.now())throw new Problem('파트 시트 만료');return d.data}
+export function assemblySheetPreview(id:string,job:string){const d=pending.get(uid.parse(job));if(!d||d.project!==uid.parse(id)||expired(d))throw new Problem('파트 시트 만료');refresh(d,ttl);return d.data}
 export async function keyAssemblySheet(p:Project,input:unknown){
  const q=jobRef.extend({color:z.string().regex(/^#[0-9a-f]{6}$/i),tolerance:z.number().min(0).max(100)}).parse(input),d=find(p,q)
  if(d.approved||d.busy)throw new Problem('승인 후 또는 작업 중 시트 수정은 불가능합니다.')
@@ -85,13 +87,13 @@ export async function keyAssemblySheet(p:Project,input:unknown){
  d.raw=original;d.data=data;d.asset={...asset,derivedFrom:d.source,...(original.asset.generation?{generation:{...original.asset.generation,output:asset.id}}:{})}
  logEvent('sheet-key',{outcome:'ok',stats:{width:asset.width,height:asset.height,transparent:asset.transparent?1:0}})
  return publicView(d)
- }finally{d.busy=false}
+ }finally{refresh(d,ttl);d.busy=false}
 }
 export async function approveAssemblySheet(p:Project,input:unknown){
  const q=jobRef.extend({accept:z.boolean()}).parse(input),d=find(p,q)
  if(d.busy)throw new Problem('파트 시트를 처리 중입니다.')
  if(!q.accept){pending.delete(q.job);logEvent('draft-rejected',{outcome:'rejected'});return {ok:true}}
- if(d.approved)return publicView(d)
+ if(d.approved){refresh(d,ttl);return publicView(d)}
  if(!d.asset.transparent)throw new Problem('투명한 여백을 가진 시트를 선택하거나 단색 배경을 제거해 주세요.')
  d.busy=true
  try{
@@ -107,7 +109,7 @@ export async function approveAssemblySheet(p:Project,input:unknown){
  d.inventory=inventory;d.approved=true
  logEvent('sheet-approval',{outcome:'ok',stats:{components:inventory.components.length}})
  return publicView(d)
- }finally{d.busy=false}
+ }finally{refresh(d,ttl);d.busy=false}
 }
 function parseAssemblyResponse(answer:string){
  if(answer.length>100000)throw new Problem('조립 계획 JSON 크기 제한')
@@ -117,6 +119,9 @@ function parseAssemblyResponse(answer:string){
 export async function analyzeAssemblySheet(p:Project,input:unknown,signal:AbortSignal){
  const q=jobRef.extend({...selection,provider:request.shape.provider.exclude(['mock']),confirmed:z.literal(true),brief:z.string().max(4000)}).parse(input),d=find(p,q)
  if(!d.approved||!d.inventory)throw new Problem('파트 시트 승인이 필요합니다.')
+ if(d.busy)throw new Problem('파트 시트를 처리 중입니다.')
+ d.busy=true
+ try{
  const a=source(p,q)
  // Only explicit approved bytes are attached; use current project revision and the verified store.
  const context={...p,assets:[...p.assets.filter(a=>a.id!==d.asset.id),d.asset]}
@@ -135,10 +140,14 @@ export async function analyzeAssemblySheet(p:Project,input:unknown,signal:AbortS
  validateAssembly(plan,d.inventory,a.width,a.height)
  logEvent('sheet-plan',{provider:q.provider,outcome:'ok',stats:{parts:plan.parts.length,ignored:plan.ignored.length,components:d.inventory.components.length}})
  return {plan}
+ }finally{refresh(d,ttl);d.busy=false}
 }
 export async function prepareAssemblySheet(p:Project,input:unknown){
  const q=jobRef.extend({plan:assemblyPlan,confirmed:z.literal(true),pixel:z.boolean().default(false)}).parse(input),d=find(p,q)
  if(!d.approved||!d.inventory)throw new Problem('파트 시트 승인이 필요합니다.')
+ if(d.busy)throw new Problem('파트 시트를 처리 중입니다.')
+ d.busy=true
+ try{
  const original=source(p,q),rgba=await decode(d.data,d.asset)
  const {plan,converted,geometry}=validateAssembly(q.plan,d.inventory,original.width,original.height)
  logEvent('sheet-prepare',{outcome:'start',stats:{parts:geometry.length,components:d.inventory.components.length,sourceWidth:original.width,sourceHeight:original.height,sheetWidth:d.asset.width,sheetHeight:d.asset.height}})
@@ -166,4 +175,5 @@ export async function prepareAssemblySheet(p:Project,input:unknown){
  const result=await prepareAssemblyDecomposition(p,original,d.asset,converted,parts,ignoredPixels,warnings,plan)
  logEvent('sheet-composite',{outcome:'ok',stats:{parts:parts.length,ignoredPixels,silhouetteIoU:result.qa.silhouetteIoU,rgbaMatchRate:result.qa.rgbaMatchRate}})
  return result
+ }finally{refresh(d,ttl);d.busy=false}
 }
