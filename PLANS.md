@@ -433,3 +433,213 @@ M0–M1을 수동 예제로 먼저 완성하여 AI 이용 한도와 무관하게
 테스트 스크립트는 일반 4731 편집 서버와 독립적인 임시 프로젝트/47853 포트를 사용하며 실행 후 서버를 종료한다. 브라우저로 수동 접속할 필요가 없다. 실제 연결 실패라면 npm run e2e의 터미널 stdout/stderr, 종료 코드, 포트 충돌·startup readiness·브라우저 설치·file URL 정책을 분리하여 조사한다. Windows의 짧은 임시 경로 회귀와 정상 startup readiness, Chromium offline export, 파일별 import 오류, 실제 Codex 카탈로그/이미지 capability·manifest 검증을 추가한다. 외부 AI 호출은 명시적 사용량 승인 하에서만 실기 테스트하며 CI는 계약용 mock으로 한다.
 
 각 우선순위는 구현 PR과 테스트 기록으로 나눠 진행한다. **1번 ImageGen을 실제로 생성 확인하기 전에는 나머지 UI만 추가한 것을 AI 제작 에이전트 완성으로 표시하지 않는다.** 본문 공식 WE 규약과 안전 요구사항을 동일하게 적용한다.
+
+---
+
+# PART V. Dive — AI 주도형 웹 월페이퍼 제작 파이프라인 (2026-12-26 KST)
+
+- 설계 브랜치: `Dive` (대소문자 유지)
+- 출발점: `codex/parts-idle` / `49c940ff6cbf5dcd62cd5dea15bc0a3e61832598` (2026-12-26).
+- 가정: 해당 브랜치의 기존 기능이 Windows에서 정상 동작한다. 이 문서는 **계획·분석·설계**이며, 구현 완료나 실제 Codex ImageGen 및 Wallpaper Engine 호환성 검증의 대체 증거가 아니다.
+- 기본 제작 방식: 사용자 개인 Codex CLI 계정 + 비전 분석 + 승인된 ImageGen 복원 + 경량 로컬 이미지 처리 + OpenBone. **See-through의 연구 아이디어를 적용하되 모델/코드/가중치 자체를 설치·호출·복제하지 않는다.** 원격 See-through 제공자 연동은 이번 범위에 포함하지 않는다.
+- OpenBone 분석 기준: [v0.6.0](https://github.com/UXCentury/open-bone/releases/tag/v0.6.0), 커밋 `48b0e553fef99fb4eda8daa31837fc717ec3b164`. 작업 시 최신 보안 상태 확인 후 버전 고정; 이 문서의 기능·API는 해당 태그를 기준으로 검토하였다.
+- 기존 README, main, `codex/parts-idle`, 수동 편집 및 기존 프로젝트/내보내기 유지. 본 절은 PART IV의 미래 리깅·제작 자동화 방향을 확장하며 이전 실기 기록을 수정하지 않는다.
+
+## 16. 계획 (Planning)
+
+### 16.1 비전: 한 문장의 요청이 실제 반응형 월페이퍼가 되는 제작 스튜디오
+
+사용자가 주인공 일러스트/레퍼런스 이미지를 첨부하고 원하는 동작과 세계를 설명하면 AI 도우미가 장면을 설계·구성한다. 목표는 영상 재생이 아니라 **실시간으로 상호작용에 반응하는 2D 캐릭터와 배경**을 만드는 것이다.
+
+예시 요청: "내 일러스트의 캐릭터를 그대로 유지해줘. 밤바다를 배경으로 머리카락과 꼬리가 바람에 흔들리고, 가볍게 숨 쉬다가 눈을 깜박이고, 머리 위로 마우스를 가져가면 바라보며 클릭하면 웃게 해줘. 전경에 꽃잎과 은은한 빛을 추가해줘."
+
+사용자 경험:
+1. CLI 연결 탭에서 지원 기능·모델·추론 수준·계정 상태 확인 (지원되지 않는 기능은 미지원으로 표시).
+2. 이미지·에셋 탭에서 캐릭터/모브/소품/배경/전경/이펙트 원본과 레퍼런스를 선택. 도우미가 장면과 필요한 파트, 복원할 부분, 대략적 요청 장수와 사용량 안내를 제시.
+3. 사용자가 파트 분리와 생성 비용을 승인. 보이는 픽셀은 원본에서 분리하고, 가려진 부위의 추정 복원과 필요 표정만 생성. 결과를 나란히 비교하며 승인/재시도/수동 수정.
+4. 애니메이션 탭에서 OpenBone 기반 자동 뼈대·메쉬·Idle을 생성. 리깅 전후 및 애니메이션 미리보기, 관절·가중치·타이밍 수동 보정.
+5. 상호작용 탭에서 클릭/호버/마우스 좌표에 따라 상태가 전이하는 동작을 구성. 이펙트 탭에서 장면 효과·배경을 편집. AI가 렌더링과 상태 로그를 점검하고 보정안을 제시.
+6. 완료본을 검증하고 사용자 승인 → 설정·내보내기에서 독립적인 Wallpaper Engine 파일 폴더 생성. 사용자가 공식 Editor로 가져오고 적용/게시.
+
+원칙:
+- AI는 원본/프로젝트를 읽고 제한된 **작업 명령과 구조화된 제안**을 통해 편집한다. 사용자 화면 자체의 커서를 조작할 필요가 없다. Playwright는 브라우저 테스트 및 평가에만 사용한다.
+- 현재의 수동 편집, 저장·되돌리기, 6개 탭을 없애고 새 편집기로 교체하지 않는다. OpenBone을 제작 도구/렌더러로 통합하되 Wallpaperdive가 최상위 프로젝트 상태와 사용자 경험을 소유한다.
+- 목표는 공개적으로 사용할 수 있는 MIT 제작 도구, 로컬 서버 기반 UI, 최종 월페이퍼는 완전 오프라인. 온라인 AI 호출은 제작 중에만 필요할 수 있다. 별도 API 키/유료 모델을 요구하지 않는 Codex 경로를 우선 검증하되, 계정 한도와 이미지 생성 capability를 정확히 표시한다.
+- 초기는 **정면의 한 캐릭터, 겹치지 않는 선명한 부위, 제한된 Idle·눈 깜빡임·클릭 반응**. 전신·복잡한 가림·회전·다수 캐릭터·자동 대사·자유로운 모션은 별도 난이도이며 1차 보장하지 않는다. SDK의 기능 존재와 AI 생성 품질을 구별한다.
+
+### 16.2 단계 및 완료 정의
+
+| 단계 | 구현 목표 | 다음 단계로 넘어갈 기준 |
+| --- | --- | --- |
+| D0 기준 고정 | 기존 Windows 기능/구독 ImageGen 확인, OpenBone 고정 버전·라이선스·상태 머신·렌더러 스파이크 | Windows에서 실제 Codex 요청으로 PNG 한 장 성공 또는 명확한 미지원 판정; OpenBone은 자체 제작 3파트 모델로 독립 렌더/HTML 확인. 미지원 시 수동 가져오기 경로로 개발하되 구독 기능 완료 표시 금지 |
+| D1 분석·분절 | 비전 JSON 계획, 원본 픽셀 보존 마스크, 레이어 순서·좌표·QC | 고정 테스트 아트의 5~8 파트 분리, 합성 비교, 경계/픽셀 보전. 불완전 분절은 수동 편집 가능 |
+| D2 복원 | ImageGen으로 occlusion 영역 및 필요 표정 복원, 로컬 등록·정합·승인 | 원본 보이는 픽셀 보존, 빈틈·겹침 검사, 실패 시 원본/직전 승인본 유지 |
+| D3 OpenBone | 투명 PNG를 뼈대·가중 메쉬·관절·Idle로 변환, 내장 프리뷰·수동 수정 | auto_rig dryRun/경고, 고정 포즈와 움직임 검증, 닫힌 루프 및 원본 일치, Save/Load/Undo |
+| D4 상호작용 | Idle, Blink, Hover, ClickReaction, Return; 입력/전이와 장면 효과 | headless 상태 머신 시뮬레이션과 실제 포인터 E2E, 중복 입력 디바운스, 전이 복귀/실패 검증 |
+| D5 통합 내보내기 | OpenBone 독립 HTML 검증 후 Wallpaperdive 오프라인 런타임으로 합성; FPS·pause·속성·반응 지원 | 실제 Wallpaper Engine의 1920×1080/2560×1080에서 좌표 정합·독립 실행·일시정지·장시간 성능 통과 |
+| D6 품질 확장 | 충분한 검증 이후 의상/꼬리/눈 방향·다중 캐릭터, 장면 지능, 배치/재사용 | 각각 정량·시각 검증 및 사용량 제한. 고급 기능 개별 승인 및 실패 폴백 |
+
+## 17. 분석 (Analysis)
+
+### 17.1 현재 Wallpaperdive 기초의 장점과 한계
+
+기준 브랜치 분석:
+- `packages/schema.ts`의 `schemaVersion: 1`은 이미지 해시·카테고리·생성 provenance 및 레이어와 부모 레이어 간 제한된 리깅 정보를 다룬다. `rig`이 있는 레이어의 부모는 또 다른 rig를 가질 수 없으며 현재는 실제 뼈대 계층이나 메쉬·IK·복합 상태머신이 아니다. 기존 포즈·키프레임·트리거·효과를 그대로 유지한다.
+- `packages/renderer.ts`는 Canvas2D 기반, 위치/스케일·회전·알파 및 프리셋 움직임·터치가 아닌 마우스 이벤트를 렌더링한다. 현재 파트 변환을 독립된 캐릭터 리깅 엔진으로 확장하되 신규 엔진이 없는 일반 프로젝트에는 기존 렌더러만 사용한다.
+- `apps/server/providers.ts`와 `images.ts`는 Codex app-server 카탈로그, 이미지/비전 작업, 요청별 작업 폴더, structured tool result 검증 및 승인된 파일 등록을 갖춘다. `49c940f`는 Windows EBUSY 종료·정리 회귀가 수정된 상태다. 생성 지원의 실제 여부는 로그인/도구 활성/모델/환경에 따라 다르므로 D0 실기 확인이 필요하다.
+- `apps/server/index.ts`는 동일 출처·세션 토큰 기반의 로컬 HTTP 서버. `packages/wallpaper.ts`에서 일반/사용자 속성, 일시정지, 리사이즈, 포인터, 오디오 반응 API를 제공. 기존 WE 런타임은 새 OpenBone 런타임과 공통 호스트로 연결한다.
+- 기존 [Windows CI](https://github.com/enversel/Wallpaperdive/actions/runs/51870039484) 성공은 모의 CLI·Edge 검증이며, 사용자 PC 계정으로 이미지 생성/Spine식 메쉬 리깅/WE 재검증이 된 것은 아니다.
+
+### 17.2 See-through: 참고할 원리와 자체 방식의 차이
+
+[See-through 논문/프로젝트](https://github.com/shitagaki-lab/see-through), [논문 DOI](https://doi.org/10.1145/3799902.3811209). 원본 일러스트 한 장에서 투명 레이어 생성용 확산 모델과 깊이 추정 모델을 함께 사용하여 가려진 영역을 생성하고 레이어의 앞뒤 관계를 추정한다. 핵심은 단순 배경 제거가 아니라 의미 분절·가려진 부분의 추정 복원·합성 순서를 한번에 고려하는 것이다. **이는 연구 방법 참고이며 해당 모델의 성능을 그대로 얻는다는 의미가 아니다.** 자체 신경망 학습이나 CUDA 추론은 이번 설계의 요구사항이 아니다.
+
+우리의 독립 방식 B:
+- Codex의 비전 이해를 통해 의미 라벨/마스크 초안/관절/pivot/가림 관계를 구조적으로 계획.
+- 원본 RGBA에서 보이는 부분을 마스크 기반으로 추출. 원본에 존재하지 않는 부분에 한하여 생성 지원 도구 사용.
+- 윤곽·겹침·중심·색·스케일을 로컬에서 측정하고, 원본에 정합한 뒤 사용자 승인. 생성 결과를 복원 대상 영역으로 제한.
+- 추정 깊이는 실제 3D 깊이 지도가 아니라 명시적 앞뒤 관계 그래프와 z-order로 표현한다. 가림 관계가 부위에 따라 바뀌면 한 부위를 여러 슬롯/마스크로 분리하거나 수동 승인 요청.
+- 선택한 Codex 기능으로 생성이 안 되면 이미 분리된 에셋/사용자 편집을 사용한다. ImageGen이 정확한 RGBA·좌표·마스크·PSD·다중 레이어 출력·시드 고정을 지원한다고 가정하지 않는다. 기존 `productionTurn`은 1회 도구 결과만 받으므로 조정은 승인된 여러 개별 작업으로 모델링한다.
+- 로컬에서는 Sharp/경량 연산만 사용 (PNG 처리, 분석 결과 검증, 좌표/마스크 정합, atlas). 보이는 픽셀을 생성으로 지워버리지 않는다. 서비스 이용량/신뢰도 및 외부 전송 범위를 사용자가 통제한다.
+
+라이선스 분석: [Apache License §4](https://apache.org/licenses/LICENSE-2.0.html) 조건을 이행하면 Apache 코드와 MIT 코드의 합법적 공동 배포는 가능하지만 원본 Apache 저작권, 라이선스 전문, 변경 표시, 존재하는 NOTICE를 지워서는 안 된다. 실제 See-through [LayerDiff/Marigold 모델 가중치 별도 조건](https://github.com/shitagaki-lab/see-through/issues/43)은 기반 모델의 Open RAIL 계열 사용 제한도 포함한다. 이번 B 구현은 See-through 코드를 가져오지 않고 모델 가중치도 사용하지 않음으로써 해당 종속성·서비스 이용약관을 피하고, 연구 출처는 README 또는 문서에서 명시한다. 훗날 실제 모델 연동 시 모델별 조건을 다시 확인하고 사용 제한을 구현한다.
+
+### 17.3 OpenBone 상세 분석: v0.6.0
+
+참조:
+- [MCP 도구 목록](https://github.com/UXCentury/open-bone/blob/v0.6.0/docs/mcp.md) · [아키텍처](https://github.com/UXCentury/open-bone/blob/v0.6.0/docs/architecture.md)
+- [포맷](https://github.com/UXCentury/open-bone/blob/v0.6.0/docs/format.md) · [런타임 명세](https://github.com/UXCentury/open-bone/blob/v0.6.0/docs/runtime-spec.md)
+- [MIT License](https://github.com/UXCentury/open-bone/blob/v0.6.0/LICENSE) · [보안 정책](https://github.com/UXCentury/open-bone/blob/v0.6.0/SECURITY.md)
+- [AutoRig 구현](https://github.com/UXCentury/open-bone/blob/v0.6.0/packages/core/src/autorig.ts), [MCP server](https://github.com/UXCentury/open-bone/blob/v0.6.0/packages/mcp/src/server.ts), [Player 구현](https://github.com/UXCentury/open-bone/blob/v0.6.0/packages/player/src/player.ts), [export 구현](https://github.com/UXCentury/open-bone/blob/v0.6.0/packages/mcp/src/export.ts)
+
+| 구성 요소 | 확인한 역할 | Wallpaperdive에서의 판단 |
+| --- | --- | --- |
+| `@openbone/core` | DocumentStore, Zod op registry, 뼈대/메쉬, AutoRig, 검증 및 포맷 | 핵심 모델과 편집 명령을 재사용. 독자적인 무단 Spine 호환 구현 불필요 |
+| `@openbone/mcp` | stdio 또는 loopback HTTP; 도구 스키마·작업 결과; 렌더·검증·내보내기; 선택적인 WebSocket 라이브 브리지 | 기능 검증 D0는 isolated mock/worker. 제품에서는 제한된 어댑터/allowlist를 사용하고 모든 upstream 도구를 직접 AI에 노출하지 않음 |
+| `@openbone/runtime` | pose solver, 계층, 애니메이션 믹싱, IK/물리, 상태 머신, 입자 | 최종 WE 재생과 편집 화면의 공통 재생 핵심 |
+| `@openbone/render-webgl` / `render-canvas` | GPU 메쉬/배칭 및 Canvas2D 렌더, atlas·headless 이미지 | WebGL2 우선 및 Canvas2D 제한 테스트. CSS 픽셀-카메라 좌표/알파/클리핑 통일 |
+| `@openbone/player` | 사용자 정의 요소 및 Player API, `play`, `pause`, `setInput`, `fire`, `playAnimation`, `dispose` | 빠른 오프라인 HTML 스파이크는 가능. 그러나 기본 Player `play()`는 requestAnimationFrame마다 그려 사용자 FPS 제어가 없어 WE에는 직접 탑재하지 않음. 런타임 명시적 advance/렌더를 공통 프레임 스케줄러로 구동 |
+| `@openbone/export` / MCP `export_file` | JSON, 바이너리, atlas, png/gif/영상, web ZIP 또는 `singleFile: true` HTML | HTML 자체 출력은 단독 검수용으로 활용. 최종 프로덕션은 Wallpaperdive 전체 씬과 공통 WE listener를 합성한 전용 폴더 |
+| OpenBone 포맷 | `.obone` UTF-8 JSON, `.obonb` 바이너리; 공식 형식 버전 1/2 및 requires 기능 | 편집은 JSON/원본 저장, 바이너리는 추후 최적화 선택. 기존 todo의 png/atlas/skel/loadJson/js는 OpenBone-native 포맷으로 재검토. `.skel` 강제 의존 없음 |
+
+**확인된 중요한 차이**: `auto_rig`는 이미 분리되어 이름과 겹침이 알려진 이미지 슬롯을 기반으로 뼈대 및 관절, 기본 IK를 계산한다. 단일 그림에서 가려진 머리카락을 새로 그리는 AI 모델이 아니다. 자체 분절 D1/D2와 연결되어야 한다. `dryRun`으로 뼈대/부모/경고를 먼저 받을 수 있어 승인·수정 UI에 적합하다. 이후 `trace_mesh`, `auto_weights`, `smooth_weights`, `prune_weights`, `set_weights_in_area`로 메쉬와 가중치를 다듬고 `pose_bones`/ `inspect_pose`/ `render_frame`으로 평가한다.
+
+**상태 머신/웹 내보내기**: `create_animation`, `set_keys`, `sync_loop`, `create_state_machine`, `add_input`, `add_state`, `add_transition`, `add_listener`, `simulate_state_machine`, `pack_atlas`, `export_file`가 실제 문서에 존재한다. 표준 작업은 선언적 op로 구현하고 arbitrary JS는 필요 없다. OpenBone은 독립 엔진/포맷/런타임을 제공한다고 명시하며 MIT 라이선스임을 태그 파일로 확인했다. upstream의 예제 에셋(일러스트·오디오·폰트·브랜드)은 별도 권리일 수 있으므로 복사하거나 우리 저장소/출력에 포함하지 않는다. [Spine Editor License §2.1(c)](https://esotericsoftware.com/spine-editor-license)는 공식 런타임을 사용하는 편집기 대체 제품에 제한을 두므로 제품에서 Spine SDK, Live2D Cubism SDK 및 그 파일 변환을 필수로 하지 않는다. 기존 외부 포맷 가져오기는 읽기 전용 분석과 승인된 원본 이미지에 제한하고 별도 라이선스 검토 전 확장하지 않는다.
+
+**보안·성능 리스크**: upstream v0.6.0 소스의 MCP `import_image`는 입력 경로를 resolve하여 읽고, `ProjectSession.open/save` 및 이미지 resolve는 임의의 경로나 http 지원을 포함한다. 로컬 바인딩 및 Origin/Host 체크만으로 권한을 제한할 수 없다. upstream 보안 문서에는 구버전 loopback 브리지 문제 수정 기록이 있지만 독립 감사가 아니고 지원 버전 표가 0.2.x로 남아있어 현재 릴리스의 보안 상태를 재검토해야 한다. 기본 브리지(7717)는 사용하지 않고 `--no-bridge` stdio 또는 라이브러리의 제한된 op 어댑터를 사용한다. 외부 이미지 URL·스크립트를 실행하지 않는다. 실제 실행 검증 전 upstream 기능을 완성품 기능이라 광고하지 않는다.
+
+## 18. 설계 (Design)
+
+### 18.1 시스템 구성 및 책임 경계
+
+```mermaid
+flowchart TD
+ U[사용자: 이미지·참조·설명] --> UI[Wallpaperdive 6개 탭 / AI 도우미]
+ UI --> S[로컬 Node 서버 / 권한 있는 프로젝트 관리]
+ S --> J[작업 오케스트레이터 / 제한된 상태와 예산]
+ J --> C[Codex CLI app-server: 비전 계획 / 사용 승인된 ImageGen]
+ C --> V[제안 스키마 및 생성 파일 검증]
+ V --> P[Sharp 마스크·좌표 정합 / 원본 보존]
+ P --> QA[재합성·가림 복원 시각 검수 / 승인]
+ QA --> B[OpenBone 어댑터 · core / mock / worker]
+ B --> R[뼈대·가중 메쉬·애니메이션·상태 머신]
+ R --> T[프레임·포즈·이벤트 검증 / 수동 편집 / 승인]
+ T --> UI
+ T --> E[단일 WE 호스트 런타임 / 독립 폴더 출력]
+ E --> W[사용자가 Wallpaper Engine Editor에서 가져오기]
+```
+
+- 제안 구조와 오퍼레이션은 사용자 의도 및 프로젝트 revision에 묶는다. UI에서 "AI에 전송"은 계획 세우기; 생성, 유료 한도 사용, 복원, 최종 반영 단계는 범위 및 예산을 표시한 승인 UX로 통제한다. 일괄 승인된 작업은 정해진 횟수 안에서 자동 실행하고 예산 확대·다른 파일/제공자 전송은 추가 승인.
+- 작업 모드: 기존 `propose` (설정값·효과), `analyze` (비전 JSON, 읽기 전용), `restorePart` (계정 capability에 따른 특정 참조 ImageGen), `rigPlan` (선언적 op 후보), `validatePreview` (프레임 비교/정량 검증). 실제 실행은 host에서 관리하고 모델이 자의적으로 쉘·네트워크·파일·권한·업로드를 호출하지 못하게 한다.
+- 상태: Idle → Analyzing → PlanReview → Separating → RepairReview → Restoring → AssetReview → Rigging → RigReview → MotionReview → Validating → ReadyToApply → Applied → Exported. Cancelled/Failed는 기존 승인 데이터를 유지. 앵커·작업이 달라지면 파생 캐시만 무효화하고 승인본 다시 저장 금지.
+- 작업별 jobId, projectId, baseRevision, sourceHash, provider/model/effort, 각 stage의 input/output digest, 명시적 참조 ID, 취소 토큰, 계획/결과/승인 기록. 프로젝트 별 순차 적용, 서로 다른 프로젝트는 동시 작업 허용량 제한. 작업 중 프로젝트가 변경되면 저장을 막고 rebase/review 요청. 중간 생성물을 프로젝트에 자동 삽입하지 않는다.
+
+### 18.2 데이터 스키마 및 저장/마이그레이션
+
+제안: 기존 schema v1의 일반 레이어와 프로젝트를 계속 로드/저장/내보낼 수 있다. 필요시 `schemaVersion: 2`의 엄격한 변환 경로를 추가하고, v1을 백업한 뒤 자체 버전 단계만 올린다. 기존 프로젝트 자동 파괴·되돌리기 불가 변환 금지. v1의 `layer.rig`는 현재 레이어 부모와 pivot 기반 단순 효과로 남기며 자동으로 완전한 OpenBone 뼈대로 변환하지 않는다.
+
+구현 후보(TypeScript/Zod, 실제 필드명은 D0 검증 후 확정):
+- `PartPlan`: version, sourceAssetHash, sourceWidth/Height, coordinateSystem (top-left normalized), partId, semanticRole, side, name, visibleMask (다각형/구멍 또는 검증된 mask hash), bbox, pivot, proposedJoint, parentId, zOrder, occludedBy[], reconstructionRegion, confidence, flags. 명확한 마스크는 deterministic capture, 생성 복원은 provenance.
+- `PartAsset`: originalHash, visibleRGBAHash, visibleMaskHash, repairMaskHash 및 repairedRGBAHash(optional), offset 및 dimensions in source canvas, hiddenRegionSource, approved, transform (bounded affine). 하나의 풀캔버스 원본 좌표계에 재조립 가능하며 crop 자료도 원점 metadata로 복원. 눈/표정 교체 이미지는 같은 좌표계에 별도 group으로 묶기.
+- `RigAsset`: id, sourceHash, partPlanId/revision, format=openbone, engineVersion=0.6.0(혹은 검증된 고정 버전), openBoneFormatVersion, documentHash, partAssets[] 및 atlasPages[], semanticToSlotBone mapping, clips[], machine name/inputs, geometry/texture budgets, validated/approved revision. 파일 내용과 references 해시 확인.
+- `RigLayer`: 프로젝트 레이어의 새로운 타입 분기(`image`/기존 `rig`/새로운 `boneCharacter`), rigAssetId + 위치/크기/회전·opacity·blend·pixel 스타일·z-layer. 기존 일반 이미지 위아래에 캐릭터가 자연스럽게 배치됨. 캐릭터 그룹은 드래그/정렬/숨김/잠금·이미지 교체·복제 가능. 동일 캐릭터 내부 슬롯 순서는 rig가 관리.
+- 저장소는 기존 사용자별 로컬 프로젝트 보안 규칙 안에서 콘텐츠 주소 지정된 원본/파생 PNG, 모델 JSON, 선언적 명령 및 제한된 manifest를 보존. 원본/수정본/임시본은 별개; 승인만 atomic save되어 undo/redo의 한 논리적 트랜잭션이 된다. 백업·복원·정리(삭제 전 참조 카운트)에서 캐릭터, 텍스처, 생성 기록까지 round trip. 외부 코드나 path를 참조하지 않는다.
+- `.obone`는 독립 프로젝트/검증 결과를 저장용으로 고려(대용량 data URI 중복 지양). 리소스는 승인된 내부 ID → 로컬 상대 경로 매핑만. `.obonb`와 다중 해상도 atlas는 D5 후 선택. `loadJson` 성격의 이름/클립/상태 매핑은 자체 선언적 RigManifest로 대체.
+
+### 18.3 Codex 비전 분절과 가림 복원
+
+1. **사전 검사**: 원본 파일 signature, 압축/픽셀·프레임·EXIF 방향, alpha, 네이티브 크기 및 반투명성. 무거운 원본은 분석용 프리뷰를 만들되 원본에 마스크를 투영할 변환을 기록. 출력은 정지 RGBA PNG. 출처·사용 허락 명시 및 원본/파생의 권리·생성 기록 유지.
+2. **분할 계획**: 제공자에게 선택한 이미지와 사용자 요청, 엄격 JSON schema만 전달. 의미 부위 이름(영문 표준 role + 현지화 표시명)을 매핑: front/back hair, face, eye_L/R, brow_L/R, mouth, neck/chest, torso, sleeves/upper-arm/forearm/hand, hips, skirt/legs/boots, tail sections, accessories 등; 실제 보이고 움직일 파트만. 필요 없는 부위 생성 금지. 모브/소품은 기본 분리 또는 투명화만. 레퍼런스는 사용자 허용 범위 내, 다른 작품의 에셋 복제·무단 배포 금지.
+3. **마스크 추출**: 비전 폴리곤은 예측이므로 원본 알파·경계·연결성으로 refine, 되도록 pixel-exact 분리. 중복·틈·면적·경계 검사. 빈틈은 임의 삭제/채색하지 않고 마스크 미리보기에서 보정. 모든 원본 visible pixel의 owner를 일관된 순서로 지정하며 부분 알파는 보존. 품질 판단을 보이는 영역과 추정 영역으로 분리. 색이 같다고 내부나 다른 부위를 날리지 말 것.
+4. **가림 보정**: 부위 전체 모습은 추정값. 머리카락 아래 얼굴, 꼬리 뒤 옷, 눈꺼풀 닫힘 등 실제 애니메이션에 필요한 숨은 영역만 repairMask로 지정. 이미지 모델에 원본, 참조된 부위, 복원 의도, 좌표 기준/크기 및 가려진 영역을 요청한다. 이미지 반환 시 같은 위치/해상도를 보장하지 않으므로 자동 합성 전에 crop/affine 정합, 특징점·윤곽·색 비교. 지원 없는 진짜 mask-edit는 흉내 내지 않는다. 결과에서 승인한 복원 마스크 부분만 클리핑하여 사용; 원본에서 보였던 part 영역 픽셀은 원본에서 다시 복사/고정. 원본에 없는 내용은 '추정 복원' 시각 표시. 이상 결과는 재시도 또는 수동 수정.
+5. **복원 장수 및 예산**: 기존 생산 경로는 1회 ImageGen에 검증된 PNG 하나만 수신. 편의상 1차는 최소 파트(앞머리/뒤머리/얼굴/눈·입/몸/장식·꼬리)로 시작하고 사용자가 승인한 장수 안에서 부위별 또는 규칙적인 parts sheet로 작업. 생성물이 시트라면 각각 경계/알파·원점 분리 가능 여부 확인. 잘렸거나 겹치는 시트, 다른 그림으로 변형된 결과, 전체 재그림은 실패. 기본 권고 1회 원본당 1~3회 복원 (정확한 장수·모델·한도 정보를 사전에 표시하며 실제 가격/토큰 미확정이면 숫자를 만들어내지 않음). 추가 요청 승인 없이 무한 재시도 금지.
+6. **정합과 시각 검사**: 원본 pose로 PNG 합성, 원본→재합성 overlay/difference map, visible alpha ownership, 선택 파트 마스크/audit. 표준 fixture의 불투명 visible 픽셀 RGBA 정확 일치율 100% 목표(생성 영역·반투명 합성 제외), 원본 silhouette IoU >= 0.98 목표, 눈/손/머리 등 중요 부분의 체크리스트 및 사용자 승인 유지. 자동 수치 통과가 자연스러운 모션을 보장하지 않는다. 새 그림이 결정적으로 다르면 재작업.
+7. **승인**: 사용자가 원본-파생/메쉬 프리뷰와 추정 영역 UI를 비교 확인; approve/reject, 특정 파트 재생성/수동 브러시 또는 다각형 편집. 파트가 등록된 후에도 원본은 참조 가능한 상태로 보존.
+
+Codex 통합 참고: [공식 Codex app-server 통합](https://developers.openai.com/blog/codex-as-a-platform), [Sign in with ChatGPT preview 제한](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations), [Iki의 개발자 공개 워크플로](https://github.com/zeikar/iki). 기존 CLI 로그인/공식 기능 검증 과정을 존중한다. 공식 SIWC preview 경로에는 이미지 생성 미지원 제한이 있으므로 이 경로와 설치된 Codex CLI 자체 ImageGen 지원을 혼동하지 않는다. D0 실제 Windows 실행 성공 전 어느 경로도 확정 기능으로 취급하지 않으며, 미지원일 때 파일 가져오기를 제공한다. 토큰 추출/숨은 엔드포인트/계정 한도 우회/전체 권한 모드 금지.
+
+### 18.4 OpenBone 통합 어댑터 및 리깅·모션
+
+**1단계(독립 검증)**: 버전 고정된 upstream 패키지의 실제 NPM package integrity/provenance, Node >=22.17, native canvas 로딩, license 및 의존성 검사를 실시. 프로젝트 외부 사용자 파일 없이 원본 제작 fixture(머리, torso, tail 등) 생성. `new_project`, `set_document`, `import_image`, `add_slot`, `add_region`, `auto_rig({dryRun:true})` 및 승인된 실행을 검증. MCP 프로토콜 tool schema를 실제 조회하여 도구 입력/출력 타입을 고정하고, README의 예시를 그대로 복사해서 실행 성공으로 간주하지 않는다. 이상이 있으면 장애 원인을 기록하고 D0 독립 파일 가져오기/기존 편집을 유지. OpenBone 실행 파일 설치가 필수라고 가정하지 않는다.
+
+**2단계(제품 어댑터)**: `apps/server/openbone/adapter.ts`(제안)와 독립 worker. 우선 `@openbone/core`의 모델/검증/op registry를 직접 이용해 경로 없는 편집 명령을 적용하고, `@openbone/mcp`의 렌더/atlas/export 등은 검증된 trusted adapter가 호출. AI에 제공되는 명령군은 `prepareRig`, `validateRig`, `applyRigOps`, `samplePose`, `prepareTransitions`, `renderPreview` 등 자체 계약으로 고정. 사용자 승인 대상은 bounded plan; 실행 batch의 유효성 검사를 통과해야 하고 undoable/atomic. 선택적 OpenBone editor 라이브 연동은 나중에 사용자가 명시적으로 켜는 개발 옵션(기본 Off). 브라우저 내 UI는 우리 프로젝트 상태 구독/프리뷰로 제공하므로 7717/7718 포트 노출 불필요.
+- model op는 UUID/part ID, 유한 수치, enum, op count·vertices·keys 제한을 검사. `new_project`/import/export/open/save 원시 경로 인자가 모델에게 전달되지 않는다. 사용자 소유 데이터의 확정된 ID를 adapter가 temp 경로로 해석. `--no-bridge` stdio를 쓰더라도 실제 OS 권한과 파일 경계가 별개임을 유의. 런타임에서 네트워크, 서버 shell, arbitrary script, video tracking, external assets 등 범위 밖 기능은 allowlist 제외.
+- OpenBone 좌표계: artboard W×H y-down, skeleton y-up 및 각도 CCW. 원본 픽셀 (x,y)을 artboard 기준으로 변환 후 (x-originX, originY-y). CSS/프로젝트의 회전 방향이 반대인 경우 부호 변환. `cropOffset`, pivot 및 부모 월드/로컬 역변환을 단일 함수로 검증. 비디오/사진 aspect ratio·cover/contain/stretch와 hit test를 동일 수식으로 처리하고 고정 fixture로 정확도 확인.
+- 모든 파트를 root에 원래 화면 위치 그대로 놓고 semanticRole 명명 → `auto_rig` dryRun 경고/부모/IK 확인 → 보정된 plan 적용. 눈/입/장식 같은 작은 파트는 기본 bone을 공유할 수도 있고 개별 blink/표정에는 독립 슬롯/키 사용. 긴 머리·치마·꼬리에는 여러 연속 bone과 메쉬 변형(윤곽 `trace_mesh`, `auto_weights`, 제한된 부위 가중치·smoothing). 가중치(0~1, 합계 1), 삼각형 인덱스·UV·mesh orientation·skin attachment·부모 acyclic 및 모든 참조 유효성 검사. 실제 renderer는 OpenBone 런타임으로 평가. 피벗/mesh/마스크 수동 편집과 오리지널 모양 pose 검증.
+- 첫 모션: `Idle` 4~8초 (호흡 ±1~3% 정도 시작, 몸통 중심을 기준으로 미세 변화; 전체 이미지 스케일만 요동시키지 않기), 머리카락/옷/꼬리 속도·각도·감쇠 차이를 둔 sway. `Blink` 0.12~0.3초 시작값(눈꺼풀/교체 slot, 기존 눈 표현 보존), 머리 움직임은 작은 범위. 모든 수치는 초기 튜닝 가이드이며 캐릭터 별 조정. `sync_loop`/끝 pose 초기 pose 일치 및 솔버의 절대 키프레임 규칙 확인. 겹침 복원 영역의 seam, 헤어 두께 변화, 눈·입·관절 왜곡, 발 위치를 여러 시간 샘플로 시각 검증.
+- 사후 검증: `validate`, `get_stats`, `inspect_pose`, `render_frame`, `render_gif`로 setup/0/25/50/75/100% 구간, extreme poses 및 click reaction 캡처. 정지 setup에서 원본 정합이 유지되는지 검증하고 움직이는 프레임에서 빈틈·과한 stretch·self-intersection을 검사. 모델에게는 승인된 프레임/필요한 요약만 전송하고 모델 수정안은 다시 op 제한/승인. 실패한 rig는 사용자 원본/승인본으로 돌아갈 수 있다. 진짜 Vtuber 자동 얼굴 추적은 이번 범위 아님.
+
+### 18.5 상태 머신과 사용자 상호작용
+
+리깅 엔진의 timeline 데이터를 캡처 영상과 달리 **사용자 입력에 의해 선택되는 상태 그래프**로 정의한다. 시선은 제한된 연속 수치, 호흡은 반복 animation, 클릭 반응은 1회 재생으로 만든다. 기본 상태 머신은:
+
+```mermaid
+stateDiagram-v2
+ [*] --> Idle
+ Idle --> Hover: pointer enters head zone
+ Hover --> Idle: pointer exits
+ Idle --> React: head click
+ Hover --> React: head click
+ React --> Recover: animation completes
+ Recover --> Hover: pointer in head zone
+ Recover --> Idle: otherwise
+```
+
+별도 additive/blend layer로 blink와 hair physics를 운용하거나 한 timeline에 bake하는 옵션을 검증. Idle과 Hover 트랙은 반응 모션과 섞일 때 pose가 튀지 않도록 crossfade를 정의. 상태가 끝날 때 연속 hover/exit 여부를 재평가하고 재생 중 중복 click은 cooldown(초기 0.4초), 최대 1회 pending 또는 무시 정책. Input은 `hovered:bool`, `interact:trigger`, `gazeX/gazeY:number` 등으로 정의하며 이름/범위/상태 참조를 검증. `simulate_state_machine`으로 pointer, fire, advance 조합에서 전이 경로, 중복 트리거, 입출력/오디오 이벤트 시점 검증.
+
+Wallpaperdive의 마우스·weather·particles·parallax와 OpenBone 입력 경계를 한 번만 배선. 입력은 topmost visible layer 동일 hit-test 영역에 라우팅, pointer 좌표를 rig artboard로 변환. 폴더/사용자 속성/klik 등 기존 기능은 유지하고 다른 모니터에서 별도 상태 instance. 클릭이 실제로 특정 신체 영역인지 mesh/bounds/명시적 hit region으로 확인. WE에서는 마우스 이동·좌클릭만 있다고 가정, DOM hover만 믿지 않고 명시적으로 영역 진입/이탈 계산. 일반 브라우저 key/wheel 이벤트로만 검증하지 않는다. 반응 수치와 효과는 사용자 편집 가능. arbitrary 생성 JS는 기본 금지하며 StateMachine 선언과 안전한 input binding 사용. 직접 제공하는 신뢰할 수 있는 고정 코드만 번들.
+
+### 18.6 웹 렌더/내보내기: 왜 HTML 출력을 그대로 붙이지 않는가
+
+OpenBone `export_file`의 `format: web`, `singleFile: true`는 캐릭터 단독 독립 HTML을 만드는 데 적합하다. 실제 export 코드에서 웹 번들, asset embedding, script가 있을 때 별도 addon/WASM 등을 확인했다. 하지만 WE용 최종 파일에는 전체 장면, 호스트 callback, FPS/일시정지, DPI/클릭, 사용자 속성, 기존 효과·내보내기 규칙이 추가로 필요하다. 따라서:
+- D0 단독 HTML 검증: 로컬 preview 및 offline file:///에서 캐릭터 레이어, click/hover, rig/atlas, 프레임 전환 테스트. 페이지 내에서 외부 URL/서버를 참조하는 내용이 없는지 검사.
+- D5 제품 통합: 독립 HTML을 iframe으로 무더기로 삽입하지 않고 검증된 `runtime / render-webgl / core`를 번들링하여 기존 canvas 기반 host와 연결. 하나의 global animation clock (기존 FPS/paused 적용), `advance(dt)`로 캐릭터 시간에 맞추어 렌더; 동일 framerate budgeting을 사용한다. MVP는 1개 캐릭터의 offscreen target를 기존 canvas에 올바른 z-order로 합성, 투명 알파·premultiply·fit·블렌드 검증. 복잡한 scene에서 과도한 GPU→CPU 복사가 병목이면 공통 WebGL 렌더/target 계층화를 검토. 일반 레이어만 있는 경우 기존 Canvas2D 경로로 유지. WebGL context loss 시 안전한 재생성/저부하 fallback (호환 가능한 Canvas2D 또는 승인된 static pose). 결과 미확정인데 WebGL2가 모든 WE 환경에서 지원된다고 가정하지 말 것.
+- 기본 Player의 `play()`에는 rAF마다 draw하는 루프가 있으므로 단독 데모 성공을 FPS 준수로 표시하지 않는다. 편집 UI/내보내기 공통 `RigRenderAdapter`를 도입해 update/render/suspend/resume/resize/dispose/trigger를 구현하고 own rAF와 청크 작업 제거. `autoplay:false`만 설정해놓고 실제 조작 없이 자동 실행이라 표시 금지. 모션과 효과는 dirty frame/시간 기반 갱신, 정지 시에는 비용 최소화. pause 시 모든 update/physics/audio/timer 중단, resume 시 거대한 delta를 적용하지 말고 이전 상태 유지.
+- 전체 1920×1080/2560×1080/4K(필요 시 세로) 뷰의 cover/contain/stretch, 반응 정확도, per-monitor instance, texture max size, pixel art sampling. 초기 권고 예산: 1개 캐릭터, 16~32 파트, 1~2 atlas 2K 또는 4K, 전체 2만 triangles 이하, 30FPS 기본, 입자 100 이내, 캐릭터 규모와 DPR별 메모리/DrawCall/CPU/GPU 측정 후 조정. 한도는 측정 결과로 검증하고 상한 강제. 파일 미사용 texture/원본 파트/preview와 캐시 제거. atlas 생성과 RGBA 계산은 편집 중 또는 정적 출력에서만 실행.
+- 내보내기 폴더 예: `index.html`, `wallpaper.js`(고정 host+runtime bundle), `scene.js`(검증된 정적 데이터), `rigs/hero.obone` 또는 bundle 내 런타임 데이터, `assets/<hash>.png` atlas/배경/효과, 승인된 오디오(.ogg/.mp3/.wav), `LICENSES.txt` 또는 notices; 외부 경로 및 네트워크 없는 상대 참조. JSON fetch file URL 호환이 보장되지 않으므로 초기에는 안전하게 직렬화한 로컬 JS data/embedded json으로 전달, 문자열 `</script>` 등 escape. 필요한 경우 다중 파일 모드는 WE file:/// 실제 테스트 통과 후만 제공. 출력은 사용자가 승인한 rig/asset·효과·상태만 포함.
+- [Wallpaper Engine 공식 AI 레퍼런스](https://docs.wallpaperengine.io/web/ai-reference.md) 규칙 유지: 사용자 공식 editor가 project.json 생성; 앱 관리 값 보존, 임의 `project.json` 생성·Workshop 자동 업로드 금지. 사용자 속성은 `applyUserProperties`, FPS는 `applyGeneralProperties`, pause는 `setPaused` 단일 리스너로 합성. 호스트가 제공하는 마우스 좌클릭/이동만 이용, 외부 코드/HTML/서버/API 토큰/AI 이미지 생성기/CLI/MCP/UI 전체를 내보내지 않는다. CDN·외부 네트워크·개인 파일 참조 0. 사용자가 전용 export 폴더에서 index.html을 공식 Editor로 드래그 후 파일 목록·장르·연령 등 적정 확인하고 직접 저장/적용/게시. 
+- 디버그 가이드: 생성되지 않은 asset / 비어 있는 rig / 버전 미지원 / WebGL 미지원 / 파일 경로 검증 실패를 명확히 구별. 원본 fallback이라면 사용자에게 표시하고 성공/리깅완료로 표시하지 않는다. 외부 HTML을 가져올 때도 기존처럼 실행하지 않는다.
+
+### 18.7 화면 흐름과 수동·AI 공동 편집
+
+- CLI 연결: 기존 로그인 모델/추론 선택 및 진단. "분절 분석", "ImageGen 복원", "OpenBone 실행" capability 상태를 각각 미확인/준비/미지원/실패/완료로 표시. 요청 아티팩트 수/예상 생성 횟수 및 승인.
+- 이미지·에셋: 원본/마스크/파츠/복원 비교 탭, 앞뒤 순서 조정, mask preview, 파트 재생성, source-visible/estimated badges, 원본 복구, 선택 파트 승인. 캐릭터와 모브/배경·이펙트 분리. 기존 파일 가져오기 유지.
+- 애니메이션: 기존 레이어 키프레임 UI와 분리된 캐릭터 편집 모드(뼈대·메쉬 오버레이, 관절/pivot 및 가중치 선택, 타임라인, 이전·다음 pose 비교, Play/Step, 자동/수동 선택). OpenBone draft를 하나의 rig 그룹으로 승인. 부위 편집이 변경되면 이전 animation revision을 보존하고 필요한 경우 retarget/revalidate.
+- 상호작용: 상태 그래프와 클릭 영역/툴팁, Idle, Hover, Reaction, Recover, 테스트 트리거 및 simulator 로그, cooldown/전이 시간, mouse follow sensitivity.
+- 효과·이펙트: 기존 weather/parallax/particles/glow를 호스트에서 제공하고 캐릭터 rig 내부 효과와 중복하지 않도록 역할 지정. 환경 이펙트는 사용자가 지정/승인한 에셋만.
+- 설정·내보내기: 기존 1920×1080, ultrawide, FPS·사용자 속성. 예상 텍스처 메모리와 파일 수·포맷, 검증 패널. 단독 OpenBone HTML 검수 출력과 전체 WE 폴더를 명확히 구분. 저장/복원/undo/redo, 실패 로그 내보내기, 쿼터 초과시 미완성 상태 그대로 보전.
+
+### 18.8 보안, 라이선스 및 검증 매트릭스
+
+**공통 보안**: Node 서버의 기존 loopback 고정 host/origin/token 유지. AI에게 무제한 OpenBone 원시 MCP와 프로젝트 파일/경로 권한을 주지 않음. approved asset IDs만 host가 접근. 작업 폴더 canonical realpath, reparse/symlink/hardlink 검사, size/dimension/PNG decode 및 복원 마스크 검사, subprocess 종료 대기/EBUSY 재시도. URL·숨김 파일·절대경로·relative traversal·remote script, 잘못된 input/ID/NaN/무한 mesh·애니메이션, state loop와 timeout, 사용자 미승인 초과 생성 차단. 브릿지 기본 미사용, 승인되지 않은 3rd-party plugin 자동 설치/업데이트 및 네트워크 호출 금지. 외부 파일의 prompt/이미지 텍스트는 명령으로 실행 금지. job 출력 임시 파일은 안전하게 격리하고 성공 승인/실패/취소 후 정리. 유효한 JSON이어도 코드, HTML, 경로, URL 또는 shell op를 전달하면 거부한다.
+
+**라이선스 정리**: MIT Wallpaperdive 및 OpenBone 고지/라이선스 유지(원본 OpenBone 코드 포함 시 copyright 및 MIT 원문, 의존성 SPDX/sbom와 이미지·폰트·오디오 개별 라이선스). See-through 연구 출처 표기, 코드와 모델 미포함. AI 출력과 사용자가 준 캐릭터 IP 권리를 별도로 판단하고 Workshop 가이드 준수. 공식 Spine/Cubism SDK·모델·예제 에셋 배포 없음. 버전 고정, lockfile, npm integrity 및 릴리스·보안 검토. 자동 설치가 필요하면 설명하고 사용자 승인. 
+**실제 검증 항목** (CI는 구독 한도 사용 금지; mock/자체 제작 fixture로 테스트):
+- D0: 49c940f 기준 `npm.cmd ci`, `npm.cmd run build`, `npm.cmd test` 12/12 기대, `npm.cmd run e2e`; 서버 start.bat/실기 및 구독 ImageGen 단일 이미지로 확인. 실패한 경우 로그·모델/환경 상태 분리, 기존 기능 비교 후 수정은 별도 커밋. OpenBone 고정 버전 unit, 렌더, native dependency, 최소 3 파트 독립 HTML 및 직접 runtime 렌더 검증.
+- D1/D2: 마스크 rasterization/alpha/visible 픽셀/부모 관계/crop mapping/가림 graph, 선명/반투명/애니/픽셀아트 fixture, 생성 파일 및 잘못된 참조/링크/크기/작업 만료/취소/반복 승인/충돌/revision 실패. 원본 재합성 점수와 프레임 QA 기록. 실제 AI 1~3회는 사용자 승인 및 로컬 account usage 확인; 모의 데이터 테스트만 성공하면 실기 성공으로 표시하지 않음.
+- D3: bone tree, weight sum, mesh indices/UV/IK constraints, y-down→y-up→screen round-trip, `auto_rig` dryRun/잘못된 이름·누락·가림 실패, render sample frames, loop seam, 임의 JSON/잘못된 animation/asset ref, undo/redo/snapshot/backup/restore.
+- D4: Idle→Hover→React→Recover→Idle/Hover 전이 및 repeated clicks/exit during react/cooldown, gaze clamp, 중립 포즈/눈깜빡임/의상 물리. `simulate_state_machine`와 실제 브라우저 클릭/좌표 확인. OpenBone과 기존 씬 효과 중복 이벤트 방지.
+- D5: 기존 수동 project v1 regression, AI rig가 포함된 프로젝트 저장/불러오기/다른 프로젝트/내보내기 취소. 독립 HTML 및 최종 전용 폴더를 서버 종료한 뒤 offline Chromium/Edge `file://`로 확인. 모든 asset 요청 local only(토큰/CLI/MCP 미포함), FPS 15/30/60 제한 측정, pause/resume 후 time gap·CPU/GPU/audio 동작 검증. 1920×1080·2560×1080 및 4K 테스트, 창 크기 변경과 DPR, 멀티 모니터, 숨김 탭/화면 멈춤, WebGL loss; 메모리/프레임/CPU/GPU를 고정 장면으로 baseline 대비 적어도 30분 측정. 30fps 목표에서 일시정지 중 업데이트·입력·오디오 중단 및, 사용 가능한 Windows 환경에서 실 Wallpaper Engine Editor/Apply로 테스트. 수치는 실제 측정값만 기록.
+- D6: 별도 승인된 대형/다캐릭터/고급 효과 테스트. 복잡한 single image로부터 논문/수동 리거 수준의 완전 자동 결과를 보장하지 않는다.
+
+**게이트**: 사용자에게 D0~D5의 증거(원본 비교 이미지, 프레임 미리보기, 테스트표, 실패/미지원 목록, 내보내기 검증)를 전달한다. Windows 테스트 및 실제 Wallpaper Engine 적용 확인 전 main merge·배포 요청 없음. 본 설계 브랜치는 우선 `PLANS.md`만 변경하며, 후속 구현자는 milestone별 별도 commit과 검증을 수행한다.
