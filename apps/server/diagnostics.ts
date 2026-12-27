@@ -17,7 +17,7 @@ const phases = [
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
- 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-review','rig-prepare','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
+ 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-align','parallel-dday-review','rig-prepare','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
 export type LogPhase = typeof phases[number]

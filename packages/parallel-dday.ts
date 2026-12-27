@@ -16,6 +16,13 @@ export function tileFor(t:DdayTarget,index:number,w:number,h:number,slotIndex:nu
  const ratio=(slotSize-2*GUTTER)/Math.max(crop.width,crop.height),width=Math.max(1,Math.round(crop.width*ratio)),height=Math.max(1,Math.round(crop.height*ratio))
  return {id:t.id,index,nativeMax:Math.max(w,h),crop,target,slot,frame:{x:slot.x+Math.floor((slotSize-width)/2),y:slot.y+Math.floor((slotSize-height)/2),width,height}}
 }
+/** Repack a previously recorded native crop into another sheet slot without
+ * changing its origin, target bounds or native pixel dimensions. */
+export function reframeTile(t:Tile,slotIndex:number,slotSize=SLOT_SIZE):Tile{
+ const slot={x:slotIndex%2*slotSize,y:Math.floor(slotIndex/2)*slotSize,width:slotSize,height:slotSize}
+ const ratio=(slotSize-2*GUTTER)/Math.max(t.crop.width,t.crop.height),width=Math.max(1,Math.round(t.crop.width*ratio)),height=Math.max(1,Math.round(t.crop.height*ratio))
+ return {...t,slot,frame:{x:slot.x+Math.floor((slotSize-width)/2),y:slot.y+Math.floor((slotSize-height)/2),width,height}}
+}
 export function extractCrop(src:Uint8Array,w:number,b:Box){const out=new Uint8Array(b.width*b.height*4);for(let y=0;y<b.height;y++)out.set(src.subarray(((b.y+y)*w+b.x)*4,((b.y+y)*w+b.x+b.width)*4),y*b.width*4);return out}
 const inside=(b:Box,x:number,y:number)=>x>=b.x&&x<b.x+b.width&&y>=b.y&&y<b.y+b.height
 export function targetContains(t:Tile,x:number,y:number){return inside(t.target,x,y)}
