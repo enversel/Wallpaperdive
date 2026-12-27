@@ -11,7 +11,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,9 +25,10 @@ const launcherName = "WallpaperdiveLauncher.exe"
 const official = "enversel/Wallpaperdive"
 
 type Update struct {
-	Branch, Local, Remote, Release string
-	Ahead, Behind                  int
-	Dirty                          bool
+	Branch, Local, Remote, TargetBranch, TargetLocal string
+	Ahead, Behind, TargetAhead                       int
+	TargetTime                                       int64
+	Dirty                                            bool
 }
 type runner func(context.Context, string, string, ...string) (string, error)
 type Progress func(string)
@@ -140,11 +140,10 @@ func tool(name string) (string, error) {
 	return p, nil
 }
 func gitState(ctx context.Context, root, git string, run runner) (Update, error) {
-	return gitStateTo(ctx, root, git, "", "", run)
+	return gitStateTo(ctx, root, git, "", run)
 }
-func gitStateTo(ctx context.Context, root, git, release, releaseCommit string, run runner) (Update, error) {
+func gitStateTo(ctx context.Context, root, git, remoteCommit string, run runner) (Update, error) {
 	var u Update
-	u.Release = release
 	out, err := run(ctx, root, git, "rev-parse", "--show-toplevel")
 	if err != nil || !samePath(root, out) {
 		return u, errors.New("Git 저장소가 아닌 설치본입니다. 서버 실행은 가능하지만 Git 업데이트는 지원하지 않습니다.")
@@ -160,16 +159,16 @@ func gitStateTo(ctx context.Context, root, git, release, releaseCommit string, r
 		return u, errors.New("현재 브랜치가 없습니다. detached HEAD에서는 업데이트하지 않습니다.")
 	}
 	target := "@{upstream}"
-	if release == "" {
+	if remoteCommit == "" {
 		upstream, err := run(ctx, root, git, "rev-parse", "--abbrev-ref", "--symbolic-full-name", target)
 		if err != nil || upstream != "origin/"+u.Branch {
 			return u, errors.New("현재 브랜치가 origin의 동명 브랜치를 추적하지 않습니다.")
 		}
 	} else {
-		if !sumRE.MatchString(releaseCommit) {
-			return u, errors.New("릴리즈 커밋을 확인하지 못했습니다.")
+		if !sumRE.MatchString(remoteCommit) {
+			return u, errors.New("원격 커밋을 확인하지 못했습니다.")
 		}
-		target = releaseCommit
+		target = remoteCommit
 	}
 	u.Local, err = run(ctx, root, git, "rev-parse", "HEAD")
 	if err != nil || !sumRE.MatchString(u.Local) {
@@ -220,59 +219,51 @@ func checkUpdate(ctx context.Context, root, git string, run runner) (Update, err
 	return after, nil
 }
 
-// Only GitHub's published latest stable release, never an arbitrary branch
-// name or user-supplied remote. A repository without a release can continue
-// using the existing development branch update mechanism.
-func latestReleaseTag(ctx context.Context) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+official+"/releases/latest", nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "WallpaperdiveLauncher")
-	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	res, err := client.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNotFound {
-		return "", nil
-	}
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("공식 릴리즈 확인 실패: HTTP %d", res.StatusCode)
-	}
-	var release struct {
-		Tag        string `json:"tag_name"`
-		Draft      bool   `json:"draft"`
-		Prerelease bool   `json:"prerelease"`
-	}
-	if err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&release); err != nil {
-		return "", errors.New("공식 릴리즈 정보를 읽지 못했습니다.")
-	}
-	if release.Draft || release.Prerelease || !validReleaseTag(release.Tag) {
-		return "", errors.New("공식 릴리즈 태그 형식 오류")
-	}
-	return release.Tag, nil
+// Select the latest actual branch head by commit committer time, not by
+// branch name or published release. A tie prefers the user's current branch;
+// otherwise compare names deterministically. Origin/HEAD is only an alias.
+type branchHead struct {
+	name, sha string
+	unix      int64
 }
-func validReleaseTag(tag string) bool {
-	if len(tag) > 100 || tag == "" || strings.Contains(tag, "..") || strings.Contains(tag, "//") {
-		return false
+
+func newestBranch(out, current string) (branchHead, error) {
+	var best branchHead
+	for _, line := range strings.Split(out, "\n") {
+		if line == "" {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) < 3 || len(fields) > 4 {
+			return best, errors.New("원격 브랜치 목록 형식 오류")
+		}
+		if len(fields) == 4 && fields[3] != "" {
+			continue
+		}
+		if !strings.HasPrefix(fields[2], "refs/remotes/origin/") {
+			return best, errors.New("원격 브랜치 형식 오류")
+		}
+		name := strings.TrimPrefix(fields[2], "refs/remotes/origin/")
+		if name == "HEAD" {
+			continue
+		}
+		stamp, err := strconv.ParseInt(fields[0], 10, 64)
+		if err != nil || stamp < 0 || !sumRE.MatchString(fields[1]) || name == "" || strings.HasPrefix(name, "-") || len(name) > 255 {
+			return best, errors.New("원격 브랜치 또는 커밋 정보 오류")
+		}
+		candidate := branchHead{name, fields[1], stamp}
+		if best.name == "" || candidate.unix > best.unix || (candidate.unix == best.unix && (candidate.name == current || best.name != current && candidate.name < best.name)) {
+			best = candidate
+		}
 	}
-	return regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`).MatchString(tag)
+	if best.name == "" {
+		return best, errors.New("공식 원격 브랜치가 없습니다.")
+	}
+	return best, nil
 }
-func checkLatestUpdate(ctx context.Context, root, git string, run runner, getRelease func(context.Context) (string, error)) (Update, error) {
-	tag, err := getRelease(ctx)
-	if err != nil {
-		return Update{}, err
-	}
-	if tag == "" {
-		return checkUpdate(ctx, root, git, run)
-	}
-	if !validReleaseTag(tag) {
-		return Update{}, errors.New("릴리즈 태그 형식 오류")
-	}
-	// Verify the local checkout and official origin BEFORE fetching a tag.
+func checkLatestBranchUpdate(ctx context.Context, root, git string, run runner) (Update, error) {
+	// Verify the checkout and origin before any network action. No dependency
+	// on the current branch upstream: it might have been renamed or removed.
 	top, err := run(ctx, root, git, "rev-parse", "--show-toplevel")
 	if err != nil || !samePath(root, top) {
 		return Update{}, errors.New("Git 프로젝트 폴더를 확인하세요.")
@@ -289,35 +280,134 @@ func checkLatestUpdate(ctx context.Context, root, git string, run runner, getRel
 	if err != nil || !sumRE.MatchString(head) {
 		return Update{}, errors.New("로컬 커밋 확인 실패")
 	}
-	if _, err = run(ctx, root, git, "check-ref-format", "refs/tags/"+tag); err != nil {
-		return Update{}, errors.New("릴리즈 태그 형식 오류")
-	}
-	// Fetch exactly the release tag into FETCH_HEAD without overwriting local
-	// tags, switching branch, modifying the working tree or resetting history.
-	if _, err = run(ctx, root, git, "fetch", "--no-tags", "origin", "refs/tags/"+tag); err != nil {
+	// Even a single-branch clone must see every official branch. The explicit
+	// refspec updates only origin's remote-tracking refs, never local branches.
+	if _, err = run(ctx, root, git, "fetch", "--prune", "--no-tags", "origin", "+refs/heads/*:refs/remotes/origin/*"); err != nil {
 		return Update{}, err
 	}
-	commit, err := run(ctx, root, git, "rev-parse", "FETCH_HEAD^{commit}")
-	if err != nil || !sumRE.MatchString(commit) {
-		return Update{}, errors.New("릴리즈 커밋 확인 실패")
+	out, err := run(ctx, root, git, "for-each-ref", "--sort=-committerdate", "--count=64", "--format=%(committerdate:unix)%09%(objectname)%09%(refname)%09%(symref)", "refs/remotes/origin/")
+	if err != nil {
+		return Update{}, err
 	}
-	u, err := gitStateTo(ctx, root, git, tag, commit, run)
+	newest, err := newestBranch(out, branch)
+	if err != nil {
+		return Update{}, err
+	}
+	if _, err = run(ctx, root, git, "check-ref-format", "refs/heads/"+newest.name); err != nil {
+		return Update{}, errors.New("최신 브랜치 이름을 확인할 수 없습니다.")
+	}
+	u, err := gitStateTo(ctx, root, git, newest.sha, run)
 	if err != nil {
 		return u, err
 	}
 	if u.Local != head || u.Branch != branch {
 		return Update{}, errors.New("확인 중 로컬 브랜치 또는 커밋이 변경되었습니다.")
 	}
+	u.TargetBranch = newest.name
+	u.TargetTime = newest.unix
+	// Find the exact local target ref (not a nested prefix). It can be absent
+	// or behind, but the launcher must never replace divergent local history.
+	out, err = run(ctx, root, git, "for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads/"+newest.name)
+	if err != nil {
+		return Update{}, err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Split(line, "\t")
+		if len(fields) == 2 && fields[0] == "refs/heads/"+newest.name {
+			if !sumRE.MatchString(fields[1]) {
+				return Update{}, errors.New("기존 대상 브랜치 확인 실패")
+			}
+			u.TargetLocal = fields[1]
+		}
+	}
+	if u.TargetLocal != "" {
+		out, err = run(ctx, root, git, "rev-list", "--left-right", "--count", u.TargetLocal+"..."+u.Remote)
+		if err != nil {
+			return Update{}, err
+		}
+		var behind int
+		n, e := fmt.Sscan(out, &u.TargetAhead, &behind)
+		if n != 2 || e != nil || u.TargetAhead < 0 || behind < 0 {
+			return Update{}, errors.New("대상 브랜치의 로컬 변경 확인 실패")
+		}
+	}
+	if u.TargetBranch == u.Branch && u.TargetLocal != u.Local {
+		return Update{}, errors.New("확인 중 대상 브랜치가 변경되었습니다.")
+	}
 	return u, nil
 }
+func applyBranchUpdate(ctx context.Context, root, git string, expected Update, run runner) error {
+	if !expected.canApply() || expected.TargetBranch == "" {
+		return errors.New("이 상태에서는 자동 업데이트할 수 없습니다.")
+	}
+	now, err := checkLatestBranchUpdate(ctx, root, git, run)
+	if err != nil {
+		return err
+	}
+	if now != expected || !now.canApply() {
+		return errors.New("확인 이후 최신 브랜치 또는 로컬 상태가 변경되었습니다. 다시 확인하세요.")
+	}
+	if now.TargetBranch != now.Branch {
+		if now.TargetLocal == "" {
+			// Create a new local branch pointing at the pinned confirmed SHA, not a
+			// mutable remote ref. Tracking is set only on this newly created branch.
+			if _, err = run(ctx, root, git, "switch", "--no-overwrite-ignore", "--no-track", "-c", now.TargetBranch, now.Remote); err != nil {
+				return err
+			}
+			if _, err = run(ctx, root, git, "branch", "--set-upstream-to=origin/"+now.TargetBranch, now.TargetBranch); err != nil {
+				// A single-branch clone may not map this remote ref in its
+				// config yet. Add only this official remote branch mapping;
+				// retain every existing fetch refspec and local branch.
+				if _, addErr := run(ctx, root, git, "remote", "set-branches", "--add", "origin", now.TargetBranch); addErr != nil {
+					return fmt.Errorf("브랜치는 전환됐지만 추적 설정 실패: %w", addErr)
+				}
+				if _, err = run(ctx, root, git, "branch", "--set-upstream-to=origin/"+now.TargetBranch, now.TargetBranch); err != nil {
+					return fmt.Errorf("브랜치는 전환됐지만 추적 설정 실패: %w", err)
+				}
+			}
+		} else {
+			if _, err = run(ctx, root, git, "switch", "--no-overwrite-ignore", "--no-guess", now.TargetBranch); err != nil {
+				return err
+			}
+			head, e := run(ctx, root, git, "rev-parse", "HEAD")
+			if e != nil || head != now.TargetLocal {
+				return errors.New("대상 로컬 브랜치가 변경되었습니다. 기존 커밋은 보존했습니다.")
+			}
+		}
+	}
+	if _, err = run(ctx, root, git, "merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", now.Remote); err != nil {
+		return err
+	}
+	head, err := run(ctx, root, git, "rev-parse", "HEAD")
+	if err != nil || head != now.Remote {
+		return errors.New("업데이트 후 커밋 확인 실패")
+	}
+	branch, err := run(ctx, root, git, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil || branch != now.TargetBranch {
+		return errors.New("업데이트 후 브랜치 확인 실패")
+	}
+	return nil
+}
 func (u Update) canApply() bool {
+	if u.TargetBranch != "" {
+		if u.Dirty || !sumRE.MatchString(u.Remote) || u.Local == u.Remote || u.TargetAhead > 0 {
+			return false
+		}
+		if u.TargetBranch == u.Branch {
+			return u.Behind > 0 && u.Ahead == 0
+		}
+		return true
+	}
 	return u.Behind > 0 && u.Ahead == 0 && !u.Dirty && sumRE.MatchString(u.Remote)
 }
 func applyUpdate(ctx context.Context, root, git string, expected Update, run runner) error {
+	if expected.TargetBranch != "" {
+		return applyBranchUpdate(ctx, root, git, expected, run)
+	}
 	if !expected.canApply() {
 		return errors.New("이 상태에서는 자동 업데이트할 수 없습니다.")
 	}
-	now, err := gitStateTo(ctx, root, git, expected.Release, expected.Remote, run)
+	now, err := gitState(ctx, root, git, run)
 	if err != nil {
 		return err
 	}
@@ -326,7 +416,7 @@ func applyUpdate(ctx context.Context, root, git string, expected Update, run run
 	}
 	// Merge only the exact commit confirmed by the user (fetch + ff-only merge
 	// is the non-destructive equivalent of pull --ff-only). No force/stash/reset.
-	if _, err = run(ctx, root, git, "merge", "--ff-only", "--no-edit", now.Remote); err != nil {
+	if _, err = run(ctx, root, git, "merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", now.Remote); err != nil {
 		return err
 	}
 	head, err := run(ctx, root, git, "rev-parse", "HEAD")

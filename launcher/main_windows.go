@@ -196,7 +196,7 @@ func (a *app) begin(status string, task func(string)) {
 	go task(root)
 }
 func (a *app) checkUpdate() {
-	a.begin("공식 최신 릴리즈 확인 중…", func(root string) {
+	a.begin("공식 전체 브랜치의 최신 커밋 확인 중…", func(root string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		git, e := tool("git")
@@ -204,7 +204,7 @@ func (a *app) checkUpdate() {
 			a.emit(jobResult{kind: "check", err: e})
 			return
 		}
-		u, e := checkLatestUpdate(ctx, root, git, runCommand, latestReleaseTag)
+		u, e := checkLatestBranchUpdate(ctx, root, git, runCommand)
 		if e != nil {
 			a.emit(jobResult{kind: "check", err: e})
 			return
@@ -228,7 +228,7 @@ func (a *app) apply(u Update) {
 		if e == nil {
 			e = applyUpdate(ctx, root, git, u, runCommand)
 		}
-		a.emit(jobResult{kind: "apply", err: e, text: "업데이트 완료. 실행 시 필요한 설치와 빌드가 자동으로 진행됩니다.", details: "현재 브랜치: " + u.Branch + "\r\n적용한 커밋: " + u.Remote[:7]})
+		a.emit(jobResult{kind: "apply", err: e, text: "업데이트 완료. 실행 시 필요한 설치와 빌드가 자동으로 진행됩니다.", details: "현재 브랜치: " + u.TargetBranch + "\r\n적용한 커밋: " + u.Remote[:7]})
 	})
 }
 func batchCommand(root string) (*exec.Cmd, error) {
@@ -341,30 +341,33 @@ func (a *app) process(r jobResult) {
 	if r.kind == "check" && r.update != nil {
 		u := *r.update
 		d := fmt.Sprintf("현재 브랜치: %s\r\n로컬: %s  |  원격: %s\r\n로컬 앞섬: %d · 원격 앞섬: %d", u.Branch, u.Local[:7], u.Remote[:7], u.Ahead, u.Behind)
-		if u.Release != "" {
-			d += "\r\n공식 최신 릴리즈: " + u.Release
-		} else {
-			d += "\r\n공식 릴리즈 없음 · 개발 브랜치 확인"
+		d += "\r\n최신 원격 브랜치: " + u.TargetBranch + " · " + time.Unix(u.TargetTime, 0).Local().Format("2006-01-02 15:04:05")
+		if u.TargetAhead > 0 {
+			d += "\r\n최신 브랜치의 로컬 커밋이 앞서거나 갈라졌습니다. 기존 작업을 보존합니다."
 		}
 		if u.Dirty {
 			d += "\r\n로컬 변경 사항이 있어 자동 적용할 수 없습니다. 기존 파일은 그대로 유지됩니다."
 		}
 		writeText(a.detail, d)
 		switch {
-		case u.Behind == 0 && (u.Release != "" || u.Ahead == 0):
-			writeText(a.status, "최신 릴리즈 또는 개발 브랜치가 이미 포함되어 있습니다.")
+		case u.Local == u.Remote:
+			writeText(a.status, "이미 최신 원격 커밋입니다.")
 		case u.canApply():
 			occupied, e := portBusy()
 			if e != nil || occupied {
 				writeText(a.status, "업데이트 있음. 기존 서버를 종료한 뒤 다시 확인하세요.")
 				return
 			}
-			writeText(a.status, fmt.Sprintf("새 업데이트 %d개 발견.", u.Behind))
-			releaseLabel := u.Branch
-			if u.Release != "" {
-				releaseLabel = "릴리즈 " + u.Release
+			if u.TargetBranch != u.Branch {
+				writeText(a.status, "최신 브랜치 "+u.TargetBranch+" 발견.")
+			} else {
+				writeText(a.status, fmt.Sprintf("새 업데이트 %d개 발견.", u.Behind))
 			}
-			if a.messageBox(fmt.Sprintf("%s의 확인된 커밋 %s에서 %s로 업데이트할까요?\n로컬 변경 사항을 덮어쓰거나 브랜치를 전환하지 않습니다.", releaseLabel, u.Local[:7], u.Remote[:7]), "업데이트 적용", 0x24) == 6 {
+			message := fmt.Sprintf("최신 %s 브랜치의 %s 커밋으로 업데이트할까요?\n기존 로컬 변경이나 커밋을 덮어쓰지 않습니다.", u.TargetBranch, u.Remote[:7])
+			if u.TargetBranch != u.Branch {
+				message = fmt.Sprintf("현재 %s → 최신 %s 브랜치 (%s)로 전환할까요?\n현재 브랜치와 커밋은 그대로 남으며 변경을 강제 삭제하지 않습니다.", u.Branch, u.TargetBranch, u.Remote[:7])
+			}
+			if a.messageBox(message, "최신 브랜치 적용", 0x24) == 6 {
 				a.apply(u)
 			}
 		default:

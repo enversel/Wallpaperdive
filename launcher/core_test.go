@@ -192,7 +192,7 @@ func TestPrepareInstallsOnlyWhenNeededAndAlwaysBuilds(t *testing.T) {
 	}
 }
 
-func TestLatestReleaseAcrossRenamedBranch(t *testing.T) {
+func TestLatestRemoteBranchAcrossSingleBranchClone(t *testing.T) {
 	git, err := tool("git")
 	if err != nil {
 		t.Skip("git missing")
@@ -211,51 +211,115 @@ func TestLatestReleaseAcrossRenamedBranch(t *testing.T) {
 		}
 		return v
 	}
-	run(root, "init", "--bare", remote)
-	run(root, "init", "-b", "Old", author)
+	commit := func(dir, message, date string) {
+		t.Helper()
+		t.Setenv("GIT_AUTHOR_DATE", date)
+		t.Setenv("GIT_COMMITTER_DATE", date)
+		run(dir, "add", ".")
+		run(dir, "commit", "-m", message)
+	}
+	run(root, "init", "--bare", "--initial-branch=main", remote)
+	run(root, "init", "-b", "main", author)
 	run(author, "config", "user.name", "Fixture")
 	run(author, "config", "user.email", "fixture@example.invalid")
 	fixture(t, author)
-	run(author, "add", ".")
-	run(author, "commit", "-m", "old")
+	commit(author, "main", "2026-12-25T12:00:00Z")
 	run(author, "remote", "add", "origin", remote)
-	run(author, "push", "-u", "origin", "Old")
-	run(root, "clone", "-b", "Old", remote, client)
-	run(author, "branch", "-m", "New")
-	write(t, filepath.Join(author, "release.txt"), "new release")
-	run(author, "add", ".")
-	run(author, "commit", "-m", "release")
-	run(author, "tag", "-a", "v1.0.0", "-m", "stable")
-	run(author, "push", "origin", "New", "refs/tags/v1.0.0")
-	run(author, "push", "origin", "--delete", "Old")
-	head := run(client, "rev-parse", "HEAD")
-	releaseHead := run(author, "rev-parse", "HEAD")
+	run(author, "push", "-u", "origin", "main")
+	mainHead := run(author, "rev-parse", "HEAD")
+	run(root, "clone", "--single-branch", "-b", "main", remote, client)
+	run(client, "config", "user.name", "Fixture")
+	run(client, "config", "user.email", "fixture@example.invalid")
+	run(author, "switch", "-c", "SAM2")
+	write(t, filepath.Join(author, "new.txt"), "SAM2")
+	commit(author, "SAM2", "2026-12-26T12:00:00Z")
+	run(author, "push", "origin", "SAM2")
+	latest := run(author, "rev-parse", "HEAD")
+	run(author, "switch", "-c", "older", mainHead)
+	write(t, filepath.Join(author, "old.txt"), "older")
+	commit(author, "older", "2026-12-25T13:00:00Z")
+	run(author, "push", "origin", "older")
 	localRunner := func(ctx context.Context, dir, program string, args ...string) (string, error) {
 		if strings.Join(args, " ") == "remote get-url origin" {
 			return "https://github.com/enversel/Wallpaperdive.git", nil
 		}
 		return runCommand(ctx, dir, program, args...)
 	}
-	release := func(context.Context) (string, error) { return "v1.0.0", nil }
-	u, e := checkLatestUpdate(ctx, client, git, localRunner, release)
+	u, e := checkLatestBranchUpdate(ctx, client, git, localRunner)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if u.Release != "v1.0.0" || u.Branch != "Old" || u.Local != head || u.Remote != releaseHead || !u.canApply() {
+	if u.TargetBranch != "SAM2" || u.Branch != "main" || u.Local != mainHead || u.Remote != latest || !u.canApply() {
 		t.Fatalf("%+v", u)
 	}
 	write(t, filepath.Join(client, "start.bat"), "my edit")
 	if e = applyUpdate(ctx, client, git, u, localRunner); e == nil {
-		t.Fatal("dirty update allowed")
+		t.Fatal("dirty switch allowed")
 	}
 	run(client, "restore", "start.bat")
+	// Local unpushed work must remain on main while switching to the newest branch.
+	write(t, filepath.Join(client, "local.txt"), "my local work")
+	commit(client, "local", "2026-12-26T10:00:00Z")
+	localHead := run(client, "rev-parse", "HEAD")
+	u, e = checkLatestBranchUpdate(ctx, client, git, localRunner)
+	if e != nil || !u.canApply() || u.Ahead != 1 {
+		t.Fatalf("local branch %+v %v", u, e)
+	}
 	if e = applyUpdate(ctx, client, git, u, localRunner); e != nil {
 		t.Fatal(e)
 	}
-	if run(client, "rev-parse", "HEAD") != releaseHead || run(client, "branch", "--show-current") != "Old" {
-		t.Fatal("release update changed branch or failed")
+	if run(client, "rev-parse", "HEAD") != latest || run(client, "branch", "--show-current") != "SAM2" || run(client, "rev-parse", "refs/heads/main") != localHead {
+		t.Fatal("latest branch or previous local commit was not preserved")
 	}
-	if validReleaseTag("--bad") || validReleaseTag("test..x") || validReleaseTag("test//x") {
-		t.Fatal("unsafe tag accepted")
+	if run(client, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}") != "origin/SAM2" {
+		t.Fatal("new branch tracking missing")
+	}
+	if e = applyUpdate(ctx, client, git, u, localRunner); e == nil {
+		t.Fatal("stale confirmation accepted")
+	}
+	// A further remote update on the same branch simply fast-forwards.
+	run(author, "switch", "SAM2")
+	write(t, filepath.Join(author, "more.txt"), "updated")
+	commit(author, "SAM2 next", "2026-12-27T12:00:00Z")
+	run(author, "push", "origin", "SAM2")
+	n, e := checkLatestBranchUpdate(ctx, client, git, localRunner)
+	if e != nil || !n.canApply() || n.TargetBranch != "SAM2" || n.Behind != 1 {
+		t.Fatalf("%+v %v", n, e)
+	}
+	if e = applyUpdate(ctx, client, git, n, localRunner); e != nil {
+		t.Fatal(e)
+	}
+	// An already existing target branch with divergent local work is never reset.
+	run(client, "switch", "-c", "SAM3")
+	write(t, filepath.Join(client, "private.txt"), "private")
+	commit(client, "local SAM3", "2026-12-27T12:10:00Z")
+	privateHead := run(client, "rev-parse", "HEAD")
+	run(client, "switch", "SAM2")
+	run(author, "switch", "-c", "SAM3")
+	write(t, filepath.Join(author, "another.txt"), "remote")
+	commit(author, "remote SAM3", "2026-12-27T13:00:00Z")
+	run(author, "push", "origin", "SAM3")
+	blocked, e := checkLatestBranchUpdate(ctx, client, git, localRunner)
+	if e != nil || blocked.TargetBranch != "SAM3" || blocked.canApply() || blocked.TargetAhead != 1 {
+		t.Fatalf("%+v %v", blocked, e)
+	}
+	if e = applyUpdate(ctx, client, git, blocked, localRunner); e == nil {
+		t.Fatal("divergent target allowed")
+	}
+	if run(client, "rev-parse", "refs/heads/SAM3") != privateHead {
+		t.Fatal("local target overwritten")
+	}
+}
+func TestNewestBranchTiesAndAliases(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	other := strings.Repeat("b", 40)
+	raw := "11\t" + sha + "\trefs/remotes/origin/HEAD\trefs/remotes/origin/main\n10\t" + sha + "\trefs/remotes/origin/SAM2\t\n10\t" + other + "\trefs/remotes/origin/main\t\n9\t" + sha + "\trefs/remotes/origin/old"
+	best, e := newestBranch(raw, "main")
+	if e != nil || best.name != "main" || best.sha != other {
+		t.Fatalf("%+v %v", best, e)
+	}
+	best, e = newestBranch(raw, "other")
+	if e != nil || best.name != "SAM2" {
+		t.Fatalf("%+v %v", best, e)
 	}
 }

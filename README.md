@@ -14,7 +14,7 @@ PSD 첨부 또는 PSD 만들기 → 원본 좌표 레이어 분리·복원 → �
 
 ## 시작하기
 
-Windows 10/11 x64, Node.js 22.17 이상, 최신 Edge 또는 Chrome을 권장합니다. **Windows 실행기 `WallpaperdiveLauncher.exe`**를 저장소 루트(`start.bat` 옆)에 놓고 실행하면, **업데이트 확인**과 **실행** 버튼으로 공식 최신 안정 릴리즈를 먼저 확인·안전한 적용(릴리즈가 없으면 개발 브랜치 확인), 종속성 설치와 빌드, 서버 실행을 할 수 있습니다. Git 업데이트에는 Git for Windows가 필요합니다. [실행기 사용법과 빌드](docs/LAUNCHER.md).
+Windows 10/11 x64, Node.js 22.17 이상, 최신 Edge 또는 Chrome을 권장합니다. **Windows 실행기 `WallpaperdiveLauncher.exe`**를 저장소 루트(`start.bat` 옆)에 놓고 실행하면, **업데이트 확인**과 **실행** 버튼으로 공식 전체 브랜치 중 최신 커밋 확인·승인 후 안전한 업데이트/브랜치 전환, 종속성 설치와 빌드, 서버 실행을 할 수 있습니다. Git 업데이트에는 Git for Windows가 필요합니다. [실행기 사용법과 빌드](docs/LAUNCHER.md).
 
 실행기를 사용하지 않아도 기존 수동 실행 방법을 유지합니다. 처음 한 번 저장소 폴더에서 터미널을 열고 실행하세요. 패키지를 받으려면 인터넷이 필요합니다.
 
