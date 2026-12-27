@@ -60,6 +60,13 @@ else if(args[0]==='app-server'){
    if(text.includes('wrong-ref'))item.inputImages=[{sha256:'unknown'}]
    if(text.includes('bad-bytes'))item.result='AAAA'
    if(text.includes('no-tool'))event('item/completed',{item,turnId:'old'})
+   else if(p.sandboxPolicy.type==='readOnly'&&text.includes('structured-plan-fixture')){
+     const shape=p.outputSchema;assert(shape.type==='object'&&shape.additionalProperties===false&&shape.required.includes('parts'))
+     const arr=shape.properties.parts;assert(arr.minItems===1&&arr.maxItems<=64&&arr.items.required.includes('samPoints'))
+     assert(arr.items.properties.points.items.items.type==='number')
+     assert(!JSON.stringify(shape).includes('prefixItems'))
+     event('item/completed',{item:{type:'agentMessage',text:'{"parts":[{"id":"hair","name":"앞머리 ১৭","role":"hair","side":"center","zOrder":1,"points":[[0.১৭,0.12],[0.84,0.12],[0.84,0.43],[0.16,0.43]],"holes":[],"samPoints":[[0.5,0.১৬,1]]}]}'}})
+   }
    else if(p.sandboxPolicy.type==='readOnly'&&text.includes('long-json-fixture'))event('item/completed',{item:{type:'agentMessage',text:'{"parts":['+' '.repeat(text.includes('over-limit')?181000:40000)+']}'}})
    else if(p.sandboxPolicy.type==='readOnly')event('item/completed',{item:{type:'agentMessage',text:JSON.stringify([{name:'앞머리',kind:'hair',points:[[0,0],[1,0],[0.5,0.3]],pivot:[0.5,0],occlusion:'이마'}])}})
    else {

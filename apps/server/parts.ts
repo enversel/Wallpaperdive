@@ -1,3 +1,4 @@
+import {parseModelJson} from './model-json.ts'
 import { z } from 'zod'
 import sharp from 'sharp'
 import { randomUUID } from 'node:crypto'
@@ -32,7 +33,7 @@ export async function suggest(p: Project, input: unknown, signal: AbortSignal) {
     () => {},
   )
   try {
-    return plan.parse(JSON.parse(answer.replace(/^```(?:json)?\s*|\s*```$/g, '')))
+    return plan.parse(parseModelJson(answer))
   } catch {
     throw new Problem('분리 계획 형식 오류 · 다각형을 직접 조정하세요')
   }

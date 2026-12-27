@@ -1,3 +1,4 @@
+import {parseModelJson} from './model-json.ts'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { assemblyReview,modelAssemblyReview,modelAssemblyReviewEnvelope,type AssemblyReview } from '../../packages/assembly-review.ts'
@@ -15,7 +16,7 @@ const reviewRequest=z.strictObject({
 const maxPixels=12_000_000
 function parseAnswer(answer:string){
  if(typeof answer!=='string'||answer.length>100_000)throw new Problem('AI 조립 검토 응답 크기 제한')
- try{return modelAssemblyReviewEnvelope.parse(JSON.parse(answer.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1')))}
+ try{return modelAssemblyReviewEnvelope.parse(parseModelJson(answer))}
  catch{throw new Problem('AI 조립 검토 응답 형식이 올바르지 않습니다. 기존 합성은 보존됩니다.')}
 }
 export function validateReviewAnswer(answer:string,inventory:Inventory,width:number,height:number,currentPlan:AssemblyPlan,evidence:AssemblyReview['evidence']):AssemblyReview{

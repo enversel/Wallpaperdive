@@ -1,3 +1,4 @@
+import {parseModelJson} from './model-json.ts'
 import {z} from 'zod'
 import {uid,type Project} from '../../packages/schema.ts'
 import {diveAgentPlan,parseAgentPlan} from '../../packages/dive-agent.ts'
@@ -30,7 +31,7 @@ export async function planDiveAgent(p:Project,input:unknown,signal:AbortSignal){
  const response=await analyzeVision(visual.project,{...q,attachments:visual.attachments},instruction,signal,()=>{},visual.transient)
  signal.throwIfAborted();check(p)
  try{
-   const plan=parseAgentPlan(JSON.parse(response.answer.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1')))
+   const plan=parseAgentPlan(parseModelJson(response.answer))
    if(plan.steps.some(s=>s.op==='rig_character'&&s.method==='restored_sheet')&&!q.restoredSheet)throw Error('restored feature unavailable')
    return {plan,model:response.model}
  }catch{throw new Problem('Dive 계획 형식이 올바르지 않거나 지원되지 않는 동작입니다. 다시 요청하세요.')}

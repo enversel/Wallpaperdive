@@ -1,3 +1,4 @@
+import {parseModelJson} from './model-json.ts'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -469,7 +470,7 @@ export async function chat(
   check(p)
   let change
   try {
-    const parsed = proposal.parse(JSON.parse(answer.replace(/^```(?:json)?\s*|\s*```$/g, '')))
+    const parsed = proposal.parse(parseModelJson(answer))
     apply(p, l?.id, parsed)
     change = parsed
   } catch {
@@ -489,6 +490,7 @@ export async function productionTurn(
   signal: AbortSignal,
   emit: (e: object) => void,
   transient?:ReadonlyMap<string,Buffer>,
+  outputSchema?:Record<string,unknown>,
 ) {
   // Transient reviewed buffers are server-created, content-addressed, and
   // validated by attachedAssets for both vision and masked image repair.
@@ -576,6 +578,7 @@ export async function productionTurn(
               }
             : { type: 'readOnly', networkAccess: false },
           input: [{ type: 'text', text: instruction }, ...inputs],
+          ...(outputSchema&&!image?{outputSchema}:{}),
         })
         const turnId = z.string().min(1).parse(turn.id)
         let output: Buffer | undefined,
@@ -647,9 +650,9 @@ export async function productionTurn(
   }
 }
 
-export async function analyzeVision(p: Project,q: Selection & {provider?:ConversationProviderId},instruction:string,signal:AbortSignal,emit:(e:object)=>void,transient?:ReadonlyMap<string,Buffer>) {
+export async function analyzeVision(p: Project,q: Selection & {provider?:ConversationProviderId},instruction:string,signal:AbortSignal,emit:(e:object)=>void,transient?:ReadonlyMap<string,Buffer>,outputSchema?:Record<string,unknown>) {
  const provider=q.provider??'codex'
- if(provider==='codex')return productionTurn(p,q,instruction,false,signal,emit,transient)
+ if(provider==='codex')return productionTurn(p,q,instruction,false,signal,emit,transient,outputSchema)
  if(provider==='mock')throw new Problem('로컬 고정 제안은 이미지 분석을 지원하지 않습니다')
  const result=await otherTurn(provider,q,instruction,attachedAssets(p,q,transient),signal,emit,MAX_ANALYSIS_CHARS)
  signal.throwIfAborted();check(p)

@@ -1,3 +1,4 @@
+import {parseModelJson} from './model-json.ts'
 import { randomUUID } from 'node:crypto'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import fs from 'node:fs'
@@ -153,7 +154,7 @@ export async function approveAssemblySheet(p:Project,input:unknown){
 }
 function parseAssemblyResponse(answer:string){
  if(answer.length>100000)throw new Problem('조립 계획 JSON 크기 제한')
- try{return assemblyPlan.parse(JSON.parse(answer.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i,'$1')))}
+ try{return assemblyPlan.parse(parseModelJson(answer))}
  catch{throw new Problem('조립 계획 형식 오류: 정확한 조각 번호, 배치, 관절 및 부모 관계를 확인하세요.')}
 }
 export async function analyzeAssemblySheet(p:Project,input:unknown,signal:AbortSignal){

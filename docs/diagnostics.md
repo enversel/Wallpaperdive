@@ -69,3 +69,5 @@ The logfile is local to the selected storage directory; it is not uploaded. It r
 ## 분절 계획 응답 오류
 
 `provider-answer`는 AI 응답의 글자 수(`outputCount`)와 바이트 수만 기록합니다. 분석 응답은 최대 180,000자이며, 한도를 넘으면 명시적으로 중단합니다(이전처럼 32,000자에서 JSON을 잘라내지 않습니다). `decomposition-plan`에서 `DECOMPOSITION_JSON_SYNTAX`, `DECOMPOSITION_SCHEMA`, `DECOMPOSITION_GEOMETRY`, `PROVIDER_ANSWER_LIMIT` 등의 오류 코드(응답 크기 초과는 `provider-answer`)와 허용된 필드 분류·0부터 시작하는 파트/점 인덱스 등을 확인할 수 있습니다. 실제로 반환된 잘못된 계획은 현재 로컬 편집기의 JSON 입력란에만 표시하며, 로그에는 기록하지 않습니다. 분석 실패 시 예시 윤곽은 자동 승인될 수 없으며, 유효한 분석 결과 또는 사용자가 수정하고 명시적으로 적용한 계획으로 다시 진행합니다.
+
+- 모델 응답의 JSON 숫자 위치에 벵골어·전각 숫자 등 Unicode 십진 숫자가 들어간 경우 숫자의 값을 보존한 ASCII로 변환하고 다시 엄격하게 검증합니다. 문자열 안의 문자는 변경하지 않습니다. 로그는 변환한 숫자 개수(`normalizedDigits`)와 파싱 오류 위치(`jsonOffset`)만 남기며 응답 원문은 남기지 않습니다. 잘린 응답이나 불완전한 파트는 자동으로 채우거나 재요청하지 않습니다.

@@ -1,0 +1,24 @@
+import {decompositionRoles} from '../../packages/decomposition.ts'
+import {MAX_SEMANTIC_PARTS,SAM_MAX_TOTAL_PIXELS} from '../../packages/rig-limits.ts'
+// Codex app-server TurnStartParams.outputSchema constrains final assistant output.
+// Use the supported homogeneous-array subset rather than tuple prefixItems:
+// the more restrictive existing semantic schema still validates all values,
+// unique IDs, actual geometry, hierarchy, and positive/negative labels.
+function object(properties:Record<string,unknown>){
+ return {type:'object',properties,required:Object.keys(properties),additionalProperties:false}
+}
+function array(items:unknown,minItems:number,maxItems:number){return {type:'array',items,minItems,maxItems}}
+const number={type:'number',minimum:0,maximum:1}
+const point=array(number,2,2),samPoint=array(number,3,3)
+export function visibleOutputSchema(width:number,height:number,sam:boolean){
+ const limit=sam?Math.min(MAX_SEMANTIC_PARTS,Math.floor(SAM_MAX_TOTAL_PIXELS/(width*height))):MAX_SEMANTIC_PARTS
+ const polygon=array(point,3,96)
+ return object({parts:array(object({
+  id:{type:'string'},name:{type:'string'},role:{type:'string',enum:[...decompositionRoles]},
+  side:{type:'string',enum:['left','right','center']},zOrder:{type:'integer',minimum:0,maximum:255},
+  points:polygon,holes:array(polygon,0,8),samPoints:array(samPoint,0,16),
+ }),1,limit)})
+}
+export function samCorrectionOutputSchema(width:number,height:number){
+ return object({answer:{type:'string'},correction:{anyOf:[{type:'null'},object({kind:{type:'string',enum:['sam_plan']},plan:visibleOutputSchema(width,height,true)})]}})
+}

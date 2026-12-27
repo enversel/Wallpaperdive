@@ -68,7 +68,7 @@ try{
   const editor=dialog.getByLabel('의미 계획 JSON'),rejected=JSON.parse(await editor.inputValue())
   assert.equal(rejected.parts.length,2);assert.equal(rejected.parts[1].id,'arm');assert.equal(rejected.parts[1].zOrder,1)
   assert(await dialog.locator('[data-agent-target="rig-split"]').isDisabled())
-  await editor.fill(JSON.stringify(plan));await dialog.getByRole('button',{name:'JSON 계획 적용'}).click()
+  await editor.fill(JSON.stringify(plan).replace('0.3','0.৩'));await dialog.getByRole('button',{name:'JSON 계획 적용'}).click()
   await gate('rig-split',/원본 위치 고정 분절 검수 승인/)
   await state('anchor-cut').waitFor()
   await dialog.getByText(/정지 원본 픽셀 일치 100.00%/).waitFor()

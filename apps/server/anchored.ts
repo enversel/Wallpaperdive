@@ -1,3 +1,4 @@
+import {parseModelJson} from './model-json.ts'
 import {z} from 'zod'
 import sharp from 'sharp'
 import {uid,type Project} from '../../packages/schema.ts'
@@ -50,7 +51,7 @@ export async function inferAnchoredOcclusion(p:Project,input:unknown,signal:Abor
   const {answer}=await analyzeVision(context,{...q,attachments:[source.id,guideAsset.id]},instructions,signal,()=>{},new Map([[guideAsset.id,guide]]))
   signal.throwIfAborted();check(p)
   try{
-   const order=anchoredOcclusion.parse(JSON.parse(answer.trim().replace(/^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i,'$1')))
+   const order=anchoredOcclusion.parse(parseModelJson(answer))
    mergeAnchoredOcclusion(d.anchored.visiblePlan,order)
    logEvent('anchor-order',{outcome:'ok',provider:q.provider,stats:{parts:order.parts.length}})
    return {order}

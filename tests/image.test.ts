@@ -69,6 +69,12 @@ test('app-server pagination, selection, attachment isolation, job binding and ex
   const long=await analyzeVision(p,{...q,provider:'codex'},'long-json-fixture',AbortSignal.timeout(5000),()=>{})
   assert(long.answer.length>32000);assert.deepEqual(JSON.parse(long.answer),{parts:[]})
   await assert.rejects(analyzeVision(p,{...q,provider:'codex'},'long-json-fixture over-limit',AbortSignal.timeout(5000),()=>{}),/크기 한도 초과/)
+  const {analyzeDive}=await import('../apps/server/dive.ts')
+  const structured=await analyzeDive(p,{id:p.id,revision:p.revision,asset:p.assets[0].id,provider:'codex',model:'test-model',effort:'ultra',confirmed:true,brief:'structured-plan-fixture',anchored:true,sam:true},AbortSignal.timeout(5000))
+  assert.equal(structured.plan.parts.length,1)
+  assert.equal(structured.plan.parts[0].name,'앞머리 ১৭','quoted Unicode is preserved')
+  assert.equal(structured.plan.parts[0].points[0][0],.17)
+  assert.deepEqual(structured.plan.parts[0].samPoints,[[.5,.16,1]])
   assert.throws(() => imageRequest.parse({ ...q, confirmed: false }))
   const run = async (prompt: string, signal = AbortSignal.timeout(5000)) => {
     let asset: Asset | undefined
