@@ -34,7 +34,7 @@ function clampPosition(p:WindowPosition,rect:{width:number;height:number}):Windo
 }
 type WindowDrag={pointer:number;x:number;y:number;start:WindowPosition;moving:boolean}
 const phase={connection:0,assets:1,animation:2,interaction:3,effects:4,export:5}
-type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'anchor-repair-start'|'anchor-repair-manual'|'anchor-repair-approve'|'anchor-repair-reject'|'anchor-finish-partial'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
+type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'layerd-start'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'anchor-repair-start'|'anchor-repair-manual'|'anchor-repair-approve'|'anchor-repair-reject'|'anchor-finish-partial'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
 const targetSelector=(id:ActionTarget)=>'[data-agent-target="'+id+'"]'
 function visible(el:Element|null):el is HTMLElement {
  return el instanceof HTMLElement&&el.isConnected&&!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'
@@ -418,9 +418,13 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요. 기존 리깅은 자동으로 교체하지 않습니다.')
   if(!x.activeProvider?.ready||x.activeProvider.capabilities.imageInput!=='ready')throw Error('이미지 분석을 지원하는 대화 제공자가 필요합니다.')
   if(step.method==='restored_sheet'&&!restoredSheet)throw Error('이 작업실에는 독립 복원 시트 기능이 없습니다.')
+  if(step.method==='layerd'){
+   const codex=x.providerInfo?.providers.find(p=>p.id==='codex'),image=x.providerInfo?.imageProviders.find(p=>p.id==='codex')
+   if(x.provider!=='codex'||!codex?.ready||codex.capabilities.imageInput!=='ready'||!image?.ready||image.capabilities.referenceImageEdit!=='ready')throw Error('Codex CLI 로그인 및 이미지 편집 기능을 확인해 주세요. 로컬 분절 모델은 필요하지 않습니다.')
+  }
   const canGenerateSheet=x.imageProvider!=='manual'&&!!x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'
   await navigate(2,signal,l.id)
-  latest.current.setDiveIntent({layerId:l.id,brief:step.brief})
+  latest.current.setDiveIntent({layerId:l.id,brief:step.brief,method:step.method})
   await waitUntil(signal,workshop)
   if(step.method==='restored_sheet'){
    await autoClick(signal,'sheet-start',()=>sheetState('sheet-ready'),'복원 파트 시트 제작 시작')
@@ -429,8 +433,8 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    if(!sheetReached('sheet-plan'))await uiGate(signal,'sheet-analyze','원본과 시트를 선택한 비전 모델에 전송 승인',()=>sheetReached('sheet-plan'),'workshop',true)
    await uiGate(signal,'sheet-prepare','파트 위치·가림·관절 계획 합성 승인',()=>sheetState('sheet-composite')||!!target('rig-build'),'workshop')
    await uiGate(signal,'sheet-review','원본과 실제 합성 결과 AI 비교 검수 승인',()=>sheetState('sheet-reviewed'),'workshop')
-  }else if(step.method==='anchored'||step.method==='sam'){
-   await autoClick(signal,step.method==='sam'?'sam-start':'anchor-start',()=>state(step.method==='sam'?'.dive-workshop[data-agent-sam-mode="on"]':'.dive-workshop[data-agent-anchor-mode="on"]'),'원본 위치 고정 방식 선택')
+  }else if(step.method==='anchored'||step.method==='sam'||step.method==='layerd'){
+   await autoClick(signal,step.method==='layerd'?'layerd-start':step.method==='sam'?'sam-start':'anchor-start',()=>state(step.method==='sam'?'.dive-workshop[data-agent-sam-mode="on"]':'.dive-workshop[data-agent-anchor-mode="on"]'),'원본 위치 고정 방식 선택')
    if(!anchorReached('anchor-cut')){
     await uiGate(signal,'rig-analyze','보이는 원본 파트 분절 분석 승인',()=>rigState('analyzed')||anchorReached('anchor-cut'),'workshop',true)
     if(!anchorReached('anchor-cut'))await uiGate(signal,'rig-split','원본 위치 고정 분절 검수 승인',()=>anchorReached('anchor-cut'),'workshop',true)
@@ -444,7 +448,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
    await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')
   }
-  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
+  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam'||step.method==='layerd')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
   else await autoClick(signal,'rig-build',()=>rigState('rig')||!!target('rig-approve'),'OpenBone 뼈대 및 움직임 프리뷰 생성 중')
   const oldIds=new Set(latest.current.data.current.layers.map(v=>v.id))
   await uiGate(signal,'rig-approve','리깅 프리뷰 검토 및 프로젝트 등록 승인',()=>!workshop()&&latest.current.data.current.layers.some(v=>!oldIds.has(v.id)&&v.boneRig&&v.id===latest.current.selected),'workshop')

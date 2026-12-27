@@ -116,7 +116,7 @@ try{
   const backup=await call('backup',{id,revision:p.revision}),copy=await call('import',backup);assert.deepEqual(copy.layers,p.layers)
   const out=await call('export',{id,revision:p.revision});assert.doesNotMatch(readFileSync(join(out.dir,'scene.js'),'utf8'),/sheetAssetId|assembly/);assert(out.files.includes('rig-textures.js'))
   await page.reload();await page.getByText(/OpenBone · source/).first().waitFor()
-  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 리깅 다시 편집',exact:true}).click();await state('sheet-ready').waitFor()
+  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 리깅 다시 편집',exact:true}).click();await page.locator('[data-agent-target=legacy-rig]').click();await state('sheet-ready').waitFor()
   await dialog.getByRole('button',{name:'저장된 복원 시트·조립 계획 다시 열기'}).click();await state('sheet-preview').waitFor()
   await dialog.locator('[data-agent-target="sheet-approve"]').click();await state('sheet-plan').waitFor()
   await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()

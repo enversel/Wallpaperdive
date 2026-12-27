@@ -1,3 +1,4 @@
+import {readLayeredPsd,writeLayeredPsd} from './psd.ts'
 import {parseModelJson} from './model-json.ts'
 import fs from 'node:fs'
 import {MAX_SEMANTIC_PARTS,SAM_MAX_TOTAL_PIXELS} from '../../packages/rig-limits.ts'
@@ -23,7 +24,7 @@ export const decompositionRequest = z.strictObject({
   revision: z.int().min(0),
   asset: hash,
   plan: semanticPlan,
-  anchored:z.boolean().optional(),samEngine:samEngineId.optional(),previousSamJob:uid.optional(),
+  anchored:z.boolean().optional(),peel:z.literal(true).optional(),samEngine:samEngineId.optional(),previousSamJob:uid.optional(),
 })
 const sourceIdentity = z.strictObject({
   id: uid,
@@ -63,7 +64,8 @@ export interface DecompositionView {
   parts: DecompositionPartView[]
   qa: DecompositionQA
   assembly?: {sheet: Asset; ignoredPixels: number; plan: AssemblyPlan}
-  anchored?:{phase:'cut'|'occlusion';visiblePlan:SemanticPlan;includeBase:boolean;recoverySaved?:boolean;sam?:SamAudit}
+  psd?:{imported:true}
+  anchored?:{phase:'cut'|'occlusion';visiblePlan:SemanticPlan;includeBase:boolean;recoverySaved?:boolean;sam?:SamAudit;peel?:true;peelId?:string;peelSaved?:number}
 }
 type Draft = {
   project: string
@@ -78,6 +80,7 @@ type Draft = {
   busy: boolean
   expires: number
   assembly?: DecompositionView['assembly']
+  psd?:DecompositionView['psd']
   anchored?:DecompositionView['anchored']
   anchorRepairs?:AnchorRepairRecord[]
   raster?:RasterOwnership
@@ -91,11 +94,11 @@ const MAX_PENDING_BYTES = 300*1024**2
 const anchorRecoveryName='anchor-recovery.json'
 const anchorRepairRecord=z.strictObject({partId:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),asset:hash,placement:placementSchema.optional()})
 type AnchorRepairRecord=z.infer<typeof anchorRepairRecord>
-const anchorRecoverySchema=z.strictObject({version:z.literal(1),source:hash,phase:z.enum(['cut','occlusion']),visiblePlan:semanticPlan,plan:semanticPlan,repairs:z.array(anchorRepairRecord).max(MAX_SEMANTIC_PARTS),sam:z.strictObject({audit:samAudit,ownerAsset:hash}).optional()})
+const anchorRecoverySchema=z.strictObject({version:z.literal(1),source:hash,phase:z.enum(['cut','occlusion']),visiblePlan:semanticPlan,plan:semanticPlan,repairs:z.array(anchorRepairRecord).max(MAX_SEMANTIC_PARTS),peel:z.literal(true).optional(),peelId:uid.optional(),sam:z.strictObject({audit:samAudit,ownerAsset:hash}).optional()})
 function checkpointAnchor(d:Draft){
  if(!d.anchored)return
  try{
-  const record=anchorRecoverySchema.parse({version:1,source:d.source.id,phase:d.anchored.phase,visiblePlan:d.anchored.visiblePlan,plan:d.plan,repairs:d.anchorRepairs??[],...(d.anchored.sam?{sam:{audit:d.anchored.sam,ownerAsset:d.rasterAsset}}:{})})
+  const record=anchorRecoverySchema.parse({version:1,source:d.source.id,phase:d.anchored.phase,visiblePlan:d.anchored.visiblePlan,plan:d.plan,repairs:d.anchorRepairs??[],peel:d.anchored.peel,peelId:d.anchored.peelId,...(d.anchored.sam?{sam:{audit:d.anchored.sam,ownerAsset:d.rasterAsset}}:{})})
   const json=JSON.stringify(record)
   if(Buffer.byteLength(json)>600_000)throw new Problem('원본 좌표 복구 계획 크기 한도 초과')
   atomic(json,d.project,anchorRecoveryName)
@@ -204,7 +207,7 @@ function lookup(projectId:string,job:string,verifyCurrent=true) {
 }
 function publicView(job:string,d:Draft):DecompositionView {
   return {
-    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),anchored:d.anchored&&structuredClone(d.anchored),
+    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),psd:d.psd,anchored:d.anchored&&structuredClone(d.anchored),
     parts:d.chunks.map(c=>{
       const {rgba:_rgba,visibleMask:_visibleMask,repairMask:_repairMask,...metadata}=c.raw
       return {...structuredClone(metadata),asset:structuredClone(c.asset),repairSource:c.repairSource,repairPlacement:c.repairPlacement&&{...c.repairPlacement}}
@@ -240,6 +243,7 @@ let preparing=false
 export async function prepareDecomposition(p:Project,input:unknown,signal=new AbortController().signal) {
   const q=decompositionRequest.parse(input)
   const source=sourceAsset(p,{id:q.id,revision:q.revision,asset:q.asset})
+  if(q.peel&&(!q.anchored||q.samEngine))throw new Problem('Codex PSD 순차 분절은 독립된 방식입니다.')
   if(q.samEngine&&!q.anchored)throw new Problem('SAM은 원본 위치 고정 방식에서만 지원합니다.')
   const plan=q.anchored?visibleOnly(q.plan):q.plan
   if(q.previousSamJob){
@@ -249,7 +253,7 @@ export async function prepareDecomposition(p:Project,input:unknown,signal=new Ab
       return prepareOriginalDraft(p,source,plan,{phase:'cut',visiblePlan:plan,includeBase:false},true,undefined,undefined,q.samEngine,signal)
     })
   }
-  return prepareOriginalDraft(p,source,plan,q.anchored?{phase:'cut',visiblePlan:plan,includeBase:!q.samEngine&&source.transparent===true}:undefined,true,undefined,undefined,q.samEngine,signal)
+  return prepareOriginalDraft(p,source,plan,q.anchored?{phase:'cut',visiblePlan:plan,includeBase:!q.samEngine&&source.transparent===true,peel:q.peel,peelId:q.peel?randomUUID():undefined}:undefined,true,undefined,undefined,q.samEngine,signal)
 }
 /** Run semantic/depth inference before requesting VLM hints, storing only
  * ownership and depth; all actual art comes from the original source bytes. */
@@ -307,7 +311,7 @@ export async function prepareAnchoredOcclusion(p:Project,input:unknown){
     if(d.anchored.sam&&!q.samReviewed)throw new Problem('실제 SAM 마스크 검수가 필요합니다.')
     const plan=mergeAnchoredOcclusion(d.anchored.visiblePlan,q.order)
     const internal=lookup(p.id,q.job)
-    return prepareOriginalDraft(p,d.source,plan,{phase:'occlusion',visiblePlan:d.anchored.visiblePlan,includeBase:d.anchored.includeBase,sam:d.anchored.sam},true,internal.raster,internal.rasterAsset)
+    return prepareOriginalDraft(p,d.source,plan,{phase:'occlusion',visiblePlan:d.anchored.visiblePlan,includeBase:d.anchored.includeBase,sam:d.anchored.sam,peel:d.anchored.peel,peelId:d.anchored.peelId},true,internal.raster,internal.rasterAsset)
   })
 }
 async function prepareOriginalDraft(p:Project,source:Asset,plan:SemanticPlan,anchored?:DecompositionView['anchored'],persist=true,raster?:RasterOwnership,rasterAsset?:string,engine?:string,signal=new AbortController().signal){
@@ -338,6 +342,7 @@ async function prepareOriginalDraft(p:Project,source:Asset,plan:SemanticPlan,anc
     const job=randomUUID()
     const draft:Draft={project:p.id,revision:p.revision,source,plan,rgba,chunks,anchored,raster,rasterAsset,
       initialWarnings:result.qa.warnings,qa:result.qa,composite,busy:false,expires:Date.now()+TTL}
+    if(persist&&anchored?.phase==='occlusion'&&anchored.peel)checkpointPeel(draft)
     retain(job,draft)
     if(persist)checkpointAnchor(draft)
     return publicView(job,draft)
@@ -354,6 +359,7 @@ export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedI
   if(d.revision!==p.revision||d.busy)throw new Problem('분리 미리보기를 다시 확인해 주세요.')
   const index=d.chunks.findIndex(c=>c.raw.id===q.partId)
   if(index<0)throw new Problem('복원 대상 파트가 없습니다.')
+  if(d.anchored?.peel&&nextPeelPart(d)?.id!==q.partId)throw new Problem('맨 앞의 미복원 파트부터 차례로 승인하세요.')
   if(!d.chunks[index].raw.repairPixels)throw new Problem('분석 계획에서 승인 가능한 숨은 영역이 없습니다.')
   d.busy=true
   try{
@@ -381,6 +387,7 @@ export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedI
     if(otherBytes+memorySize(candidate)>MAX_PENDING_BYTES)throw new Problem('미리보기 메모리 한도 초과')
     check(p)
     if(drafts.get(q.job)!==d||expired(d))throw new Problem('분리 미리보기가 만료됐습니다.')
+    if(persistAnchor&&candidate.anchored?.peel){candidate.anchored={...candidate.anchored};checkpointPeel(candidate);d.anchored=candidate.anchored}
     d.chunks=chunks;d.qa=qa;d.composite=composite
     if(d.anchored&&persistAnchor){
       try{
@@ -394,7 +401,7 @@ export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedI
 }
 
 export async function recoverAnchoredDraft(p:Project,input:unknown){
- const q=sourceIdentity.parse(input),source=sourceAsset(p,q)
+ const q=sourceIdentity.parse(input),source=sourceAsset(p,{id:q.id,revision:q.revision,asset:q.asset})
  if(!fs.existsSync(local(p.id,anchorRecoveryName)))throw new Problem('이 프로젝트의 원본 좌표 고정 복구본이 없습니다.')
  const saved=anchorRecoverySchema.parse(JSON.parse(read(600_000,p.id,anchorRecoveryName).toString()))
  if(saved.source!==source.id)throw new Problem('선택한 원본과 최근 좌표 고정 복구본이 다릅니다.')
@@ -406,15 +413,92 @@ export async function recoverAnchoredDraft(p:Project,input:unknown){
   if(info.width!==source.width||info.height!==source.height||info.channels!==1)throw new Problem('저장된 SAM 마스크 크기가 원본과 다릅니다.')
   raster={ids:first.parts.map(p=>p.id),owners:data,overlapPixels:saved.sam.audit.overlapPixels}
  }
- let result=await prepareOriginalDraft(p,source,plan,{phase:saved.phase,visiblePlan:first,includeBase:!saved.sam&&source.transparent===true,sam:saved.sam?.audit},false,raster,saved.sam?.ownerAsset)
+ let result=await prepareOriginalDraft(p,source,plan,{phase:saved.phase,visiblePlan:first,includeBase:!saved.sam&&source.transparent===true,sam:saved.sam?.audit,peel:saved.peel,peelId:saved.peelId??(saved.peel?randomUUID():undefined)},false,raster,saved.sam?.ownerAsset)
  try{
   for(const r of saved.repairs){
    result=await mergeDecompositionRepair(p,{id:p.id,revision:p.revision,job:result.job,partId:r.partId,confirmed:true,placement:r.placement},bytes(p.id,r.asset),false)
   }
-  const d=lookup(p.id,result.job);d.anchorRepairs=saved.repairs;if(d.anchored)d.anchored.recoverySaved=true;result=publicView(result.job,d)
+  const d=lookup(p.id,result.job);d.anchorRepairs=saved.repairs;if(d.anchored){d.anchored.recoverySaved=true;if(d.anchored.peel&&d.anchored.phase==='occlusion')checkpointPeel(d)}result=publicView(result.job,d)
   logEvent('anchor-recover',{outcome:'ok',stats:{parts:result.parts.length,outputCount:saved.repairs.length}})
   return result
  }catch(error){drafts.delete(result.job);throw error}
+}
+
+function actualPsdParts(d:Draft){
+ return d.chunks.filter(c=>!d.anchored||d.anchored.includeBase||c.raw.id!=='base').map(c=>c.raw)
+}
+function peelParts(d:Draft){return actualPsdParts(d).filter(p=>p.id!=='base').sort((a,b)=>b.zOrder-a.zOrder)}
+function nextPeelPart(d:Draft){return peelParts(d).find(p=>p.repairPixels>p.repairFilledPixels||!p.visiblePixels&&!p.repairFilledPixels)}
+function checkpointPeel(d:Draft){
+ const order=peelParts(d),next=nextPeelPart(d),prefix=next?order.slice(0,order.indexOf(next)):order
+ // Every accepted front layer goes into the same persistent PSD at its real
+ // source coordinates. An incomplete PSD is explicitly marked non-importable.
+ if(!prefix.length){d.anchored!.peelSaved=0;return}
+ const data=writeLayeredPsd(d.source.width,d.source.height,d.source.id,d.plan,next?prefix:actualPsdParts(d),!next)
+ const dest=local(d.project,'layerd-'+uid.parse(d.anchored!.peelId)+'.psd')
+ const temp=local(d.project,'layerd-'+randomUUID()+'.tmp')
+ try{fs.writeFileSync(temp,data,{flag:'wx',flush:true});fs.renameSync(temp,dest)}
+ finally{fs.rmSync(temp,{force:true})}
+ d.anchored!.peelSaved=prefix.length
+}
+export async function peelRemainderBytes(id:string,job:string,partId:string){
+ const d=lookup(id,job),next=nextPeelPart(d)
+ if(!d.anchored?.peel||d.anchored.phase!=='occlusion'||next?.id!==partId)throw new Problem('현재 앞쪽 복원 파트를 먼저 처리하세요.')
+ const remaining=actualPsdParts(d).filter(p=>p.zOrder<=next.zOrder)
+ return rgbaPng(compositeParts(d.source.width,d.source.height,remaining),d.source.width,d.source.height)
+}
+export function exportDecompositionPsd(p:Project,input:unknown):Buffer{
+ const q=z.strictObject({id:uid,revision:z.int().nonnegative(),job:uid,confirmed:z.literal(true)}).parse(input)
+ if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
+ const d=lookup(p.id,q.job)
+ if(d.busy||d.anchored?.phase==='cut')throw new Problem('가림 계획과 모든 복원을 완료하세요.')
+ const parts=actualPsdParts(d)
+ if(parts.some(c=>c.repairPixels>c.repairFilledPixels||!c.visiblePixels&&!c.repairFilledPixels))throw new Problem('미복원 파트가 남아 있습니다. 최종 PSD로 저장할 수 없습니다.')
+ check(p)
+ const data=writeLayeredPsd(d.source.width,d.source.height,d.source.id,d.plan,parts)
+ const filename=d.anchored?.peel?'layerd-'+uid.parse(d.anchored.peelId)+'.psd':'psd-'+q.job+'.psd'
+ const dest=local(d.project,filename),temp=local(d.project,'psd-'+randomUUID()+'.tmp')
+ try{fs.writeFileSync(temp,data,{flag:'wx',flush:true});fs.renameSync(temp,dest)}
+ finally{fs.rmSync(temp,{force:true})}
+ return data
+}
+export async function importDecompositionPsd(p:Project,input:unknown,data:Buffer){
+ const q=sourceIdentity.extend({confirmed:z.literal(true)}).parse(input),source=sourceAsset(p,{id:q.id,revision:q.revision,asset:q.asset})
+ if(preparing)throw new Problem('다른 분할 작업 계산 중입니다.')
+ preparing=true
+ try{
+  const result=readLayeredPsd(data,source.width,source.height,source.id)
+  const rgba=await decode(bytes(p.id,source.id),source)
+  const chunks:Chunk[]=[]
+  for(const raw of result.parts)chunks.push(await encodeChunk(raw,source))
+  const qa=measureDecomposition(rgba,source.width,source.height,result.parts,0,result.warnings)
+  const composite=await rgbaPng(compositeParts(source.width,source.height,result.parts),source.width,source.height)
+  check(p)
+  const job=randomUUID(),draft:Draft={project:p.id,revision:p.revision,source,plan:result.plan,rgba,chunks,psd:{imported:true},qa,composite,initialWarnings:result.warnings,busy:false,expires:Date.now()+TTL}
+  retain(job,draft)
+  return publicView(job,draft)
+ }finally{preparing=false}
+}
+
+export function psdMetadataPlan(p:Project,job:string,candidate:unknown){
+ const d=lookup(p.id,job)
+ if(!d.psd||d.revision!==p.revision)throw new Problem('PSD 첨부 초안만 편집할 수 있습니다.')
+ const q=semanticPlan.parse(candidate)
+ const before=new Map(d.plan.parts.map(x=>[x.id,x]))
+ if(q.parts.length!==before.size||q.parts.some(v=>!before.has(v.id)||v.zOrder!==before.get(v.id)!.zOrder||JSON.stringify(v.points)!==JSON.stringify(before.get(v.id)!.points)||JSON.stringify(v.holes)!==JSON.stringify(before.get(v.id)!.holes)||JSON.stringify(v.samPoints)!==JSON.stringify(before.get(v.id)!.samPoints)||v.repairPoints||v.repairHoles||v.occludedBy))throw new Problem('PSD 픽셀 위치와 레이어 순서는 바꿀 수 없습니다.')
+ return q
+}
+export function applyPsdMetadata(p:Project,input:unknown){
+ const q=z.strictObject({id:uid,revision:z.int().nonnegative(),job:uid,plan:z.unknown(),confirmed:z.literal(true)}).parse(input)
+ if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
+ const d=lookup(p.id,q.job)
+ if(d.busy)throw new Problem('다른 작업 진행 중')
+ const plan=psdMetadataPlan(p,q.job,q.plan)
+ check(p)
+ d.plan=plan
+ const byId=new Map(plan.parts.map(v=>[v.id,v]))
+ d.chunks=d.chunks.map(c=>({ ...c,raw:{...c.raw,name:byId.get(c.raw.id)!.name,role:byId.get(c.raw.id)!.role,side:byId.get(c.raw.id)!.side,parentId:byId.get(c.raw.id)!.parentId,pivot:byId.get(c.raw.id)!.pivot,joint:byId.get(c.raw.id)!.joint} }))
+ return publicView(q.job,d)
 }
 
 /** Commit content-addressed PNG assets only after explicit acceptance.

@@ -94,12 +94,12 @@ type jobResult struct {
 	err                 error
 }
 type app struct {
-	root                                                      string
+	root                                                                                 string
 	hwnd, check, run, folder, engineButton, engineLabel, rootLabel, status, detail, font uintptr
-	engines                                                   *engineDialog
-	busy, serverRunning                                       bool
-	scale                                                     float64
-	results                                                   chan jobResult
+	engines                                                                              *engineDialog
+	busy, serverRunning                                                                  bool
+	scale                                                                                float64
+	results                                                                              chan jobResult
 }
 
 var current *app
@@ -196,7 +196,7 @@ func (a *app) begin(status string, task func(string)) {
 	go task(root)
 }
 func (a *app) checkUpdate() {
-	a.begin("공식 저장소의 현재 브랜치 확인 중…", func(root string) {
+	a.begin("공식 최신 릴리즈 확인 중…", func(root string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		git, e := tool("git")
@@ -204,7 +204,7 @@ func (a *app) checkUpdate() {
 			a.emit(jobResult{kind: "check", err: e})
 			return
 		}
-		u, e := checkUpdate(ctx, root, git, runCommand)
+		u, e := checkLatestUpdate(ctx, root, git, runCommand, latestReleaseTag)
 		if e != nil {
 			a.emit(jobResult{kind: "check", err: e})
 			return
@@ -341,13 +341,18 @@ func (a *app) process(r jobResult) {
 	if r.kind == "check" && r.update != nil {
 		u := *r.update
 		d := fmt.Sprintf("현재 브랜치: %s\r\n로컬: %s  |  원격: %s\r\n로컬 앞섬: %d · 원격 앞섬: %d", u.Branch, u.Local[:7], u.Remote[:7], u.Ahead, u.Behind)
+		if u.Release != "" {
+			d += "\r\n공식 최신 릴리즈: " + u.Release
+		} else {
+			d += "\r\n공식 릴리즈 없음 · 개발 브랜치 확인"
+		}
 		if u.Dirty {
 			d += "\r\n로컬 변경 사항이 있어 자동 적용할 수 없습니다. 기존 파일은 그대로 유지됩니다."
 		}
 		writeText(a.detail, d)
 		switch {
-		case u.Ahead == 0 && u.Behind == 0:
-			writeText(a.status, "현재 브랜치는 최신 상태입니다.")
+		case u.Behind == 0 && (u.Release != "" || u.Ahead == 0):
+			writeText(a.status, "최신 릴리즈 또는 개발 브랜치가 이미 포함되어 있습니다.")
 		case u.canApply():
 			occupied, e := portBusy()
 			if e != nil || occupied {
@@ -355,7 +360,11 @@ func (a *app) process(r jobResult) {
 				return
 			}
 			writeText(a.status, fmt.Sprintf("새 업데이트 %d개 발견.", u.Behind))
-			if a.messageBox(fmt.Sprintf("현재 %s 브랜치를 %s에서 %s로 업데이트할까요?\n로컬 변경 사항을 덮어쓰거나 브랜치를 전환하지 않습니다.", u.Branch, u.Local[:7], u.Remote[:7]), "업데이트 적용", 0x24) == 6 {
+			releaseLabel := u.Branch
+			if u.Release != "" {
+				releaseLabel = "릴리즈 " + u.Release
+			}
+			if a.messageBox(fmt.Sprintf("%s의 확인된 커밋 %s에서 %s로 업데이트할까요?\n로컬 변경 사항을 덮어쓰거나 브랜치를 전환하지 않습니다.", releaseLabel, u.Local[:7], u.Remote[:7]), "업데이트 적용", 0x24) == 6 {
 				a.apply(u)
 			}
 		default:

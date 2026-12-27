@@ -15,14 +15,14 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
-import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
+import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
 import {inferAnchoredOcclusion,anchoredOwnershipMap,AnchorOrderError} from './anchored.ts'
 import { reviewAssemblySheet } from './assembly-review.ts'
 import { planDiveAgent } from './dive-agent.ts'
 import {interveneDiveAgent} from './dive-intervention.ts'
 import { generateAssemblySheet, importAssemblySheet, reopenAssemblySheet, recoverAssemblySheet, assemblySheetPreview, keyAssemblySheet, approveAssemblySheet, analyzeAssemblySheet, prepareAssemblySheet } from './assembly.ts'
-import { DivePlanError, analyzeDive, textDirectDive, repairDive, approveRepair, repairPreview, prepareRig, decideRig, rigPreview, rigPartBytes, standaloneRig } from './dive.ts'
+import { DivePlanError, analyzeDive, analyzePsdRig, textDirectDive, repairDive, approveRepair, repairPreview, prepareRig, decideRig, rigPreview, rigPartBytes, standaloneRig } from './dive.ts'
 const port = z.coerce
   .number()
   .int()
@@ -124,7 +124,7 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(403).end()
       return
     }
-    const max = route === '/import' ? 96 * 1024 ** 2 : ['/upload', '/inspect-image','/dive/repair-file','/dive/sheet-import'].includes(route) ? 32 * 1024 ** 2 : 2e6
+    const max = route === '/dive/psd-import' ? 64 * 1024 ** 2 : route === '/import' ? 96 * 1024 ** 2 : ['/upload', '/inspect-image','/dive/repair-file','/dive/sheet-import'].includes(route) ? 32 * 1024 ** 2 : 2e6
     if (!h['content-length'] || Number(h['content-length']) > max || imports >= 4)
       throw new Problem('요청 크기 또는 동시 작업 수 제한 초과')
     const parts: Buffer[] = []
@@ -137,6 +137,16 @@ const server = http.createServer(async (req, res) => {
     }
     const data = Buffer.concat(parts)
     if (route === '/inspect-image') return send(await inspectMetadata(data, url.searchParams.get('name') || ''))
+    if (route === '/dive/psd-import') {
+      const id=uid.parse(url.searchParams.get('id')),p=load(id)
+      const revision=z.coerce.number().int().nonnegative().parse(url.searchParams.get('revision'))
+      return send(await importDecompositionPsd(p,{id,revision,asset:url.searchParams.get('asset'),confirmed:url.searchParams.get('confirmed')==='true'},data))
+    }
+    if (route === '/dive/psd-export') {
+      const input=JSON.parse(data.toString()),p=load(uid.parse(input.id))
+      res.setHeader('Content-Disposition','attachment; filename="Wallpaperdive-character.psd"')
+      return binary(exportDecompositionPsd(p,input),'image/vnd.adobe.photoshop')
+    }
     if (route === '/dive/sheet-import') {
       const id=uid.parse(url.searchParams.get('id')),p=load(id)
       const revision=z.coerce.number().int().nonnegative().parse(url.searchParams.get('revision'))
@@ -178,10 +188,10 @@ const server = http.createServer(async (req, res) => {
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
     if (route === '/dive/engines') return send(await listSegmentationEngines())
-    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
-      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
+      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
@@ -195,6 +205,7 @@ const server = http.createServer(async (req, res) => {
         if (route === '/dive/sheet-review') return send(await reviewAssemblySheet(p,input,signal))
         if (route === '/dive/sheet-prepare') return send(await prepareAssemblySheet(p,input))
         if (route === '/dive/analyze') return send(await analyzeDive(p,input,signal))
+        if (route === '/dive/psd-analyze') return send(await analyzePsdRig(p,input,signal))
         if (route === '/dive/direct') return send(await textDirectDive(p,input,signal))
         if (route === '/dive/agent-plan') return send(await planDiveAgent(p,input,signal))
         if (route === '/dive/agent-intervene') return send(await interveneDiveAgent(p,input,signal))
@@ -242,6 +253,7 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if (route === '/dive/psd-plan') return send(applyPsdMetadata(p,input))
     if (route === '/dive/normalize-alpha') return send(await normalizeSourceAlpha(p,input))
     if (route === '/dive/sheet-recover') return send(await recoverAssemblySheet(p,input))
     if (route === '/dive/sheet-reopen') return send(await reopenAssemblySheet(p,input))

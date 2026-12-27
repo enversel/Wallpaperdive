@@ -3,7 +3,7 @@ import {z} from 'zod'
 import sharp from 'sharp'
 import {uid,type Project} from '../../packages/schema.ts'
 import {anchoredOcclusion,parseAnchoredOcclusion,mergeAnchoredOcclusion,anchorPartColor} from '../../packages/anchored.ts'
-import {withDecompositionDraft,getDecompositionDraft,decompositionBytes} from './decomposition.ts'
+import {withDecompositionDraft,getDecompositionDraft,decompositionBytes,peelRemainderBytes} from './decomposition.ts'
 import {bytes,check,inspect,Problem} from './storage.ts'
 import {analyzeVision,request} from './providers.ts'
 import {logEvent} from './diagnostics.ts'
@@ -138,7 +138,15 @@ export async function buildAnchoredRepairGuide(p:Project,d:DecompositionView,par
  ])
  const assets=await Promise.all(inputs.map((data,i)=>inspect(data,'anchor-repair-reference-'+(i+1)+'.png','임시 원본 좌표 복원 안내')))
  if(new Set(assets.map(a=>a.id)).size!==3)throw new Problem('복원 안내 이미지가 구분되지 않습니다.')
- return {fit,project:{...p,assets:[...p.assets.filter(a=>!assets.some(v=>v.id===a.id)),...assets]},ids:assets.map(a=>a.id),transient:new Map(assets.map((a,i)=>[a.id,inputs[i]]))}
+ let remainderIndex:number|undefined
+ if(d.anchored.peel){
+  const remaining=await fitImage(await peelRemainderBytes(p.id,d.job,part.id),fit)
+  const asset=await inspect(remaining,'layerd-remaining.png','앞 파트 제거 후 실제 남은 픽셀')
+  const index=assets.findIndex(a=>a.id===asset.id)
+  if(index>=0)remainderIndex=index+1
+  else{assets.push(asset);inputs.push(remaining);remainderIndex=assets.length}
+ }
+ return {fit,remainderIndex,project:{...p,assets:[...p.assets.filter(a=>!assets.some(v=>v.id===a.id)),...assets]},ids:assets.map(a=>a.id),transient:new Map(assets.map((a,i)=>[a.id,inputs[i]]))}
 }
 /** Match the planned canvas exactly, or leave the candidate for explicit
  * manual placement instead of fabricating an alignment. */

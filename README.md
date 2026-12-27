@@ -8,13 +8,13 @@ Windows용 Wallpaper Engine Web 배경화면을 만드는 한국어 로컬 편�
 
 캐릭터 에셋을 선택해 **Dive 자동 리깅**을 열거나 AI 도우미에서 제작 설명을 작성하고 **Dive 제작 시작**을 누르세요. 선택한 비전 제공자 또는 수동 계획으로 파트를 분리·복원하고, 실제 OpenBone 0.6.0 엔진에서 메쉬·뼈대·Idle·호버·클릭 반응을 만든 후 독립 웹 월페이퍼로 내보낼 수 있습니다. Codex는 필수 의존성이 아닙니다. 대화 AI와 이미지 생성/편집 AI를 각각 선택할 수 있습니다. [제작 가이드](docs/DIVE.md) · [제공자 설정](docs/PROVIDERS.md) · [검증 기록](docs/TESTING.md). 실제 계정 및 Windows Wallpaper Engine 호환성은 추가 실기 검증 대상입니다.
 
-## SAM 분절 엔진 (실험 브랜치)
+## PSD 제작 및 선택형 분절 엔진
 
-SAM 브랜치에서는 원본 좌표를 유지한 로컬 픽셀 마스크 분절에 집중합니다. 엔진 저장소는 Git 체크아웃 밖에 두며, 가림 복원과 OpenBone 리깅은 기존 편집 흐름을 따릅니다. [SAM 제작 흐름과 품질 검수](docs/SAM.md).
+PSD 첨부 또는 PSD 만들기 → 원본 좌표 레이어 분리·복원 → 캐릭터 생성 → 애니메이션. Codex CLI만으로 앞에서 뒤로 레이어를 순차 복원할 수 있으며 SAM/See-through는 선택형입니다. [PSD 중심 제작 안내](docs/PSD-LAYERD.md) · [로컬 SAM 가이드](docs/SAM.md).
 
 ## 시작하기
 
-Windows 10/11 x64, Node.js 22.17 이상, 최신 Edge 또는 Chrome을 권장합니다. **Windows 실행기 `WallpaperdiveLauncher.exe`**를 저장소 루트(`start.bat` 옆)에 놓고 실행하면, **업데이트 확인**과 **실행** 버튼으로 현재 브랜치의 변경 확인·안전한 적용, 종속성 설치와 빌드, 서버 실행을 할 수 있습니다. Git 업데이트에는 Git for Windows가 필요합니다. [실행기 사용법과 빌드](docs/LAUNCHER.md).
+Windows 10/11 x64, Node.js 22.17 이상, 최신 Edge 또는 Chrome을 권장합니다. **Windows 실행기 `WallpaperdiveLauncher.exe`**를 저장소 루트(`start.bat` 옆)에 놓고 실행하면, **업데이트 확인**과 **실행** 버튼으로 공식 최신 안정 릴리즈를 먼저 확인·안전한 적용(릴리즈가 없으면 개발 브랜치 확인), 종속성 설치와 빌드, 서버 실행을 할 수 있습니다. Git 업데이트에는 Git for Windows가 필요합니다. [실행기 사용법과 빌드](docs/LAUNCHER.md).
 
 실행기를 사용하지 않아도 기존 수동 실행 방법을 유지합니다. 처음 한 번 저장소 폴더에서 터미널을 열고 실행하세요. 패키지를 받으려면 인터넷이 필요합니다.
 

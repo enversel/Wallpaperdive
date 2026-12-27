@@ -164,7 +164,7 @@ export function useStudio(initial: Project, history: RecordItem[]) {
   }).current
   const [category, categorize] = useState<Category>('소품')
   const [imageIntent, setImageIntent] = useState<{id?:string;category:Category;prompt:string;transparent?:boolean;sheet?:boolean;reset?:boolean}>()
-  const [diveIntent, setDiveIntent] = useState<{layerId:string;brief:string}>()
+  const [diveIntent, setDiveIntent] = useState<{layerId:string;brief:string;method?:string}>()
   function prepareImage(id:string,category:Category,prompt:string) {
     categorize(category); setImageIntent({id,category,prompt}); chat(true)
   }

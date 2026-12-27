@@ -15,7 +15,7 @@
     "dev": "npm run bundle && npm start",
     "test": "node --import tsx --test tests/*.test.ts",
     "e2e": "npm run build && node --import tsx tests/browser.ts",
-    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/dive-browser.ts && node --import tsx tests/assembly-browser.ts && node --import tsx tests/dive-agent-browser.ts && node --import tsx tests/dive-agent-sheet-browser.ts && node --import tsx tests/anchored-browser.ts && node --import tsx tests/sam-browser.ts && node --import tsx tests/repair-batch-browser.ts && node --import tsx tests/see-through-browser.ts"
+    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/dive-browser.ts && node --import tsx tests/assembly-browser.ts && node --import tsx tests/dive-agent-browser.ts && node --import tsx tests/dive-agent-sheet-browser.ts && node --import tsx tests/anchored-browser.ts && node --import tsx tests/sam-browser.ts && node --import tsx tests/repair-batch-browser.ts && node --import tsx tests/see-through-browser.ts && node --import tsx tests/psd-browser.ts && node --import tsx tests/psd-browser.ts --agent"
   },
   "dependencies": {
     "@napi-rs/canvas": "0.1.100",
@@ -24,6 +24,7 @@
     "@openbone/render-canvas": "0.6.0",
     "@openbone/render-webgl": "0.6.0",
     "@openbone/runtime": "0.6.0",
+    "ag-psd": "34.4.1",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

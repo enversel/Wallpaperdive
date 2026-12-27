@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,9 +26,9 @@ const launcherName = "WallpaperdiveLauncher.exe"
 const official = "enversel/Wallpaperdive"
 
 type Update struct {
-	Branch, Local, Remote string
-	Ahead, Behind         int
-	Dirty                 bool
+	Branch, Local, Remote, Release string
+	Ahead, Behind                  int
+	Dirty                          bool
 }
 type runner func(context.Context, string, string, ...string) (string, error)
 type Progress func(string)
@@ -139,7 +140,11 @@ func tool(name string) (string, error) {
 	return p, nil
 }
 func gitState(ctx context.Context, root, git string, run runner) (Update, error) {
+	return gitStateTo(ctx, root, git, "", "", run)
+}
+func gitStateTo(ctx context.Context, root, git, release, releaseCommit string, run runner) (Update, error) {
 	var u Update
+	u.Release = release
 	out, err := run(ctx, root, git, "rev-parse", "--show-toplevel")
 	if err != nil || !samePath(root, out) {
 		return u, errors.New("Git 저장소가 아닌 설치본입니다. 서버 실행은 가능하지만 Git 업데이트는 지원하지 않습니다.")
@@ -154,19 +159,27 @@ func gitState(ctx context.Context, root, git string, run runner) (Update, error)
 	if err != nil || u.Branch == "" {
 		return u, errors.New("현재 브랜치가 없습니다. detached HEAD에서는 업데이트하지 않습니다.")
 	}
-	upstream, err := run(ctx, root, git, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
-	if err != nil || upstream != "origin/"+u.Branch {
-		return u, errors.New("현재 브랜치가 origin의 동명 브랜치를 추적하지 않습니다.")
+	target := "@{upstream}"
+	if release == "" {
+		upstream, err := run(ctx, root, git, "rev-parse", "--abbrev-ref", "--symbolic-full-name", target)
+		if err != nil || upstream != "origin/"+u.Branch {
+			return u, errors.New("현재 브랜치가 origin의 동명 브랜치를 추적하지 않습니다.")
+		}
+	} else {
+		if !sumRE.MatchString(releaseCommit) {
+			return u, errors.New("릴리즈 커밋을 확인하지 못했습니다.")
+		}
+		target = releaseCommit
 	}
 	u.Local, err = run(ctx, root, git, "rev-parse", "HEAD")
 	if err != nil || !sumRE.MatchString(u.Local) {
 		return u, errors.New("현재 커밋을 확인하지 못했습니다.")
 	}
-	u.Remote, err = run(ctx, root, git, "rev-parse", "@{upstream}")
+	u.Remote, err = run(ctx, root, git, "rev-parse", target)
 	if err != nil || !sumRE.MatchString(u.Remote) {
 		return u, errors.New("원격 커밋을 확인하지 못했습니다.")
 	}
-	out, err = run(ctx, root, git, "rev-list", "--left-right", "--count", "HEAD...@{upstream}")
+	out, err = run(ctx, root, git, "rev-list", "--left-right", "--count", "HEAD..."+target)
 	if err != nil {
 		return u, err
 	}
@@ -194,7 +207,7 @@ func checkUpdate(ctx context.Context, root, git string, run runner) (Update, err
 	if err != nil {
 		return Update{}, err
 	}
-	if _, err = run(ctx, root, git, "fetch", "--no-tags", "origin"); err != nil {
+	if _, err = run(ctx, root, git, "fetch", "--prune", "--no-tags", "origin"); err != nil {
 		return Update{}, err
 	}
 	after, err := gitState(ctx, root, git, run)
@@ -206,6 +219,97 @@ func checkUpdate(ctx context.Context, root, git string, run runner) (Update, err
 	}
 	return after, nil
 }
+
+// Only GitHub's published latest stable release, never an arbitrary branch
+// name or user-supplied remote. A repository without a release can continue
+// using the existing development branch update mechanism.
+func latestReleaseTag(ctx context.Context) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/repos/"+official+"/releases/latest", nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "WallpaperdiveLauncher")
+	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode == http.StatusNotFound {
+		return "", nil
+	}
+	if res.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("공식 릴리즈 확인 실패: HTTP %d", res.StatusCode)
+	}
+	var release struct {
+		Tag        string `json:"tag_name"`
+		Draft      bool   `json:"draft"`
+		Prerelease bool   `json:"prerelease"`
+	}
+	if err = json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&release); err != nil {
+		return "", errors.New("공식 릴리즈 정보를 읽지 못했습니다.")
+	}
+	if release.Draft || release.Prerelease || !validReleaseTag(release.Tag) {
+		return "", errors.New("공식 릴리즈 태그 형식 오류")
+	}
+	return release.Tag, nil
+}
+func validReleaseTag(tag string) bool {
+	if len(tag) > 100 || tag == "" || strings.Contains(tag, "..") || strings.Contains(tag, "//") {
+		return false
+	}
+	return regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]*$`).MatchString(tag)
+}
+func checkLatestUpdate(ctx context.Context, root, git string, run runner, getRelease func(context.Context) (string, error)) (Update, error) {
+	tag, err := getRelease(ctx)
+	if err != nil {
+		return Update{}, err
+	}
+	if tag == "" {
+		return checkUpdate(ctx, root, git, run)
+	}
+	if !validReleaseTag(tag) {
+		return Update{}, errors.New("릴리즈 태그 형식 오류")
+	}
+	// Verify the local checkout and official origin BEFORE fetching a tag.
+	top, err := run(ctx, root, git, "rev-parse", "--show-toplevel")
+	if err != nil || !samePath(root, top) {
+		return Update{}, errors.New("Git 프로젝트 폴더를 확인하세요.")
+	}
+	origin, err := run(ctx, root, git, "remote", "get-url", "origin")
+	if err != nil || !officialRemote(origin) {
+		return Update{}, errors.New("공식 Wallpaperdive origin이 아닙니다.")
+	}
+	branch, err := run(ctx, root, git, "symbolic-ref", "--quiet", "--short", "HEAD")
+	if err != nil || branch == "" {
+		return Update{}, errors.New("업데이트할 로컬 브랜치가 없습니다.")
+	}
+	head, err := run(ctx, root, git, "rev-parse", "HEAD")
+	if err != nil || !sumRE.MatchString(head) {
+		return Update{}, errors.New("로컬 커밋 확인 실패")
+	}
+	if _, err = run(ctx, root, git, "check-ref-format", "refs/tags/"+tag); err != nil {
+		return Update{}, errors.New("릴리즈 태그 형식 오류")
+	}
+	// Fetch exactly the release tag into FETCH_HEAD without overwriting local
+	// tags, switching branch, modifying the working tree or resetting history.
+	if _, err = run(ctx, root, git, "fetch", "--no-tags", "origin", "refs/tags/"+tag); err != nil {
+		return Update{}, err
+	}
+	commit, err := run(ctx, root, git, "rev-parse", "FETCH_HEAD^{commit}")
+	if err != nil || !sumRE.MatchString(commit) {
+		return Update{}, errors.New("릴리즈 커밋 확인 실패")
+	}
+	u, err := gitStateTo(ctx, root, git, tag, commit, run)
+	if err != nil {
+		return u, err
+	}
+	if u.Local != head || u.Branch != branch {
+		return Update{}, errors.New("확인 중 로컬 브랜치 또는 커밋이 변경되었습니다.")
+	}
+	return u, nil
+}
 func (u Update) canApply() bool {
 	return u.Behind > 0 && u.Ahead == 0 && !u.Dirty && sumRE.MatchString(u.Remote)
 }
@@ -213,7 +317,7 @@ func applyUpdate(ctx context.Context, root, git string, expected Update, run run
 	if !expected.canApply() {
 		return errors.New("이 상태에서는 자동 업데이트할 수 없습니다.")
 	}
-	now, err := gitState(ctx, root, git, run)
+	now, err := gitStateTo(ctx, root, git, expected.Release, expected.Remote, run)
 	if err != nil {
 		return err
 	}

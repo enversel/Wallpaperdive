@@ -8,12 +8,12 @@ import { boneRig, effects, hash, uid, type BoneRig, type Project, type Asset } f
 import {parseAnchoredVisible} from '../../packages/anchored.ts'
 import {logEvent} from './diagnostics.ts'
 import {buildAnchoredRepairGuide,alignAnchoredOutput} from './anchored.ts'
-import { semanticPlan } from '../../packages/decomposition.ts'
+import { semanticPlan,decompositionRoles } from '../../packages/decomposition.ts'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
-import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
+import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, decompositionCompositeBytes,psdMetadataPlan,mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { createRig, exportRigHtml } from './openbone.ts'
-import { bytes, check, Problem } from './storage.ts'
+import { bytes, check, inspect, Problem } from './storage.ts'
 
 const source=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
 const selection={model:request.shape.model,effort:request.shape.effort}
@@ -91,6 +91,26 @@ export async function textDirectDive(p:Project,input:unknown,signal:AbortSignal)
   try{return textDirection.parse(parseModelJson(answer))}catch{throw new Problem('모션·효과 제안 형식이 지원 범위와 다릅니다. 직접 값을 조정하세요.')}
 }
 
+const psdJoint=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
+const psdJointPlan=z.strictObject({parts:z.array(z.strictObject({id:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),role:z.enum(decompositionRoles),side:z.enum(['center','left','right']),parentId:z.string().nullable(),pivot:psdJoint,joint:psdJoint.nullable().optional()})).min(1).max(MAX_SEMANTIC_PARTS)})
+export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
+ const q=jobRequest.extend({...selection,provider,confirmed:z.literal(true),brief:z.string().max(4000)}).parse(input)
+ if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
+ return withDecompositionDraft(p.id,q.job,async d=>{
+  if(!d.psd)throw new Problem('PSD 첨부 초안이 필요합니다.')
+  const png=decompositionCompositeBytes(p.id,q.job),preview=await inspect(png,'psd-composite.png','PSD 실제 합성')
+  const assets=[...p.assets.filter(a=>a.id!==preview.id),preview]
+  const attachments=preview.id===d.source.id?[preview.id]:[d.source.id,preview.id]
+  const prompt='Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief})
+  const {answer}=await analyzeVision({...p,assets},{...q,attachments},prompt,signal,()=>{},new Map([[preview.id,png]]))
+  signal.throwIfAborted();check(p)
+  const proposed=psdJointPlan.parse(parseModelJson(answer)),byId=new Map(proposed.parts.map(v=>[v.id,v]))
+  if(proposed.parts.length!==d.plan.parts.length||byId.size!==proposed.parts.length||d.plan.parts.some(v=>!byId.has(v.id)))throw new Problem('PSD 레이어 ID가 일치하지 않습니다.')
+  const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,joint:update.joint??undefined}})})
+  return {plan}
+ })
+}
+
 // Optional generation: one user-approved request, only the original asset. The
 // AI submits a proposed raster, never file paths or arbitrary code. The strict
 // decomposition compositor can only merge into the previously approved mask.
@@ -105,6 +125,7 @@ export async function repairDive(p:Project,input:unknown,signal:AbortSignal){
   let instruction='Create one transparent PNG restoring the hidden region of only the named part. Keep reference art, orientation and proportion identical; place the part at the same source canvas coordinates. Do not reproduce the rest of the character or invent additional limbs. The output will only be composited in the selected hidden mask and reviewed by a person. '+JSON.stringify({role:part.role,name:part.name,sourceWidth:original.width,sourceHeight:original.height,box:part.box,brief:q.brief})
   const guide=draft.anchored?.phase==='occlusion'?await buildAnchoredRepairGuide(p,draft,part,q.resolution):undefined
   if(guide)instruction+='\nIN-PLACE MASK REPAIR: image 1 is the original in a fixed transparent padded canvas; image 2 is the actual selected cut-out at its unchanged coordinates; image 3 marks the only allowed hidden region in bright magenta. Extend the selected part naturally into the marked pixels; keep the input framing and canvas aspect, do not recenter/crop/rotate/scale the part, do not reproduce other parts or the magenta guide itself. The host only takes hidden mask pixels; visible source pixels are retained exactly. Canvas guide: '+JSON.stringify(guide.fit)
+  if(guide?.remainderIndex)instruction+='\nLAYERD FRONT-TO-BACK: Reference '+guide.remainderIndex+' is the real remaining original-coordinate canvas after all previously approved front layers have been peeled and saved to PSD. Restore only the current named layer behind those removed occluders. Do not repaint any visible source pixels; they are preserved by the host. The next layer is processed only after this one is approved.'
   const result=await produceImage(guide?.project??p,{...q,attachments:guide?.ids??[original.id],transparent:true},instruction,signal,()=>{},guide?.transient)
   let output=result.output
   if(!output)throw new Problem('복원 이미지 누락')

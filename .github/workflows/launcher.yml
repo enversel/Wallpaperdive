@@ -1,7 +1,8 @@
 name: Windows launcher
 on:
   push:
-    branches: [Dive, SAM, main]
+    branches: ["**"]
+    tags: ["v*"]
     paths: ['launcher/**', 'scripts/segmentation-engine.mjs', 'scripts/segmentation-runtime/**', '.github/workflows/launcher.yml', 'start.bat']
   pull_request:
     branches: [main]
