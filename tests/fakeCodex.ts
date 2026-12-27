@@ -36,8 +36,10 @@ else if(args[0]==='app-server'){
  }
  if(method==='turn/start'){
    assert(p.effort==='ultra'&&p.model==='test-model'&&p.input[1].type==='localImage'&&fs.existsSync(p.input[1].path))
-   assert.equal(fs.readdirSync('.').length,1)
    const text=p.input[0].text
+   const repair=text.includes('IN-PLACE MASK REPAIR')
+   assert.equal(fs.readdirSync('.').length,repair?3:1)
+   if(repair){assert(p.input.length===4&&p.input.slice(1).every(v=>v.type==='localImage'&&fs.existsSync(v.path)));fs.appendFileSync(require('node:path').join(${JSON.stringify(dir)},'repair-requests.log'),'repair\\n')}
    if(!text.includes('early-event'))reply({turn:{id:turnId}})
    const item={id:'image',type:'imageGeneration',status:'completed',result:'${png.toString('base64')}'}
    if(text.includes('opaque-test'))item.result='${opaque.toString('base64')}'

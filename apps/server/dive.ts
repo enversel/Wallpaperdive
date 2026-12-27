@@ -132,13 +132,15 @@ const repairProvenance=new Map<string,{generation:RepairGeneration;expires:numbe
 function repairLookup(id:string,job:string){const d=repairs.get(uid.parse(job));if(!d||d.project!==uid.parse(id)||d.expires<=Date.now())throw new Problem('복원 미리보기 만료');return d}
 export function repairPreview(id:string,job:string){return repairLookup(id,job).data}
 export async function approveRepair(p:Project,input:unknown){
- const q=jobRequest.extend({accept:z.boolean(),placement:z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),width:z.int().positive(),height:z.int().positive()}).optional()}).parse(input),d=repairLookup(p.id,q.job)
+ const q=jobRequest.extend({accept:z.boolean(),automatic:z.literal(true).optional(),placement:z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),width:z.int().positive(),height:z.int().positive()}).optional()}).parse(input),d=repairLookup(p.id,q.job)
  if(!q.accept){repairs.delete(d.id);return {ok:true}}
  if(q.revision!==p.revision||d.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다. 기존 결과를 다시 확인하세요.')
  const draft=getDecompositionDraft(p.id,d.job)
  if(fingerprint(draft.parts)!==d.mark)throw new Problem('복원 대상이 바뀌었습니다. 기존 결과를 거절하고 다시 선택하세요.')
+ if(q.automatic&&(d.alignment!=='source'||q.placement))throw new Problem('자동 복원은 원본 좌표 정렬이 확인된 후보만 허용합니다.')
  if(d.alignment==='source'&&q.placement)throw new Problem('원본 캔버스에 정렬된 복원 결과에는 추가 배치 변환을 적용할 수 없습니다.')
- const result=await mergeDecompositionRepair(p,{id:p.id,revision:p.revision,job:d.job,partId:d.partId,confirmed:true, ...(q.placement?{placement:q.placement}:{})},d.data)
+ const result=await mergeDecompositionRepair(p,{id:p.id,revision:p.revision,job:d.job,partId:d.partId,confirmed:true,requireNondecreasing:q.automatic, ...(q.placement?{placement:q.placement}:{})},d.data)
+ logEvent('draft-approved',{outcome:'ok',stats:{repairPixels:result.qa.repairEligiblePixels,repairFilledPixels:result.qa.repairFilledPixels}})
  const key=p.id+':'+d.job+':'+d.partId
  if(repairProvenance.size>=96)repairProvenance.delete(repairProvenance.keys().next().value!)
  repairProvenance.set(key,{generation:d.generation,expires:Date.now()+900_000})
@@ -164,12 +166,14 @@ export function rigPartBytes(id:string,job:string,assetId:string){
   return decompositionBytes(id,draft.job,part.id,'image')
 }
 export async function prepareRig(p:Project,input:unknown){
-  const q=jobRequest.extend({motion,pixel:z.boolean().default(false),confirmed:z.literal(true)}).parse(input)
+  const q=jobRequest.extend({motion,pixel:z.boolean().default(false),confirmed:z.literal(true),allowIncompleteRestoration:z.literal(true).optional()}).parse(input)
   if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다')
   const draft=getDecompositionDraft(p.id,q.job),a=p.assets.find(x=>x.id===draft.source.id)
   if(!a)throw new Problem('원본 누락')
   if(a.width>4096||a.height>4096||a.width*a.height>12_000_000)throw new Problem('OpenBone 제작은 한 변 4096 및 1200만 픽셀 이하 원본을 지원합니다')
   if(draft.anchored?.phase==='cut')throw new Problem('원본 좌표 분절 후 가림·관절 계획부터 승인하세요.')
+  const incomplete=draft.anchored?draft.parts.filter(v=>v.repairPixels>v.repairFilledPixels):[]
+  if(incomplete.length&&!q.allowIncompleteRestoration)throw new Problem('실제 가림 복원 미완료 '+incomplete.length+'개. 복원을 마치거나 미복원 상태로 진행을 명시적으로 승인하세요.')
   const chosen=draft.parts.filter(part=>!draft.anchored||draft.anchored.includeBase||part.id!=='base')
   if(!chosen.length)throw new Problem('선택한 캐릭터 파트가 없습니다.')
   const mark=fingerprint(draft.parts)
@@ -178,6 +182,7 @@ export async function prepareRig(p:Project,input:unknown){
   if(fingerprint(getDecompositionDraft(p.id,q.job).parts)!==mark)throw new Problem('복원 파트가 변경되었습니다. 다시 리깅하세요.')
   // The document uses verified asset IDs, not external or local filesystem paths.
   const bone=boneRig.parse({engine:'openbone',engineVersion:'0.6.0',width:a.width,height:a.height,assetIds:[...new Set(chosen.map(part=>part.asset.id))],document:result.document,stateMachine:result.manifest.stateMachine,enabled:true,plan:draft.plan,assembly:draft.assembly?{sheetAssetId:draft.assembly.sheet.id,plan:draft.assembly.plan}:undefined,parts:chosen.map(part=>({id:part.id,name:part.name,role:part.role,assetId:part.asset.id,box:part.box,restored:part.repairFilledPixels,repairSource:part.repairSource,generation:(()=>{const r=repairProvenance.get(p.id+':'+q.job+':'+part.id);return r&&r.expires>Date.now()&&r.generation.output===part.repairSource?r.generation:undefined})()}))})
+  if(incomplete.length)result.manifest.warnings.unshift('미복원·부분복원 '+incomplete.length+'개 · 사용자가 미완료 상태로 진행을 승인했습니다.')
   const id=randomUUID(),expires=Date.now()+900_000
   if(pending.size>=3)pending.delete(pending.keys().next().value!)
   pending.set(id,{id,project:p.id,revision:p.revision,job:q.job,fingerprint:mark,bone,preview:result.preview,stats:result.manifest.stats,warnings:result.manifest.warnings,expires,roles:result.manifest.roles})

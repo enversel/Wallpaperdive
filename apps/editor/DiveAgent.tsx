@@ -34,7 +34,7 @@ function clampPosition(p:WindowPosition,rect:{width:number;height:number}):Windo
 }
 type WindowDrag={pointer:number;x:number;y:number;start:WindowPosition;moving:boolean}
 const phase={connection:0,assets:1,animation:2,interaction:3,effects:4,export:5}
-type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
+type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'anchor-repair-start'|'anchor-repair-manual'|'anchor-repair-approve'|'anchor-repair-reject'|'anchor-finish-partial'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
 const targetSelector=(id:ActionTarget)=>'[data-agent-target="'+id+'"]'
 function visible(el:Element|null):el is HTMLElement {
  return el instanceof HTMLElement&&el.isConnected&&!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'
@@ -154,7 +154,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  const paused=()=>queue.current.length>0||intervening.current
  function enqueue(prompt:string){
   if(queue.current.length>=maxInterventions){append({role:'agent',text:'보충 요청은 한 번에 최대 '+maxInterventions+'개까지 대기할 수 있습니다.'});return false}
-  queue.current.push(prompt);setQueued(queue.current.length);append({role:'user',text:prompt});setInput('');setOpen(true)
+  queue.current.push(prompt);document.dispatchEvent(new Event('wd-dive-pause-repair'));setQueued(queue.current.length);append({role:'user',text:prompt});setInput('');setOpen(true)
   return true
  }
 
@@ -374,6 +374,45 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   await uiGate(signal,'image-generate','이미지 생성 요청 및 제공자·참조 전송 승인',()=>state('.assistant[data-agent-draft="ready"]'),'assistant')
   await uiGate(signal,'image-approve','생성 이미지 검토 및 등록 승인',()=>latest.current.data.current.layers.some(l=>!before.has(l.id)&&l.id===latest.current.selected),'assistant')
  }
+ async function repairWorkflow(signal:AbortSignal){
+  let deadline=Date.now()+900_000,lastTarget:ActionTarget|undefined,lastText='',rejected=false
+  const observe=(e:MouseEvent)=>{
+   const el=e.target instanceof Element?e.target:null
+   if(!el?.closest('.dive-workshop'))return
+   if(el.closest('[data-agent-reject]')){rejected=true;return}
+   if(el.closest('[data-agent-target]'))try{guard.current?.()}catch{e.preventDefault();e.stopImmediatePropagation();rejected=true}
+  }
+  document.addEventListener('click',observe,true);gateOwned.current=true
+  try{
+   while(!anchorReached('anchor-ready')){
+    signal.throwIfAborted();guard.current?.();if(rejected||!workshop())throw Error('복원 작업실이 닫혔거나 계획을 다시 편집합니다. 승인한 결과는 보존됩니다.')
+    if(editorBusy()){
+     deadline=Date.now()+900_000;setHighlight(undefined);lastTarget=undefined
+     const progressText=document.querySelector('[data-agent-repair-progress]')?.textContent
+     progress('running',progressText||'숨은 영역 이미지 생성 및 복원 합성 중')
+     await wait(100);continue
+    }
+    if(queue.current.length){await drainCorrections(signal,{stage:'anchor-restore',description:'숨은 영역 이미지 복원 검수',error:currentError()});deadline=Date.now()+900_000}
+    const w=document.querySelector('.dive-workshop')!
+    const count=Number(w.getAttribute('data-agent-repair-count')||0),hasCandidate=w.getAttribute('data-agent-repair-pending')==='yes',batch=w.getAttribute('data-agent-repair-batch')==='active'
+    let id:ActionTarget|undefined,text:string
+    if(hasCandidate){id='anchor-repair-approve';text='복원 이미지 후보 검토 · 승인 또는 거절'}
+    else if(batch){id=undefined;text=document.querySelector('[data-agent-repair-progress]')?.textContent||'승인한 복원 파트 순회 중'}
+    else if(count>0){id=enabled(target('anchor-repair-start'))?'anchor-repair-start':'anchor-repair-manual';text='미복원·부분복원 '+count+'개 · 실제 이미지 복원 요청 또는 수동 PNG 합성 승인 대기'}
+    else{id='anchor-finish';text='필요한 숨은 영역만 AI 또는 파일로 복원한 뒤 검수 완료 승인'}
+    if(currentError()&&id!=='anchor-finish')text='막힘 · '+currentError()+' · 복원 수정 또는 다시 승인 대기'
+    if(id!==lastTarget||text!==lastText){
+     if(id){const el=target(id);el?.scrollIntoView({block:'center',inline:'nearest'});setHighlight(id);setOpen(false);append({role:'agent',text})}
+     else setHighlight(undefined)
+     lastTarget=id;lastText=text;deadline=Date.now()+900_000
+    }
+    progress(id?'waiting':'running',text)
+    if(Date.now()>=deadline)throw Error('복원 승인 대기 시간이 만료되었습니다. 이미 승인한 복원은 보존됩니다.')
+    await wait(100)
+   }
+  }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
+  progress('running','복원 검수 완료 · 다음 작업 준비')
+ }
  async function rig(step:Extract<AgentStep,{op:'rig_character'}>,signal:AbortSignal){
   const l=getLayer(step.layer),x=latest.current,a=x.data.current.assets.find(v=>v.id===l.assetId)
   if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요. 기존 리깅은 자동으로 교체하지 않습니다.')
@@ -400,7 +439,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     if(!anchorReached('anchor-order-ready'))await uiGate(signal,'anchor-order',step.method==='sam'?'실제 SAM 마스크 검수 및 가림·관절 분석 승인':'고정 분절 기준 가림·관절 분석 승인',()=>anchorReached('anchor-order-ready'),'workshop',true)
     if(!anchorReached('anchor-occlusion'))await uiGate(signal,'anchor-apply','가림 순서와 숨은 영역 마스크 승인',()=>anchorReached('anchor-occlusion'),'workshop',true)
    }
-   if(!anchorReached('anchor-ready'))await uiGate(signal,'anchor-finish','필요한 숨은 영역만 AI 또는 파일로 복원한 뒤 검수 완료 승인',()=>anchorReached('anchor-ready'),'workshop',true)
+   if(!anchorReached('anchor-ready'))await repairWorkflow(signal)
   }else{
    await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
    await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')

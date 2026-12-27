@@ -39,6 +39,7 @@ export const decompositionRepairRequest = z.strictObject({
   repairAsset: hash.optional(),
   placement: placementSchema.optional(),
   confirmed: z.literal(true),
+  requireNondecreasing:z.literal(true).optional(),
 })
 export type DecompositionPartView = Omit<DecomposedPart, 'rgba'|'visibleMask'|'repairMask'> & {
   asset: Asset
@@ -318,6 +319,7 @@ export async function mergeDecompositionRepair(p:Project,input:unknown,verifiedI
     const rgba=await decode(data,verified)
     const prev=d.chunks[index]
     const raw=mergeHidden(prev.raw,rgba,verified.width,verified.height,d.source.width,d.source.height,q.placement)
+    if(q.requireNondecreasing&&raw.repairFilledPixels<prev.raw.repairFilledPixels)throw new Problem('자동 복원 결과가 기존보다 적은 픽셀을 채웁니다. 이전 결과를 보존했으며 후보를 직접 검수하세요.')
     const updated=await encodeChunk(raw,d.source,{...prev,repairSource:verified.id,repairPlacement:q.placement})
     const chunks=d.chunks.slice();chunks[index]=updated
     const rawParts=chunks.map(c=>c.raw)

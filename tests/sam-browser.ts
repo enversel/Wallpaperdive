@@ -111,6 +111,7 @@ try{
   const mapUrl=await dialog.getByAltText('픽셀 배정 지도').getAttribute('src')
   const mapPng=await (await page.request.get(origin+mapUrl)).body()
   assert.equal((await sharp(mapPng).metadata()).width,100)
+  const separated=dialog.getByRole('region',{name:'분리 파트 미리보기'});await separated.waitFor();assert.equal(await separated.locator('[data-part-id]').count(),recovered.parts.length);assert((await separated.locator('[data-part-id=body] img').getAttribute('src'))?.includes('/body/image'));await separated.locator('[data-part-id=body]').scrollIntoViewIfNeeded();await page.waitForFunction(()=>{const im=document.querySelector('[data-part-id=body] img') as HTMLImageElement|null;return !!im?.complete&&im.naturalWidth>0});assert.equal((await readApi('open',{id:projectId})).project.revision,project.revision)
   await dialog.getByRole('button',{name:'고정 전경',exact:true}).click()
 
   // Send feedback in the same floating chat. The original approval remains
