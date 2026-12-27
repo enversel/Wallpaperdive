@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {WandSparkles,X} from 'lucide-react'
 import {type Asset} from '../../packages/schema'
-import {ddayPlan} from '../../packages/dday'
+import {DDAY_MAX_PARTS,ddayPlan} from '../../packages/dday'
 import type {DdayView} from '../server/dday'
 import {post,locationOf,type Studio} from './studio'
 import {Icon} from './controls'
@@ -10,7 +10,7 @@ import {JobElapsed} from './JobElapsed'
 type Stroke={x:number;y:number;radius:number;add:boolean}
 export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studio;a:Asset;initialBrief:string;agent:boolean;back:()=>void;close:()=>void;attach:(blob:Blob,ref:{id:string;revision:number},signal:AbortSignal)=>Promise<void>}){
  const [state,setState]=useState<DdayView|null>(null),[ready,setReady]=useState(false),[busy,work]=useState(''),[error,fail]=useState('')
- const [brief,setBrief]=useState(initialBrief),[maxParts,setMaxParts]=useState(2),[planText,setPlanText]=useState(''),[showPlan,setShowPlan]=useState(false),[newCopy,setNewCopy]=useState(false)
+ const [brief,setBrief]=useState(initialBrief),[maxParts,setMaxParts]=useState(DDAY_MAX_PARTS),[planText,setPlanText]=useState(''),[showPlan,setShowPlan]=useState(false),[newCopy,setNewCopy]=useState(false)
  const [review,setReview]=useState<{id:string;mask:boolean;applied:boolean}>({id:'',mask:false,applied:false})
  const [mode,setMode]=useState<'strict'|'quality'>('quality')
  const [view,setView]=useState('work'),[zoom,setZoom]=useState(true),[threshold,setThreshold]=useState(128),[dx,setDx]=useState(0),[dy,setDy]=useState(0),[strokes,setStrokes]=useState<Stroke[]>([]),[brush,setBrush]=useState(8),[add,setAdd]=useState(true)
@@ -85,6 +85,8 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studi
  const reg=c?.registration
  const current=state?.plan.parts[state.index],canFinal=state?.phase==='cut'&&state.index===state.plan.parts.length-1
  const display=state&&!newCopy
+ let planned:ReturnType<typeof ddayPlan.parse>|undefined
+ if(showPlan){try{planned=ddayPlan.parse(JSON.parse(planText))}catch{/* the editable raw draft remains available */}}
  function paint(e:React.PointerEvent<SVGSVGElement>,start=false){
   if(!c||!editable||view!=='mask'||busy||!start&&strokePointer.current!==e.pointerId)return
   const r=e.currentTarget.getBoundingClientRect(),x=Math.max(0,Math.min(a.width-1,Math.floor(brushBox.x+(e.clientX-r.left)*brushBox.width/r.width))),y=Math.max(0,Math.min(a.height-1,Math.floor(brushBox.y+(e.clientY-r.top)*brushBox.height/r.height)))
@@ -104,9 +106,9 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studi
  </figure></div></section>
  <section className="part-tools"><fieldset disabled={!!busy}>
  {busy&&<p role="status">{busy} <JobElapsed active={!!busy}/><button type="button" onClick={()=>controller.current?.abort()}>취소</button></p>}
- {!display?<><h4>01　레이어 순서만 추론</h4><p>다각형을 계산하지 않습니다. 우선 앞머리와 남은 인물 2개로 실험한 뒤 확대할 수 있습니다. 투명 전경 1,200만 픽셀 이하.</p><textarea aria-label="DDAY 제작 목표" value={brief} onChange={e=>setBrief(e.target.value)} maxLength={4000}/><label className="row">DDAY 제작 방식<select aria-label="DDAY 제작 방식" value={mode} onChange={e=>setMode(e.target.value as 'strict'|'quality')}><option value="quality">고품질 파츠 재생성 · 좌표 고정</option><option value="strict">엄격한 원본 픽셀 보존</option></select></label><p>{mode==='quality'?'ImageGen의 깔끔한 그림과 의미 마스크를 결합합니다. 원본 좌표와 다른 파츠는 고정되지만, 선택된 파츠의 색과 알파는 달라질 수 있습니다.':'기존 방식: 원본 RGBA를 그대로 분리하고 가림 영역만 복원합니다.'}</p><label className="row">최대 파트 수<input type="number" min={2} max={64} value={maxParts} onChange={e=>setMaxParts(Math.max(2,Math.min(64,Number(e.target.value)||2)))}/></label><p>Codex · {canUse?'비전 및 ImageGen 준비':'CLI 로그인·ImageGen 확인 필요'}</p>
+ {!display?<><h4>01　레이어 순서만 추론</h4><p>실제 움직임에 필요한 수만 자동 추천합니다. 고정 장식은 부모 파츠에 합치고, 독립 관절·흔들림·가림 관계가 필요한 부위만 분리합니다. 투명 전경 1,200만 픽셀 이하.</p><textarea aria-label="DDAY 제작 목표" value={brief} onChange={e=>setBrief(e.target.value)} maxLength={4000}/><label className="row">DDAY 제작 방식<select aria-label="DDAY 제작 방식" value={mode} onChange={e=>setMode(e.target.value as 'strict'|'quality')}><option value="quality">고품질 파츠 재생성 · 좌표 고정</option><option value="strict">엄격한 원본 픽셀 보존</option></select></label><p>{mode==='quality'?'ImageGen의 깔끔한 그림과 의미 마스크를 결합합니다. 원본 좌표와 다른 파츠는 고정되지만, 선택된 파츠의 색과 알파는 달라질 수 있습니다.':'기존 방식: 원본 RGBA를 그대로 분리하고 가림 영역만 복원합니다.'}</p><label className="row">최대 파트 수 (상한)<input aria-label="DDAY 최대 파트 수" type="number" min={2} max={DDAY_MAX_PARTS} value={maxParts} onChange={e=>setMaxParts(Math.max(2,Math.min(DDAY_MAX_PARTS,Math.round(Number(e.target.value)||2))))}/></label><p>최대 파트 수는 안전 상한이지 분절 목표가 아닙니다. 예: 단추·밀착 손목시계는 함께, 긴 머리·끈·리본 및 관절은 독립 분리.</p><p>Codex · {canUse?'비전 및 ImageGen 준비':'CLI 로그인·ImageGen 확인 필요'}</p>
  <button onClick={s.refreshProviders}>CLI 상태 새로 확인</button><button className="primary wide" data-agent-target="dday-plan" disabled={!ready||!canUse||!a.transparent||a.width*a.height>12_000_000} onClick={infer}>Codex 레이어 순서 추론</button><button onClick={()=>setShowPlan(true)}>순서 JSON 직접 입력</button>
- {showPlan&&<><textarea aria-label="DDAY 순서 JSON" value={planText} onChange={e=>setPlanText(e.target.value)} rows={12}/><button className="primary wide" data-agent-target="dday-start" onClick={start}>계획 승인 · PSD 작업 시작</button></>}
+ {showPlan&&<>{planned&&<><p><b>추천 {planned.parts.length}개 독립 파츠 · 앞 → 뒤</b></p><p>{planned.parts.map(p=>p.name).join(' → ')}</p></>}<textarea aria-label="DDAY 순서 JSON" value={planText} onChange={e=>setPlanText(e.target.value)} rows={12}/><button className="primary wide" data-agent-target="dday-start" onClick={start}>계획 승인 · PSD 작업 시작</button></>}
  {newCopy&&<button onClick={()=>{setNewCopy(false);setShowPlan(false)}}>기존 PSD로 돌아가기</button>}{!agent&&<button onClick={back}>제작 방식으로 돌아가기</button>}</>:<>
  <h4>{state.phase==='done'?'03　완성 PSD':'02　앞에서 뒤로 제자리 분리·복원'}</h4><p>확정 {state.layers.length}/{state.plan.parts.length}개 · 같은 PSD에 저장됨</p><p>{quality?'고품질 재생성 · 원본 대비 변화 측정':'원본 픽셀 보존 모드'}</p><p>정지 원본 RGBA 일치 {(state.match*100).toFixed(2)}% · 최대 채널 오차 {state.maxError} · 좌표 이동 없음 · 실루엣 {(state.silhouette*100).toFixed(2)}%</p>
  <div className="chips"><button onClick={()=>setView('original')}>원본</button><button onClick={()=>setView('work')}>남은 그림</button><button onClick={()=>setView('composite')}>전체 표시</button>{state.phase==='fill'&&<button onClick={()=>setView('hole')}>복원 영역</button>}</div>

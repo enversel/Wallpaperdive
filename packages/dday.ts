@@ -1,6 +1,7 @@
 import {z} from 'zod'
 import {compositeParts,decompositionRoles,measureDecomposition,semanticPlan,type Box,type SemanticPlan,type DecomposedPart} from './decomposition.ts'
 
+export const DDAY_MAX_PARTS=64
 const unit=z.number().min(0).max(1)
 export const ddayTarget=z.strictObject({
  id:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).refine(v=>!v.startsWith('dday_')&&v!=='base'),
@@ -12,7 +13,7 @@ export const ddayTarget=z.strictObject({
 })
 export const ddayMode=z.enum(['strict','quality'])
 export type DdayMode=z.infer<typeof ddayMode>
-export const ddayPlan=z.strictObject({parts:z.array(ddayTarget).min(2).max(64)}).refine(v=>new Set(v.parts.map(p=>p.id)).size===v.parts.length,'Duplicate layer ID')
+export const ddayPlan=z.strictObject({parts:z.array(ddayTarget).min(2).max(DDAY_MAX_PARTS)}).refine(v=>new Set(v.parts.map(p=>p.id)).size===v.parts.length,'Duplicate layer ID')
 export type DdayPlan=z.infer<typeof ddayPlan>
 export type DdayTarget=z.infer<typeof ddayTarget>
 export const DDAY_LIMIT=12_000_000
