@@ -22,6 +22,20 @@ function dedupeRing(raw:unknown):unknown{
  if(out.length>1&&same(out[0],out[out.length-1]))out.pop()
  return out
 }
+/** Strictly normalize the two equivalent output representations used by
+ * provider structured JSON: null optional fields and closed polygon rings.
+ * No inferred coordinates, parent links, layer order or hidden geometry. */
+export function parseAnchoredOcclusion(input:unknown):AnchoredOcclusion{
+ const root=input as {parts?:unknown}
+ const candidate=root&&typeof root==='object'&&!Array.isArray(root)&&Array.isArray(root.parts)
+  ? {...root,parts:root.parts.map(v=>{
+   if(!v||typeof v!=='object'||Array.isArray(v))return v
+   const {joint,repairPoints,repairHoles,...rest}=v
+   return {...rest,...(joint==null?{}:{joint}),...(repairPoints==null?{}:{repairPoints:dedupeRing(repairPoints)}),
+    ...(repairHoles==null?{}:{repairHoles:Array.isArray(repairHoles)?repairHoles.map(dedupeRing):repairHoles})}
+  })}:input
+ return anchoredOcclusion.parse(candidate)
+}
 export function parseAnchoredVisible(input:unknown):SemanticPlan{
  const root=input as {parts?:unknown}
  const candidate=root&&typeof root==='object'&&!Array.isArray(root)&&Array.isArray(root.parts)
@@ -43,8 +57,11 @@ export function visibleOnly(input:unknown):SemanticPlan{
 }
 /** The second stage can change only hierarchy, order, joints and hidden masks. */
 export function mergeAnchoredOcclusion(first:SemanticPlan,input:unknown):SemanticPlan{
- const visible=visibleOnly(first),order=anchoredOcclusion.parse(input),byId=new Map(order.parts.map(p=>[p.id,p]))
- if(byId.size!==visible.parts.length||order.parts.length!==visible.parts.length||visible.parts.some(p=>!byId.has(p.id)))throw Error('가림 분석은 승인한 모든 기존 파트 ID를 정확히 한 번 포함해야 합니다.')
+ const visible=visibleOnly(first),order=parseAnchoredOcclusion(input),byId=new Map(order.parts.map(p=>[p.id,p]))
+ if(byId.size!==visible.parts.length||order.parts.length!==visible.parts.length||visible.parts.some(p=>!byId.has(p.id))){
+  const missing=visible.parts.filter(p=>!byId.has(p.id)).map(p=>p.id),extra=order.parts.filter((p,i)=>!visible.parts.some(v=>v.id===p.id)||order.parts.findIndex(v=>v.id===p.id)!==i).map(p=>p.id)
+  throw Error('가림 분석은 승인한 모든 기존 파트 ID를 정확히 한 번 포함해야 합니다.'+(missing.length?' 누락: '+missing.slice(0,6).join(', '):'')+(extra.length?' 중복·추가: '+extra.slice(0,6).join(', '):''))
+ }
  const merged=semanticPlan.parse({parts:visible.parts.map(p=>({...p,...byId.get(p.id)!}))})
  const byParent=new Map(merged.parts.map(p=>[p.id,p]))
  const central=new Set(['neck','chest','torso','hips','face']),limb=new Set(['sleeve','upper_arm','forearm','hand','leg','thigh','shin','foot','boot','tail'])
@@ -52,8 +69,8 @@ export function mergeAnchoredOcclusion(first:SemanticPlan,input:unknown):Semanti
   let parent=p.parentId
   while(parent&&parent!=='base'){
    const a=byParent.get(parent)!
-   if(central.has(p.role)&&limb.has(a.role))throw Error('몸통·얼굴·골반은 팔다리·꼬리의 자식일 수 없습니다.')
-   if(limb.has(p.role)&&limb.has(a.role)&&p.side!=='center'&&a.side!=='center'&&p.side!==a.side)throw Error('좌우 관절 관계를 확인하세요.')
+   if(central.has(p.role)&&limb.has(a.role))throw Error(p.id+' · parentId · 몸통·얼굴·골반은 팔다리·꼬리의 자식일 수 없습니다.')
+   if(limb.has(p.role)&&limb.has(a.role)&&p.side!=='center'&&a.side!=='center'&&p.side!==a.side)throw Error(p.id+' · parentId · 좌우 관절 관계를 확인하세요.')
    parent=a.parentId
   }
  }

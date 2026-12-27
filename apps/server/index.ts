@@ -17,7 +17,7 @@ import {listSegmentationEngines} from './sam.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
-import {inferAnchoredOcclusion,anchoredOwnershipMap} from './anchored.ts'
+import {inferAnchoredOcclusion,anchoredOwnershipMap,AnchorOrderError} from './anchored.ts'
 import { reviewAssemblySheet } from './assembly-review.ts'
 import { planDiveAgent } from './dive-agent.ts'
 import {interveneDiveAgent} from './dive-intervention.ts'
@@ -278,7 +278,7 @@ const server = http.createServer(async (req, res) => {
             ? '입력값을 확인하세요 · ' + e.issues[0]?.path.join('.')
             : '파일이나 프로젝트를 처리할 수 없습니다. 저장 폴더와 로그를 확인하세요. · 진단 ID '+trace.id.slice(0,8),
       requestId:trace.id,
-      ...(e instanceof DivePlanError?{code:e.code,candidate:e.candidate}:{}),
+      ...(e instanceof DivePlanError||e instanceof AnchorOrderError?{code:e.code,candidate:e.candidate}:{}),
     })
   }
   })

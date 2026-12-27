@@ -75,6 +75,12 @@ test('app-server pagination, selection, attachment isolation, job binding and ex
   assert.equal(structured.plan.parts[0].name,'앞머리 ১৭','quoted Unicode is preserved')
   assert.equal(structured.plan.parts[0].points[0][0],.17)
   assert.deepEqual(structured.plan.parts[0].samPoints,[[.5,.16,1]])
+  const {prepareDecomposition}=await import('../apps/server/decomposition.ts')
+  const {inferAnchoredOcclusion}=await import('../apps/server/anchored.ts')
+  const cut=await prepareDecomposition(p,{id:p.id,revision:p.revision,asset:p.assets[0].id,plan:structured.plan,anchored:true})
+  const anch=await inferAnchoredOcclusion(p,{id:p.id,revision:p.revision,job:cut.job,provider:'codex',model:'test-model',effort:'ultra',confirmed:true,brief:'anchor-schema-fixture'},AbortSignal.timeout(5000))
+  assert.equal(anch.order.parts[0].id,'hair');assert.equal(anch.order.parts[0].repairPoints,undefined)
+
   assert.throws(() => imageRequest.parse({ ...q, confirmed: false }))
   const run = async (prompt: string, signal = AbortSignal.timeout(5000)) => {
     let asset: Asset | undefined

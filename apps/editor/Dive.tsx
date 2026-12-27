@@ -2,7 +2,7 @@ import {SeparatedPartsPreview} from './SeparatedPartsPreview'
 import {normalizeJsonDigits} from '../../packages/json-digits'
 import {registerSamIntervention} from './sam-intervention'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits'
-import {parseAnchoredVisible,anchoredOcclusion,anchorPartColor,type AnchoredOcclusion} from '../../packages/anchored'
+import {parseAnchoredVisible,parseAnchoredOcclusion,mergeAnchoredOcclusion,anchorPartColor,type AnchoredOcclusion} from '../../packages/anchored'
 import type {AssemblyReview} from '../../packages/assembly-review'
 import type {AssemblyPlan} from '../../packages/assembly'
 import {JobElapsed} from './JobElapsed'
@@ -56,6 +56,7 @@ export function DiveButton({s,a,l}:{s:Studio,a:Asset,l:Layer}){
 function DiveWorkshop({s,a,l,initialBrief,close}:{s:Studio,a:Asset,l:Layer,initialBrief:string,close:()=>void}){
  const [sheetMode,setSheetMode]=useState(!!l.boneRig?.assembly)
  const [samMode,setSamMode]=useState(false),[engines,setEngines]=useState<SegmentationEngines>(),[engineError,setEngineError]=useState(''),[engineId,setEngineId]=useState('')
+ const [orderEdit,setOrderEdit]=useState<{job:string;text:string}>(),[orderEditOpen,setOrderEditOpen]=useState(false)
  const [anchorMode,setAnchorMode]=useState(false),[anchorOrder,setAnchorOrder]=useState<AnchoredOcclusion>(),[anchorReady,setAnchorReady]=useState(false),[allowPartial,setAllowPartial]=useState(false)
  const [base]=useState(s.data.current),[brief,setBrief]=useState(initialBrief),[parts,setParts]=useState<SemanticPart[]>(()=>l.boneRig?.plan?.parts??[])
  const [label,setLabel]=useState(l.boneRig?.plan?'저장된 의미 분할 계획':'분할 계획 준비'),[selected,pick]=useState(0),[draft,setDraft]=useState<DecompositionView>(),[rig,setRig]=useState<RigDraft>()
@@ -70,6 +71,7 @@ function DiveWorkshop({s,a,l,initialBrief,close}:{s:Studio,a:Asset,l:Layer,initi
  const [repairAsset,chooseRepair]=useState(''),[align,setAlign]=useState<'exact'|'full'|'part'>('exact'),[repairBrief,setRepairBrief]=useState(''),[repairResolution,setRepairResolution]=useState('1536×1024'),[jsonEdit,setJsonEdit]=useState(''),[jsonOpen,setJsonOpen]=useState(false),[planBlocked,setPlanBlocked]=useState(false)
  const controller=useRef<AbortController|null>(null),drag=useRef<{index:number;kind:'visible'|'pivot'}|undefined>(undefined),grid=useRef<SVGSVGElement>(null)
  const p=s.p,part=parts[selected],out=draft?.parts.find(v=>v.id===view.split(':')[0])
+ const activeOrderEdit=orderEdit?.job===draft?.job?orderEdit?.text??'':''
  const pendingAnchors=draft?.anchored?.phase==='occlusion'?draft.parts.filter(p=>p.repairPixels>p.repairFilledPixels):[]
  const chosenBatch=pendingAnchors.filter(p=>batchSelection===undefined||batchSelection.includes(p.id)).sort((a,b)=>(b.repairPixels-b.repairFilledPixels)-(a.repairPixels-a.repairFilledPixels))
  const report=review?.job===draft?.job?review?.report:undefined
@@ -147,7 +149,34 @@ function DiveWorkshop({s,a,l,initialBrief,close}:{s:Studio,a:Asset,l:Layer,initi
  function recoverAnchor(){void run('최근 원본 좌표 분절·복원 초안 복구',async(ref,signal)=>{
   const d=await json('dive/anchor-recover',{...ref,asset:a.id},signal);setDraft(d);setAnchorMode(true);setSamMode(!!d.anchored?.sam);setAnchorReady(false);setAnchorOrder(undefined);setView('foreground');setRig(undefined)
  })}
- function inferOrder(){if(draft?.anchored?.phase!=='cut'||!canVision)return;if(draft.anchored.sam&&!confirm('실제 SAM 픽셀 지도와 원본을 검수했나요? 겹침은 임시 순서로 배정되며 미배정 전경은 별도 파트가 아닙니다. 오류가 있으면 Dive 채팅에 누락·잘못 배정된 부위를 설명해 SAM 재분절을 요청하거나, 뒤로 돌아가 힌트를 수정해 주세요.'))return;if(!confirm('원본과 실제 위치 고정 분절 마스크를 '+s.provider+'에 전송해 가림 순서·관절·숨은 복원 범위만 추론합니다. 보이는 픽셀과 위치는 변경하지 않습니다. 사용량이 발생할 수 있습니다.'))return;void run('고정 분절의 가림·관절 추론',async(ref,signal)=>{const v=await json('dive/anchor-order',{...ref,job:draft.job,provider:s.provider,model:s.model,effort:s.effort,confirmed:true,brief,samReviewed:draft.anchored?.sam?true:undefined},signal);setAnchorOrder(anchoredOcclusion.parse(v.order));setView('foreground')})}
+ function inferOrder(){
+  if(draft?.anchored?.phase!=='cut'||!canVision)return
+  if(draft.anchored.sam&&!confirm('실제 SAM 픽셀 지도와 원본을 검수했나요? 겹침은 임시 순서로 배정되며 미배정 전경은 별도 파트가 아닙니다. 오류가 있으면 Dive 채팅에 누락·잘못 배정된 부위를 설명해 SAM 재분절을 요청하거나, 뒤로 돌아가 힌트를 수정해 주세요.'))return
+  if(!confirm('원본과 실제 위치 고정 분절 마스크'+(activeOrderEdit?' 및 이전 가림 JSON':'')+'를 '+s.provider+'에 전송해 가림 순서·관절·숨은 복원 범위만 추론합니다. 보이는 픽셀과 위치는 변경하지 않습니다. 사용량이 발생할 수 있습니다.'))return
+  void run('고정 분절의 가림·관절 추론',async(ref,signal)=>{
+   const response=await post('dive/anchor-order',{...ref,job:draft.job,provider:s.provider,model:s.model,effort:s.effort,confirmed:true,brief,samReviewed:draft.anchored?.sam?true:undefined,previousCandidate:activeOrderEdit.trim()||undefined},signal),v=await response.json()
+   if(!response.ok){
+    setAnchorOrder(undefined)
+    if(typeof v.candidate==='string'&&v.candidate.length<=180000){setOrderEdit({job:draft.job,text:v.candidate});setOrderEditOpen(true)}
+    throw Error((v.error||'가림·관절 추론 실패')+(v.requestId?' · 진단 ID '+v.requestId.slice(0,8):''))
+   }
+   const order=parseAnchoredOcclusion(v.order);mergeAnchoredOcclusion(draft.anchored!.visiblePlan,order)
+   setAnchorOrder(order);setOrderEdit(undefined);setOrderEditOpen(false);setView('foreground')
+  })
+ }
+ function validateOrderEdit(){
+  if(draft?.anchored?.phase!=='cut'||!activeOrderEdit)return
+  try{
+   const candidate=parseAnchoredOcclusion(JSON.parse(normalizeJsonDigits(activeOrderEdit).text))
+   mergeAnchoredOcclusion(draft.anchored.visiblePlan,candidate)
+   setAnchorOrder(candidate);setOrderEdit({job:draft.job,text:JSON.stringify(candidate,null,2)});setOrderEditOpen(false);fail('')
+  }catch(e){
+   setAnchorOrder(undefined)
+   const issue=(e as {issues?:{path:(string|number)[];message:string}[]})?.issues?.[0]
+   fail('가림·관절 계획 검증 실패 · '+(issue?issue.path.join('.')+' · '+issue.message:(e as Error).message)+' · 기존 분절 유지')
+  }
+ }
+
  function applyOrder(){if(draft?.anchored?.phase!=='cut'||!anchorOrder)return;void run('고정 좌표 가림 계획 적용',async(ref,signal)=>{setDraft(await json('dive/anchor-apply',{...ref,job:draft.job,order:anchorOrder,confirmed:true,samReviewed:draft.anchored?.sam?true:undefined},signal));setAnchorOrder(undefined);setAnchorReady(false);setView('foreground')})}
  function nextAnchorRepair(){const next=pendingAnchors[0];if(!next)return;setView(next.id+':image');setRepairResolution(a.height>a.width?'1024×1536':'1536×1024');setAlign('exact');setRepairBrief('');chooseRepair('')}
  function finishAnchored(partial=false){
@@ -253,7 +282,13 @@ function DiveWorkshop({s,a,l,initialBrief,close}:{s:Studio,a:Asset,l:Layer,initi
  </>}<button disabled={parts.length>=MAX_SEMANTIC_PARTS} onClick={()=>{setParts(v=>[...v,{...newPart(v.length),zOrder:Math.max(0,...v.map(x=>x.zOrder))+1}]);pick(parts.length)}}>+ 의미 파트</button>
  <details open={jsonOpen} onToggle={e=>setJsonOpen(e.currentTarget.open)}><summary>고급 계획 JSON 편집</summary>{planBlocked&&<p className="warn">AI 분석 실패 시 실제 반환 계획을 수정해 적용하세요. 기본 예시 다각형은 AI 분석 결과가 아닙니다.</p>}<button onClick={()=>setJsonEdit(JSON.stringify({parts},null,2))}>현재 계획 가져오기</button><textarea aria-label="의미 계획 JSON" value={jsonEdit} onChange={e=>setJsonEdit(e.target.value)} maxLength={180000}/><button onClick={()=>{try{setParts((anchorMode?parseAnchoredVisible(JSON.parse(normalizeJsonDigits(jsonEdit).text)):semanticPlan.parse(JSON.parse(normalizeJsonDigits(jsonEdit).text))).parts);pick(0);setPlanBlocked(false);setLabel('수동 분절 계획 적용 · 실제 윤곽 검수 필요');fail('')}catch(e){fail((e as Error).message)}}}>JSON 계획 적용</button></details>{planBlocked&&part&&<button className="outline wide" onClick={()=>{if(confirm('현재 화면의 수동 윤곽이 실제 대상과 정확히 일치하는지 확인했나요? 기본 가이드는 자동 분절 결과가 아닙니다.')){setPlanBlocked(false);setLabel('수동 분절 계획 · 직접 검수한 윤곽');fail('')}}}>직접 편집한 수동 윤곽 사용</button>}<button className="primary wide" disabled={!part||planBlocked||drawing!=='none'||samMode&&!engineAvailable} data-agent-target="rig-split" onClick={split}>{samMode?'위치 힌트 승인 · 로컬 SAM 마스크 추출':anchorMode?'보이는 파트 승인 · 위치 고정 분절':'계획 승인 · 의미 PNG 분리'}</button></>:!rig?<><h4 data-agent-state={draft.assembly?'sheet-composite':draft.anchored?.phase==='cut'?'anchor-cut':draft.anchored?(anchorReady?'anchor-ready':'anchor-occlusion'):undefined}>02　복원 및 합성 검토</h4>{draft.assembly?<p>복원 시트 조립 후보 · 원본 실루엣 IoU {(draft.qa.silhouetteIoU*100).toFixed(2)}% · 원본 픽셀 일치 {(draft.qa.rgbaMatchRate*100).toFixed(2)}% (참고값, 동일 픽셀 보존 방식 아님) · 제외 {draft.assembly.ignoredPixels}px</p>:<p>원본 RGBA 일치 {(draft.qa.rgbaMatchRate*100).toFixed(2)}% · 실루엣 {(draft.qa.silhouetteIoU*100).toFixed(2)}% · 복원 {draft.qa.repairFilledPixels}/{draft.qa.repairEligiblePixels} px</p>}{draft.anchored?.sam&&<section><p>실제 로컬 SAM: {draft.anchored.sam.engineName} · {draft.anchored.sam.provider==='dml'?'DirectML (CPU 혼용 가능)':'CPU'} · 원본 해상도 래스터 마스크</p><p className="warn">겹침 {draft.anchored.sam.overlapPixels.toLocaleString()}px · 미배정 {draft.anchored.sam.unassignedPixels.toLocaleString()}px. 겹침은 임시 앞뒤 순서로 우선 배정됩니다. 미배정 픽셀에는 배경도 포함되며 {draft.anchored.includeBase?'고정 잔여 레이어로 남습니다':'전경 리깅에서 제외됩니다'}. 숫자 일치는 의미 분절 정확도를 보장하지 않습니다.</p>{draft.anchored.sam.nearOpaquePixels>0&&<p className="warn">알파 250~254인 전경 {draft.anchored.sam.nearOpaquePixels.toLocaleString()}px: 거의 불투명해 보여도 그 뒤에 새 픽셀을 합성하면 정지 원본 RGBA가 바뀝니다. 현재는 정확한 원본 보존을 우선하여 완전 불투명한 가림 영역(알파 255)만 복원합니다. 이런 부분은 모션 시 빈틈이 남을 수 있습니다. 작업실을 닫고 레이어 속성에서 ‘가림 복원용 불투명 내부 보정 사본’을 만든 뒤 다시 시도할 수 있습니다.</p>}<details><summary>파트별 SAM 추정 점수와 배정 픽셀</summary>{draft.anchored.sam.parts.map(v=><p key={v.id}>{draft.parts.find(p=>p.id===v.id)?.name??v.id} · {(v.score*100).toFixed(1)}% 추정 · {v.pixels.toLocaleString()}px</p>)}</details></section>}{draft.qa.warnings.map((v,i)=><p className="warn" key={i}>{v}</p>)}<div className="chips"><button onClick={()=>setView('composite')}>합성</button><button onClick={()=>setView('original')}>원본</button>{draft.anchored&&<><button onClick={()=>setView('foreground')}>고정 전경</button><button onClick={()=>setView('ownership')}>픽셀 배정 지도</button></>}{draft.assembly&&<button onClick={()=>setView('compare')}>원본과 나란히 비교</button>}</div>
  {draft.anchored&&<div className="result"><h4>원본 좌표 유지 · 가림 복원</h4><p>정지 원본 픽셀 일치 {(draft.qa.rgbaMatchRate*100).toFixed(2)}% · 위치·크기·회전 변경 없음.</p>{draft.anchored.recoverySaved===false&&<p className="warn">좌표 고정 초안 복구본 저장에 실패했습니다. 원본 프로젝트의 저장 상태를 확인하세요.</p>}{draft.anchored.recoverySaved===true&&<p>승인된 분절·가림 계획과 승인 복원 입력을 로컬 복구본에 저장했습니다.</p>}{!draft.anchored.includeBase&&<p>원본 배경 및 미지정 픽셀은 보존하지만 리깅 전경에서 제외합니다. 고정 전경을 검수하세요.</p>}
- {draft.anchored.phase==='cut'?<>{draft.anchored.sam&&<p>누락·오배정이 있으면 Dive 채팅에 구체적으로 설명하세요. 원본과 실제 마스크를 비교하여 수정 계획을 제안하고 승인 후 SAM을 다시 실행합니다.</p>}<button className="primary wide" data-agent-target="anchor-order" disabled={!canVision} onClick={inferOrder}>AI 가림 순서·관절 추론</button>{anchorOrder&&<div data-agent-state="anchor-order-ready"><p>앞뒤 순서 · 가림 복원 후보</p>{anchorOrder.parts.slice().sort((a,b)=>a.zOrder-b.zOrder).map(v=><p key={v.id}>{v.zOrder} · {draft.parts.find(p=>p.id===v.id)?.name||v.id} {v.occludedBy?.length?' · '+v.occludedBy.map(id=>draft.parts.find(p=>p.id===id)?.name||id).join(', ')+' 뒤 복원':''}</p>)}<button className="primary wide" data-agent-target="anchor-apply" onClick={applyOrder}>가림 순서 승인 · 숨은 영역 마스크 계산</button></div>}</>:<><p>가림 마스크에만 복원합니다. 미복원 대상 {pendingAnchors.length}개 · 실제 합성 {draft.qa.repairFilledPixels.toLocaleString()}/{draft.qa.repairEligiblePixels.toLocaleString()} 픽셀.</p>
+ {draft.anchored.phase==='cut'?<>{draft.anchored.sam&&<p>누락·오배정이 있으면 Dive 채팅에 구체적으로 설명하세요. 원본과 실제 마스크를 비교하여 수정 계획을 제안하고 승인 후 SAM을 다시 실행합니다.</p>}<button className="primary wide" data-agent-target="anchor-order" disabled={!canVision} onClick={inferOrder}>{activeOrderEdit.trim()?'AI 가림·관절 계획 수정':'AI 가림 순서·관절 추론'}</button><details open={orderEditOpen} onToggle={e=>setOrderEditOpen(e.currentTarget.open)}>
+ <summary>고급 가림·관절 계획 JSON 편집</summary>
+ <p>AI 응답을 수정해 검증할 수 있습니다. 원본 픽셀과 마스크는 변경하지 않으며, 검증 후 별도로 승인해야 합니다.</p>
+ {anchorOrder&&<button className="outline wide" onClick={()=>{setOrderEdit({job:draft.job,text:JSON.stringify(anchorOrder,null,2)});setOrderEditOpen(true)}}>현재 가림 계획 가져오기</button>}
+ <textarea aria-label="가림·관절 계획 JSON" value={activeOrderEdit} maxLength={180000} onChange={e=>{setOrderEdit({job:draft.job,text:e.target.value});setAnchorOrder(undefined)}} rows={8}/>
+ <button className="outline wide" disabled={!activeOrderEdit.trim()} onClick={validateOrderEdit}>가림·관절 JSON 검증</button>
+ </details>{anchorOrder&&<div data-agent-state="anchor-order-ready"><p>앞뒤 순서 · 가림 복원 후보</p>{anchorOrder.parts.slice().sort((a,b)=>a.zOrder-b.zOrder).map(v=><p key={v.id}>{v.zOrder} · {draft.parts.find(p=>p.id===v.id)?.name||v.id} {v.occludedBy?.length?' · '+v.occludedBy.map(id=>draft.parts.find(p=>p.id===id)?.name||id).join(', ')+' 뒤 복원':''}</p>)}<button className="primary wide" data-agent-target="anchor-apply" onClick={applyOrder}>가림 순서 승인 · 숨은 영역 마스크 계산</button></div>}</>:<><p>가림 마스크에만 복원합니다. 미복원 대상 {pendingAnchors.length}개 · 실제 합성 {draft.qa.repairFilledPixels.toLocaleString()}/{draft.qa.repairEligiblePixels.toLocaleString()} 픽셀.</p>
  {draft.qa.repairRequestedPixels>draft.qa.repairEligiblePixels&&<p className="warn">원본 보존 규칙으로 제외된 요청 {((draft.qa.repairRequestedPixels-draft.qa.repairEligiblePixels)).toLocaleString()}픽셀은 복원할 수 없습니다.</p>}
  {pendingAnchors.length>0&&<><p className="warn">복원 마스크 계산은 그림 생성이 아닙니다. 실제 생성 및 합성 후 리깅하세요.</p>
  <button className="outline wide" data-agent-target="anchor-repair-manual" disabled={!!batch||!!pendingRepair} onClick={nextAnchorRepair}>다음 미복원 부위 선택: {pendingAnchors[0].name}</button>

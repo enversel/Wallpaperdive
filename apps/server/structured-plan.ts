@@ -22,3 +22,15 @@ export function visibleOutputSchema(width:number,height:number,sam:boolean){
 export function samCorrectionOutputSchema(width:number,height:number){
  return object({answer:{type:'string'},correction:{anyOf:[{type:'null'},object({kind:{type:'string',enum:['sam_plan']},plan:visibleOutputSchema(width,height,true)})]}})
 }
+
+// Exact IDs and count from the approved cut. Null represents an absent
+// optional field; the shared parser removes that placeholder.
+export function anchorOrderOutputSchema(ids:string[]){
+ const id={type:'string',enum:ids},polygon=array(point,3,96)
+ return object({parts:array(object({
+  id,parentId:{anyOf:[{type:'null'},{type:'string',enum:['base',...ids]}]},
+  zOrder:{type:'integer',minimum:0,maximum:255},pivot:point,
+  joint:{anyOf:[{type:'null'},point]},occludedBy:array(id,0,16),
+  repairPoints:{anyOf:[{type:'null'},polygon]},repairHoles:array(polygon,0,8)
+ }),ids.length,ids.length)})
+}

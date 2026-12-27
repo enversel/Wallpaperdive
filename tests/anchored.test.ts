@@ -99,3 +99,19 @@ test('phase-one analyzer accepts real visible geometry and reports actual invali
  const legacy=parseDiveAnalysis(JSON.stringify({plan:first,motion:{idleDuration:99}}))
  assert.deepEqual(legacy.plan,first);assert(!('motion'in legacy))
 })
+
+test('anchored order response validates exact IDs, reports rejected fields, and preserves valid geometry',async()=>{
+ const {parseAnchorOrderAnswer,AnchorOrderError}=await import('../apps/server/anchored.ts')
+ const good={parts:order.parts.map(p=>({...p,joint:null,occludedBy:p.occludedBy??[],repairPoints:p.repairPoints?[...p.repairPoints,p.repairPoints[0]]:null,repairHoles:[]}))}
+ const parsed=parseAnchorOrderAnswer(JSON.stringify(good),first)
+ assert.deepEqual(parsed.parts[0].repairPoints,order.parts[0].repairPoints)
+ assert.equal(parsed.parts[1].joint,undefined)
+ const bad={parts:[order.parts[0],{...order.parts[1],zOrder:1}]}
+ assert.throws(()=>parseAnchorOrderAnswer(JSON.stringify(bad),first),e=>e instanceof AnchorOrderError&&e.code==='ANCHOR_ORDER_GEOMETRY'&&e.message.includes('parts.1.zOrder')&&JSON.parse(e.candidate!).parts[1].id==='arm')
+ assert.throws(()=>parseAnchorOrderAnswer('{"parts":[',first),e=>e instanceof AnchorOrderError&&e.code==='ANCHOR_ORDER_JSON'&&e.candidate==='{"parts":[')
+ assert.throws(()=>parseAnchorOrderAnswer(JSON.stringify({parts:[order.parts[0],{...order.parts[1],id:'not_approved'}]}),first),e=>e instanceof AnchorOrderError&&e.message.includes('arm')&&e.message.includes('not_approved'))
+ assert.throws(()=>parseAnchorOrderAnswer(JSON.stringify({parts:[{...order.parts[0],repairPoints:[[.1,.1],[.8,.8],[.8,.1],[.1,.8]]},order.parts[1]]}),first),e=>e instanceof AnchorOrderError&&e.message.includes('parts.0.repairPoints'))
+ const {anchorOrderOutputSchema}=await import('../apps/server/structured-plan.ts')
+ const schema=anchorOrderOutputSchema(Array.from({length:62},(_,i)=>'part_'+i)),shape=schema.properties.parts as any
+ assert.equal(shape.minItems,62);assert.equal(shape.maxItems,62);assert.equal(shape.items.properties.id.enum.length,62);assert(!JSON.stringify(schema).includes('prefixItems'))
+})

@@ -38,7 +38,7 @@ else if(args[0]==='app-server'){
    assert(p.effort==='ultra'&&p.model==='test-model'&&p.input[1].type==='localImage'&&fs.existsSync(p.input[1].path))
    const text=p.input[0].text
    const repair=text.includes('IN-PLACE MASK REPAIR')
-   assert.equal(fs.readdirSync('.').length,repair?3:1)
+   assert.equal(fs.readdirSync('.').length,repair?3:text.includes('anchor-schema-fixture')?2:1)
    if(repair){assert(p.input.length===4&&p.input.slice(1).every(v=>v.type==='localImage'&&fs.existsSync(v.path)));fs.appendFileSync(require('node:path').join(${JSON.stringify(dir)},'repair-requests.log'),'repair\\n')}
    if(!text.includes('early-event'))reply({turn:{id:turnId}})
    const item={id:'image',type:'imageGeneration',status:'completed',result:'${png.toString('base64')}'}
@@ -62,6 +62,15 @@ else if(args[0]==='app-server'){
    if(text.includes('wrong-ref'))item.inputImages=[{sha256:'unknown'}]
    if(text.includes('bad-bytes'))item.result='AAAA'
    if(text.includes('no-tool'))event('item/completed',{item,turnId:'old'})
+   else if(p.sandboxPolicy.type==='readOnly'&&text.includes('anchor-schema-fixture')){
+     const shape=p.outputSchema, arr=shape.properties.parts
+     assert.equal(shape.additionalProperties,false)
+     assert.equal(arr.minItems,1);assert.equal(arr.maxItems,1)
+     assert.deepEqual(arr.items.properties.id.enum,['hair'])
+     assert(arr.items.required.includes('repairPoints')&&arr.items.required.includes('joint'))
+     assert(!JSON.stringify(shape).includes('prefixItems'))
+     event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({parts:[{id:'hair',parentId:null,zOrder:1,pivot:[.5,.3],joint:null,occludedBy:[],repairPoints:null,repairHoles:[]}]})}})
+   }
    else if(p.sandboxPolicy.type==='readOnly'&&text.includes('structured-plan-fixture')){
      const shape=p.outputSchema;assert(shape.type==='object'&&shape.additionalProperties===false&&shape.required.includes('parts'))
      const arr=shape.properties.parts;assert(arr.minItems===1&&arr.maxItems<=64&&arr.items.required.includes('samPoints'))
