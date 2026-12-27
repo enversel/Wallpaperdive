@@ -35,7 +35,7 @@ const alignmentSchema=z.strictObject({status:z.enum(['identity','adjusted','unce
 const boxSchema=z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),width:z.int().positive(),height:z.int().positive()})
 const placementSchema=z.strictObject({id:z.string(),index:z.int().nonnegative(),nativeMax:z.int().positive(),crop:boxSchema,target:boxSchema,slot:boxSchema,frame:boxSchema})
 const rowSchema=z.strictObject({id:z.string(),placement:placementSchema.optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),wholeRetryCount:z.int().min(0).max(1).optional(),jointPositions:z.array(candidatePointSchema).max(126).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
-const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','generate','align','review','approved']),pipeline:z.literal('generated-v2').optional(),qaVersion:z.literal(1).optional(),validationStage:z.enum(['anchors','generate','align','whole','done']).optional(),fixed:fixedSchema.optional(),quality:qualitySchema.optional(),sourceWidth:z.int().positive().optional(),sourceHeight:z.int().positive().optional(),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
+const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','generate','align','review','approved']),pipeline:z.literal('generated-v2').optional(),qaVersion:z.literal(1).optional(),validationStage:z.enum(['anchors','generate','align','whole','done']).optional(),fixed:fixedSchema.optional(),quality:qualitySchema.optional(),sourceWidth:z.int().positive().optional(),sourceHeight:z.int().positive().optional(),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),approvalMode:z.enum(['verified','user-override']).optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
 type Meta=z.infer<typeof metaSchema>
 type Selection={model:string;effort:string}
 const active=new Set<string>()
@@ -86,8 +86,9 @@ async function readRaster(p:Project,m:Meta,t:Tile,file:string,expected?:string){
 const tile=(m:Meta,a:Asset,i:number,slot=0)=>m.pipeline&&m.rows[i].placement?m.rows[i].placement!:tileFor(m.plan.parts[i],i,a.width,a.height,slot)
 const validRow=(r:Meta['rows'][number])=>!!r.layer&&!!r.layerHash&&!!r.candidateHash&&!r.error&&r.reviewedHash===r.candidateHash&&(r.alignment?.status==='identity'||r.alignment?.status==='adjusted')
 const fingerprint=(m:Meta)=>digest(Buffer.from(JSON.stringify({fixed:m.fixed,rows:m.rows.map(r=>[r.id,r.layerHash,r.candidateHash,r.reviewedHash,r.alignment?.status,r.jointPositions])})))
+const userOverrideAvailable=(m:Meta)=>!!m.pipeline&&m.rows.every(r=>!!r.layer&&!!r.layerHash&&!r.error)
 const qualityPass=(m:Meta)=>m.qaVersion===1&&!!m.fixed&&m.rows.every(validRow)&&m.quality?.status==='pass'&&m.quality.fingerprint===fingerprint(m)
-function view(p:Project,m:Meta){return {...m,canApprove:m.pipeline?qualityPass(m):m.rows.every(r=>r.layer&&!r.error),busy:active.has(key(p,m.asset)),cutDone:m.rows.filter(r=>m.pipeline?r.candidate:r.cut).length,restoreDone:m.rows.filter(r=>m.qaVersion?validRow(r):r.layer).length}}
+function view(p:Project,m:Meta){return {...m,canApprove:m.pipeline?qualityPass(m):m.rows.every(r=>r.layer&&!r.error),canOverride:userOverrideAvailable(m),busy:active.has(key(p,m.asset)),cutDone:m.rows.filter(r=>m.pipeline?r.candidate:r.cut).length,restoreDone:m.rows.filter(r=>m.qaVersion?validRow(r):r.layer).length}}
 export type ParallelView=ReturnType<typeof view>
 async function locked<T>(p:Project,a:Asset,fn:()=>Promise<T>){const k=key(p,a.id);if(active.has(k))fail('이미 작업 중입니다.');active.add(k);try{return await fn()}finally{active.delete(k)}}
 function guard(p:Project,signal:AbortSignal){signal.throwIfAborted();check(p)}
@@ -575,16 +576,23 @@ export async function parallelRepair(p:Project,input:unknown,signal:AbortSignal)
  })
 }
 export async function parallelApprove(p:Project,input:unknown){
- const q=stamp.extend({confirmed:z.literal(true)}).parse(input),a=srcAsset(p,q)
+ const q=stamp.extend({confirmed:z.literal(true),allowUnverified:z.literal(true).optional()}).parse(input),a=srcAsset(p,q)
  return locked(p,a,async()=>{
   const m=loadMeta(p,a.id,q.job);assertVersion(p,m,q.version);if(m.phase!=='review')fail('검수 완료 전 승인 불가')
   if(m.rows.some(r=>!r.layer||r.error))fail('복원 실패 파츠를 먼저 수정하세요.')
-   if(m.pipeline&&!qualityPass(m))fail('정합 또는 전체 합성 검증 미통과 · 문제 파츠를 수정하세요. 이전 버전은 새 PSD 작업 사본 필요')
+  // The quality gate is still strict for normal approval. Only a separate
+  // explicit user acknowledgment may export existing unverified artwork.
+  const override=!!m.pipeline&&!qualityPass(m)
+  if(override&&(!q.allowUnverified||!userOverrideAvailable(m)))fail('정합 또는 전체 합성 검증 미통과 · 사용자 경고 확인 승인 필요')
   const src=await source(p,a),parts=m.pipeline==='generated-v2'?await generatedQa(p,a,m,src):await qa(p,a,m,src,readOwner(p,a,m))
-  if(m.pipeline&&silhouetteScore(src,compositeParts(a.width,a.height,parts),a.width,a.height).iou<GLOBAL_SILHOUETTE_MIN)fail('전체 실루엣 검증 실패')
-   const state={width:a.width,height:a.height,layers:parts} as DdayState
+  if(m.pipeline&&parts.length!==m.rows.length)fail('완성 파츠 누락 또는 빈 레이어 · PSD 승인 불가')
+  const silhouetteFailed=!!m.pipeline&&silhouetteScore(src,compositeParts(a.width,a.height,parts),a.width,a.height).iou<GLOBAL_SILHOUETTE_MIN
+  if(silhouetteFailed&&(!q.allowUnverified||!userOverrideAvailable(m)))fail('전체 실루엣 검증 실패 · 사용자 경고 확인 승인 필요')
+  const state={width:a.width,height:a.height,layers:parts} as DdayState
   const data=writeLayeredPsd(a.width,a.height,a.id,ddaySemanticPlan(state),parts,true)
-  writeBinary(p,m,'approved.psd',data);m.psdHash=digest(data);m.phase='approved';m.version++;saveMeta(p,m);return view(p,m)
+  writeBinary(p,m,'approved.psd',data);m.psdHash=digest(data);m.approvalMode=override||silhouetteFailed?'user-override':'verified';m.phase='approved';m.version++;saveMeta(p,m)
+  logEvent('draft-approved',{outcome:m.approvalMode==='user-override'?'warning':'ok',stats:{parts:parts.length,warnings:m.quality?.blocked.length??0}})
+  return view(p,m)
  })
 }
 export function parallelExport(p:Project,input:unknown){

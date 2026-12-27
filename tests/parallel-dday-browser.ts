@@ -120,7 +120,7 @@ try{
  while(!log.includes('Wallpaperdive '+origin)&&Date.now()<deadline){if(server.exitCode!==null)throw Error(log);await new Promise(r=>setTimeout(r,100))};assert(log.includes('Wallpaperdive '+origin))
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),args:process.platform==='linux'?['--no-sandbox']:[]})
  try{
-  const page=await browser.newPage({viewport:{width:1440,height:900}});page.on('dialog',d=>d.accept());page.setDefaultTimeout(30000)
+  const page=await browser.newPage({viewport:{width:1440,height:900}});let dismissOverride=false,overridePrompts=0;page.on('dialog',d=>{if(d.message().includes('정합 검증 미통과 경고')){overridePrompts++;if(dismissOverride)return d.dismiss()}return d.accept()});page.setDefaultTimeout(30000)
   await page.goto(origin);await page.getByText('철길과 전봇대',{exact:true}).first().waitFor()
   await page.locator('.library input').setInputFiles(source);await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
   await page.getByLabel('에셋 분류').selectOption('캐릭터')
@@ -150,7 +150,7 @@ try{
    await target('dday-approve').waitFor({timeout:90000})
    await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
    if(process.argv.includes('--blocked')||process.argv.includes('--bad-landmarks')){
-    assert(await target('dday-approve').isDisabled())
+    assert(await target('dday-approve').isEnabled());assert((await target('dday-approve').innerText()).includes('경고 확인'))
     const fsPath=join(dir,'projects',readdirSync(join(dir,'projects'),{recursive:true}).map(String).find(x=>/parallel-dday-[\da-f-]+\.json$/.test(x)&&!/[a-f0-9]{64}\.json$/.test(x))!)
     const bad=JSON.parse(readFileSync(fsPath,'utf8'));assert.equal(bad.quality.status,'blocked');assert(bad.quality.blocked.some((x:any)=>x.id===(process.argv.includes('--bad-landmarks')?'ribbon':'face')));if(process.argv.includes('--bad-landmarks'))assert.equal(bad.rows.find((r:any)=>r.id==='ribbon').alignment.status,'regenerate')
     const auth={Origin:origin,'X-WD':(await page.locator('meta[name=session]').getAttribute('content'))!}
@@ -159,7 +159,21 @@ try{
     const rejected=await page.request.post(origin+'/parallel-dday/approve',{headers:auth,data:JSON.stringify({id:pid,revision:project.revision,asset:bad.asset,job:bad.job,version:bad.version,confirmed:true})})
     assert(!rejected.ok(),'server rejects global mismatch despite valid layer candidates')
     assert(!readdirSync(join(dir,'projects'),{recursive:true}).map(String).some(f=>f.endsWith('approved.psd')))
-    console.log('Invalid geometry blocked in UI and approve API')
+    // A blocked review is not a normal pass, but a real user can knowingly
+    // export the existing artwork without any additional model request.
+    dismissOverride=true;await target('dday-approve').click();assert.equal(overridePrompts,1)
+    assert.equal(JSON.parse(readFileSync(fsPath,'utf8')).phase,'review')
+    dismissOverride=false;const requests=readFileSync(join(dir,'requests.log'),'utf8');await target('dday-approve').click()
+    await target('dday-attach').waitFor({timeout:30000});assert.equal(overridePrompts,2)
+    const final=JSON.parse(readFileSync(fsPath,'utf8'));assert.equal(final.phase,'approved');assert.equal(final.approvalMode,'user-override')
+    assert.equal(final.quality.status,'blocked');assert.deepEqual(final.quality,bad.quality)
+    assert.deepEqual(final.rows,bad.rows);assert.equal(readFileSync(join(dir,'requests.log'),'utf8'),requests)
+    const psdFile=readdirSync(join(dir,'projects'),{recursive:true}).map(String).find(f=>f.endsWith('approved.psd'))!
+    const psd=readPsd(readFileSync(join(dir,'projects',psdFile)),{useImageData:true,useRawData:true,skipCompositeImageData:true})
+    assert.equal(psd.children?.length,6)
+    assert(await dialog.getByText(/사용자 경고 확인 승인 완료/).count())
+    await target('dday-attach').click();await dialog.getByText('PSD 레이어 첨부 완료',{exact:true}).waitFor()
+    console.log('Invalid geometry not a normal approval; explicit user warning approval exports unchanged PSD without more model calls')
    }else{
    assert(await target('dday-approve').isEnabled())
    assert.equal(await dialog.getByRole('img',{name:'픽셀 마스크 지도'}).count(),0);assert.equal(await dialog.getByRole('img',{name:'파츠 합성본'}).count(),1)
