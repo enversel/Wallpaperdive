@@ -88,6 +88,58 @@ def project_masks(source, generated, output):
     return {"width":w,"height":h,"parts":parts,"overlapPixels":int(np.sum(hit_count>1)),
         "unassignedPixels":int(np.sum(eligibility & (owners==0))),"ownerFile":"ownership.png","depthFile":"depth.png"}
 
+def cuda_memory(torch, stage):
+    # Numeric telemetry only. A failed CUDA context must not hide the original error.
+    try:
+        free, total = torch.cuda.mem_get_info()
+        print(f"See-through CUDA {stage}: free={free//1048576} MiB / {total//1048576} MiB, "
+              f"allocated={torch.cuda.memory_allocated()//1048576} MiB, "
+              f"reserved={torch.cuda.memory_reserved()//1048576} MiB", flush=True)
+    except Exception:
+        pass
+
+def enable_sequential_tag_cache(pipeline_type, torch):
+    """Preserve the pinned pipeline's exact tags/cache/unload logic.
+    Encode one tag at a time during cache initialization, keeping only CPU
+    embeddings between tags. The normal inference encoder is untouched.
+    """
+    upstream_cache = pipeline_type.cache_tag_embeds
+
+    def cache_tag_embeds(self, *args, **kwargs):
+        encode = self.encode_cropped_prompt_77tokens
+        had_override = "encode_cropped_prompt_77tokens" in vars(self)
+        previous_override = vars(self).get("encode_cropped_prompt_77tokens")
+
+        def encode_serial(prompts):
+            tags = [prompts] if isinstance(prompts, str) else list(prompts)
+            if not tags:
+                return encode(prompts)
+            embeds, pooled = [], []
+            for tag in tags:
+                print("See-through: caching tag " + tag, flush=True)
+                torch.cuda.empty_cache()
+                a, b = encode([tag])
+                # Transfer immediately, rather than keeping the batch of GPU
+                # hidden states alive while processing another text encoder.
+                embeds.append(a.cpu())
+                pooled.append(b.cpu())
+                del a, b
+            torch.cuda.empty_cache()
+            return torch.cat(embeds, dim=0), torch.cat(pooled, dim=0)
+
+        self.encode_cropped_prompt_77tokens = encode_serial
+        try:
+            cuda_memory(torch, "before tag cache")
+            return upstream_cache(self, *args, **kwargs)
+        finally:
+            if had_override:
+                self.encode_cropped_prompt_77tokens = previous_override
+            else:
+                del self.encode_cropped_prompt_77tokens
+            cuda_memory(torch, "after tag cache")
+
+    pipeline_type.cache_tag_embeds = cache_tag_embeds
+
 def inference(root, source, output, resolution, steps):
     # Bound all network behavior to installation. Models are pinned offline
     # directories, with safetensors only; no arbitrary user-supplied model paths.
@@ -102,6 +154,16 @@ def inference(root, source, output, resolution, steps):
     import torch
     if not torch.cuda.is_available():
         raise RuntimeError("NVIDIA CUDA GPU and compatible driver required")
+    # Create the cuBLAS handle before the quantized checkpoints occupy VRAM.
+    # A tiny, real matrix multiply checks the allocator and CUDA driver.
+    cuda_memory(torch, "before warmup")
+    with torch.inference_mode():
+        warmup = torch.ones((16, 16), device="cuda", dtype=torch.float32)
+        warmup_result = warmup @ warmup
+        torch.cuda.synchronize()
+        del warmup, warmup_result
+    torch.cuda.empty_cache()
+    cuda_memory(torch, "after warmup")
     spec = importlib.util.spec_from_file_location("wd_pinned_see_through", repo/"inference/scripts/inference_psd_quantized.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -109,6 +171,7 @@ def inference(root, source, output, resolution, steps):
     # immutable local checkpoint's scheduler rather than any external repo.
     from modules.layerdiffuse import diffusers_kdiffusion_sdxl
     diffusers_kdiffusion_sdxl.LAYERDIFF3D_REPO_ID = str(root/"layerdiff")
+    enable_sequential_tag_cache(diffusers_kdiffusion_sdxl.KDiffusionStableDiffusionXLPipeline, torch)
     args = argparse.Namespace(quant_mode="nf4", repo_id_layerdiff=str(root/"layerdiff"),
          repo_id_depth=str(root/"marigold"),cpu_offload=False,group_offload=True)
     generated = output / "generated"
@@ -116,12 +179,14 @@ def inference(root, source, output, resolution, steps):
     with torch.inference_mode():
         print("See-through: LayerDiff 3D body and head", flush=True)
         pipeline = module.build_layerdiff_pipeline(args)
+        cuda_memory(torch, "LayerDiff loaded")
         module.run_layerdiff(pipeline,str(source),str(generated),42,steps,resolution)
         del pipeline
         gc.collect()
         torch.cuda.empty_cache()
         print("See-through: Marigold relative depth", flush=True)
         pipeline = module.build_marigold_pipeline(args)
+        cuda_memory(torch, "Marigold loaded")
         module.run_marigold(pipeline,str(source),str(generated),42,768)
         del pipeline
         gc.collect()

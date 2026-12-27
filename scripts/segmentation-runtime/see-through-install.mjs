@@ -16,12 +16,28 @@ const packages=[
  'accelerate==1.13.0','safetensors==0.7.0','bitsandbytes==0.49.2','pycocotools==2.0.11',
  'psd-tools==1.14.2','pyyaml==6.0.3','tqdm==4.67.3','pillow-jxl-plugin==1.3.7',
 ];
-function run(file,args,cwd,env=process.env,progress=true){
+function run(file,args,cwd,env=process.env,progress=true,failureLog=null){
  return new Promise((resolve,reject)=>{
   const child=spawn(file,args,{cwd,windowsHide:true,env,stdio:['ignore','pipe','pipe'],shell:false});
-  child.stdout.on('data',d=>{if(progress)process.stdout.write(d);else process.stderr.write(d)});
-  child.stderr.on('data',d=>{if(progress)process.stdout.write(d);else process.stderr.write(d)});
-  child.once('error',reject);child.once('close',c=>c===0?resolve():reject(Error('See-through runtime exited with code '+c)));
+  let tail='';
+  const append=d=>{
+   if(failureLog)tail=(tail+String(d)).slice(-96000);
+   if(progress)process.stdout.write(d);else process.stderr.write(d);
+  };
+  child.stdout.on('data',append);
+  child.stderr.on('data',append);
+  child.once('error',reject);
+  child.once('close',async c=>{
+   if(c===0){resolve();return}
+   let message='See-through runtime exited with code '+c;
+   // Keep the smoke traceback after the failed staging folder is removed.
+   // Unique, exclusive file creation avoids overwriting user files or links.
+   if(failureLog){
+    try{await fs.writeFile(failureLog,tail,{encoding:'utf8',flag:'wx'});message+='; install error log: '+failureLog}
+    catch{message+='; could not save install error log'}
+   }
+   reject(Error(message));
+  });
  });
 }
 function environment(root,store,offline=true){
@@ -70,7 +86,7 @@ export async function installSeeRuntime(root,store,download,verifyFile,dirCheck)
  }
  console.log('Verifying offline See-through inference on upstream sample (one-time)...');
  const sample=path.join(root,'upstream','common','assets','test_image.png'),out=path.join(root,'smoke-output');
- await run(python,['-I',worker,'--root',root,'--source',sample,'--output',out,'--resolution','1024','--smoke'],root,environment(root,store,true));
+ await run(python,['-I',worker,'--root',root,'--source',sample,'--output',out,'--resolution','1024','--smoke'],root,environment(root,store,true),true,path.join(store,'see-through-install-error-'+randomUUID()+'.log'));
  const result=JSON.parse(await fs.readFile(path.join(out,'result.json'),'utf8'));
  if(!result.parts?.length||!existsSync(path.join(out,'ownership.png'))||!existsSync(path.join(out,'depth.png')))throw Error('See-through smoke test did not produce masks and depth');
  await fs.rm(out,{recursive:true,force:true});

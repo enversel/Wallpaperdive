@@ -36,3 +36,51 @@ with tempfile.TemporaryDirectory() as directory:
  assert result["overlapPixels"]==8
  assert np.all(labels[7,:]==0)
  print("See-through inverse square padding, alpha clipping, depth overlap and residual preservation PASS")
+
+# Exercise the real adapter without pretending a mocked GPU ran. The upstream
+# cache calls its encoder once per batch and stores the exact original tags.
+from types import SimpleNamespace
+class FakeTensor:
+ def __init__(self,values,device="cuda"):
+  self.values=values; self.device=device
+ def cpu(self):
+  return FakeTensor(self.values,"cpu")
+calls=[]
+class FakeCuda:
+ def empty_cache(self): calls.append("empty_cache")
+ def mem_get_info(self): return (500*1048576,12000*1048576)
+ def memory_allocated(self): return 100*1048576
+ def memory_reserved(self): return 200*1048576
+def concat(tensors,dim=0):
+ assert dim==0 and all(a.device=="cpu" for a in tensors)
+ return FakeTensor([v for a in tensors for v in a.values],"cpu")
+torch=SimpleNamespace(cuda=FakeCuda(),cat=concat)
+class FakePipeline:
+ def __init__(self): self.encoded=[]; self.unloaded=False
+ def encode_cropped_prompt_77tokens(self,prompts):
+  self.encoded.append(list(prompts))
+  return FakeTensor(list(prompts)),FakeTensor([p+"-pool" for p in prompts])
+ def cache_tag_embeds(self,unload_textencoders=True):
+  a,b=self.encode_cropped_prompt_77tokens(["head","hair","tail"])
+  assert a.values==["head","hair","tail"] and b.values==["head-pool","hair-pool","tail-pool"]
+  assert a.device==b.device=="cpu"
+  self.unloaded=unload_textencoders
+worker.enable_sequential_tag_cache(FakePipeline,torch)
+pipe=FakePipeline()
+pipe.cache_tag_embeds()
+assert pipe.encoded==[["head"],["hair"],["tail"]] and pipe.unloaded
+assert "encode_cropped_prompt_77tokens" not in vars(pipe)
+pipe.encode_cropped_prompt_77tokens(["new","normal"])
+assert pipe.encoded[-1]==["new","normal"]
+class FailingPipeline(FakePipeline):
+ def encode_cropped_prompt_77tokens(self,prompts): raise RuntimeError("CUDA allocation failed")
+# Independent mock class uses original cache, not a double-installed wrapper.
+FailingPipeline.cache_tag_embeds=FakePipeline.cache_tag_embeds
+p=FailingPipeline()
+try:
+ p.cache_tag_embeds()
+except RuntimeError as e:
+ assert str(e)=="CUDA allocation failed"
+else: raise AssertionError("error must not be swallowed")
+assert "encode_cropped_prompt_77tokens" not in vars(p)
+print("Sequential tag cache, exact tag order, CPU staging and error restoration PASS")
