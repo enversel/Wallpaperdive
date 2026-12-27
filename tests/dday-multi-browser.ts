@@ -95,7 +95,7 @@ try{
   await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
   const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'}),target=(id:string)=>dialog.locator('[data-agent-target="'+id+'"]')
   try{
-   await target('psd-create').click();await target('dday-entry').click()
+   await target('psd-create').click();await target('dday-old-entry').click()
    assert.equal(await dialog.getByLabel('DDAY 최대 파트 수').inputValue(),'64')
    await dialog.getByLabel('DDAY 제작 목표').fill('독립 관절과 리본 흔들림을 만들고 단추와 손목시계는 부모에 포함')
    await target('dday-plan').click();await dialog.getByText('추천 6개 독립 파츠 · 앞 → 뒤').waitFor()

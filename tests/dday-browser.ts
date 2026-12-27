@@ -91,7 +91,7 @@ try{
   await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 요청',{exact:true}).fill('DDAY 두 파트 시험');await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
  }else{
   await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
-  await target('psd-create').click();await target('dday-entry').click()
+  await target('psd-create').click();await target('dday-old-entry').click()
  }
  try{
  await dialog.getByLabel('DDAY 제작 방식').selectOption(quality?'quality':'strict');await target('dday-plan').click();await target('dday-start').click()
@@ -123,7 +123,7 @@ try{
   await dialog.getByRole('button',{name:'Dive 닫기'}).click()
   server.kill();await once(server,'exit');server=launch();await waitServer();await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
   await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
-  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-entry').click()
+  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-old-entry').click()
   await dialog.getByText(/가림 영역 .*픽셀 복원/).waitFor()
  }
  await target('dday-generate').click();await target('dday-approve').waitFor()
@@ -133,7 +133,7 @@ try{
   const rawResponse=await page.request.get(origin+rawUrl);assert(rawResponse.ok());assert.deepEqual(await rawResponse.body(),restored)
   await dialog.getByLabel('복원 X 보정(px)').fill('1');assert(await target('dday-approve').isDisabled());await dialog.getByRole('button',{name:quality?'마스크 수정 미리보기 적용':'복원 위치 수정 미리보기 적용'}).click();await target('dday-approve').waitFor()
   await dialog.getByRole('button',{name:'Dive 닫기'}).click();server.kill();await once(server,'exit');server=launch();await waitServer();await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
-  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-entry').click()
+  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-old-entry').click()
   await target('dday-approve').waitFor()
   assert.equal(await dialog.getByLabel('복원 X 보정(px)').inputValue(),'1')
   await dialog.getByRole('button',{name:'보정 없음으로 초기화'}).click()

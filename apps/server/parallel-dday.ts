@@ -1,0 +1,290 @@
+import fs from 'node:fs'
+import {randomUUID,createHash} from 'node:crypto'
+import sharp from 'sharp'
+import {z} from 'zod'
+import {hash,uid,type Asset,type Project} from '../../packages/schema.ts'
+import {DDAY_LIMIT,ddayPlan,cropPart,alphaMask,extent,type DdayState,ddaySemanticPlan} from '../../packages/dday.ts'
+import {compositeParts,measureDecomposition,MAX_CROPPED_PIXELS,type DecomposedPart} from '../../packages/decomposition.ts'
+import {SHEET_SIZE,BATCH_SIZE,CONCURRENCY,tileFor,extractCrop,alignTile,ownership,tileGuide,renderTile,ownerMap,targetContains,type Tile} from '../../packages/parallel-dday.ts'
+import {writeLayeredPsd,MAX_PSD_BYTES} from './psd.ts'
+import {atomic,bytes,check,inspect,local,read,Problem} from './storage.ts'
+import {analyzeVision,produceImage,request} from './providers.ts'
+import {parseModelJson} from './model-json.ts'
+import {planDday} from './dday.ts'
+import {logEvent} from './diagnostics.ts'
+
+const ref=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
+const provider={provider:z.literal('codex'),model:request.shape.model,effort:request.shape.effort,confirmed:z.literal(true)}
+const stamp=ref.extend({job:uid,version:z.int().nonnegative()})
+const digest=(data:Buffer|Uint8Array)=>createHash('sha256').update(data).digest('hex')
+const checksum=z.string().regex(/^[a-f0-9]{64}$/)
+const fileId=z.string().regex(/^[a-f0-9-]{36}\.png$/)
+const rowSchema=z.strictObject({id:z.string(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
+const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','review','approved']),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
+type Meta=z.infer<typeof metaSchema>
+type Selection={model:string;effort:string}
+const active=new Set<string>()
+const key=(p:Project,a:string)=>p.id+':'+a
+const fail=(message:string):never=>{throw new Problem('병렬 DDAY · '+message)}
+const ptr=(a:string)=>'parallel-dday-'+hash.parse(a).split('.')[0]+'.json'
+const metaName=(job:string)=>'parallel-dday-'+uid.parse(job)+'.json'
+const dirName=(job:string)=>'parallel-dday-'+uid.parse(job)
+const srcAsset=(p:Project,q:z.infer<typeof ref>)=>{
+ if(q.id!==p.id||q.revision!==p.revision)fail('프로젝트 변경 감지')
+ const a=p.assets.find(a=>a.id===q.asset)
+ if(!a||a.width<2||a.height<2||!a.transparent||a.width*a.height>DDAY_LIMIT||a.width>4096||a.height>4096)throw new Problem('병렬 DDAY · 투명 전경 PNG 및 해상도 제한 확인')
+ check(p);return a
+}
+async function source(p:Project,a:Asset){
+ const {data,info}=await sharp(bytes(p.id,a.id),{limitInputPixels:DDAY_LIMIT}).autoOrient().toColourspace('srgb').ensureAlpha().raw().toBuffer({resolveWithObject:true})
+ if(info.width!==a.width||info.height!==a.height||info.channels!==4)fail('원본 좌표 오류')
+ return new Uint8Array(data)
+}
+function saveMeta(p:Project,m:Meta){atomic(JSON.stringify(metaSchema.parse(m)),p.id,metaName(m.job))}
+function latest(p:Project,a:string){return fs.existsSync(local(p.id,ptr(a)))?uid.parse(JSON.parse(read(1000,p.id,ptr(a)).toString()).job):undefined}
+function loadMeta(p:Project,a:string,job?:string){
+ const id=latest(p,a);if(!id||job&&job!==id)fail('현재 작업 사본과 일치하지 않습니다.')
+ const m=metaSchema.parse(JSON.parse(read(500000,p.id,metaName(id!)).toString()))
+ if(m.asset!==a||m.job!==id||m.rows.length!==m.plan.parts.length||m.rows.some((r,i)=>r.id!==m.plan.parts[i].id))fail('작업 정보 오류')
+ return m
+}
+function assertVersion(p:Project,m:Meta,version:number){check(p);if(m.version!==version)fail('최신 검수 후보를 다시 확인하세요.')}
+const png=(raw:Uint8Array,w:number,h:number)=>sharp(raw,{raw:{width:w,height:h,channels:4}}).png().toBuffer()
+function writeBinary(p:Project,m:Meta,name:string,data:Buffer){const root=local(p.id,dirName(m.job));const used=fs.readdirSync(root).reduce((n,f)=>n+fs.statSync(local(p.id,dirName(m.job),f)).size,0);if(used+data.length>512*1024**2)fail('작업 사본 저장 한도 512 MiB · 기존 결과는 유지됩니다.');const tmp=randomUUID()+'.tmp';try{fs.writeFileSync(local(p.id,dirName(m.job),tmp),data,{flag:'wx',flush:true});fs.renameSync(local(p.id,dirName(m.job),tmp),local(p.id,dirName(m.job),name))}finally{fs.rmSync(local(p.id,dirName(m.job),tmp),{force:true})}}
+async function writeRaster(p:Project,m:Meta,t:Tile,rgba:Uint8Array){const file=randomUUID()+'.png',data=await png(rgba,t.crop.width,t.crop.height);writeBinary(p,m,file,data);return {file,hash:digest(data)}}
+async function readRaster(p:Project,m:Meta,t:Tile,file:string,expected?:string){
+ const stored=read(32*1024**2,p.id,dirName(m.job),fileId.parse(file));if(!expected||digest(stored)!==expected)fail('저장 파츠 픽셀 해시 불일치')
+ const {data,info}=await sharp(stored,{limitInputPixels:DDAY_LIMIT}).ensureAlpha().raw().toBuffer({resolveWithObject:true})
+ if(info.width!==t.crop.width||info.height!==t.crop.height||info.channels!==4)fail('저장 파츠 위치 오류')
+ return new Uint8Array(data)
+}
+const tile=(m:Meta,a:Asset,i:number,slot=0)=>tileFor(m.plan.parts[i],i,a.width,a.height,slot)
+function view(p:Project,m:Meta){return {...m,busy:active.has(key(p,m.asset)),cutDone:m.rows.filter(r=>r.cut).length,restoreDone:m.rows.filter(r=>r.layer).length}}
+export type ParallelView=ReturnType<typeof view>
+async function locked<T>(p:Project,a:Asset,fn:()=>Promise<T>){const k=key(p,a.id);if(active.has(k))fail('이미 작업 중입니다.');active.add(k);try{return await fn()}finally{active.delete(k)}}
+function guard(p:Project,signal:AbortSignal){signal.throwIfAborted();check(p)}
+export async function parallelOpen(p:Project,input:unknown){const q=ref.parse(input),a=srcAsset(p,q);return latest(p,a.id)?view(p,loadMeta(p,a.id)):null}
+async function sheet(tiles:Tile[],rawFor:(t:Tile)=>Uint8Array){
+ const output=new Uint8Array(SHEET_SIZE*SHEET_SIZE*4)
+ for(const t of tiles){
+  const f=t.frame,raw=rawFor(t)
+  const scaled=await sharp(raw,{raw:{width:t.crop.width,height:t.crop.height,channels:4}}).resize(f.width,f.height,{fit:'fill',kernel:'nearest'}).raw().toBuffer()
+  for(let y=0;y<f.height;y++)output.set(scaled.subarray(y*f.width*4,(y+1)*f.width*4),((f.y+y)*SHEET_SIZE+f.x)*4)
+ }
+ return png(output,SHEET_SIZE,SHEET_SIZE)
+}
+async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],stage:'cut'|'restore',q:Selection,signal:AbortSignal,owner?:Uint8Array,reason=''){
+ const tiles=indices.map((i,j)=>tileFor(m.plan.parts[i],i,a.width,a.height,j,indices.length===1?1024:512)),refs=[await sheet(tiles,t=>extractCrop(src,a.width,t.crop))]
+ if(owner){refs.push(await sheet(tiles,t=>tileGuide(src,a.width,t,owner).guide));refs.push(await sheet(tiles,t=>tileGuide(src,a.width,t,owner).visible))}
+ const overall=await sharp(src,{raw:{width:a.width,height:a.height,channels:4}}).resize(640,640,{fit:'inside',withoutEnlargement:true}).png().toBuffer();refs.push(overall)
+ const records:Asset[]=[],transient=new Map<string,Buffer>()
+ for(const data of refs){const record=await inspect(data,'parallel-dday-reference.png');if(!transient.has(record.id)){records.push(record);transient.set(record.id,data)}}
+ const references=refs.map(data=>records.findIndex(r=>transient.get(r.id)!.equals(data))+1)
+ const prompt='PARALLEL DDAY '+stage.toUpperCase()+' SHEET. The host has constructed a fixed 1024x1024 '+(tiles.length===1?'single-slot frame':'2-by-2 atlas')+' of independent source crops. In each specified slot isolate ONLY its named part. Keep exact existing location, scale, orientation, aspect ratio, original shape and frame within each slot. Never move parts between slots, arrange freely, recenter, crop, resize, add labels, grid, or paint checkerboard. Output ONE square true-alpha transparent PNG with empty gutters and unused slots. '+(stage==='cut'?'Extract only the VISIBLE pixels of each target as a clean isolated semantic RGBA cutout; do not invent occluded geometry or include neighboring parts. Preserve source colors and small details; clean skin/other material contamination from the boundary.':'Create a clean complete isolated RGBA layer for each requested part, restoring physically hidden geometry only where magenta indicates potential opaque foreground occlusion. Green indicates this part’s fixed visible pixels; third reference is those original visible pixels. The magenta area is an upper bound, not a requirement to fill every pixel. Do not draw other layers or the guide colors; maintain the original visible position while painting a coherent surface with graded alpha. Preserve original identity, and fine details. ')+
+ '\nReferences (1-based): '+JSON.stringify({sourceSheet:references[0],guide:owner?references[1]:null,visible:owner?references[2]:null,overall:references.at(-1)})+'\n'+JSON.stringify({stage,tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index]})),brief:m.brief,correction:reason})
+ const result=await produceImage({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:records.map(r=>r.id),resolution:'1024×1024',transparent:true},prompt,signal,()=>{},transient)
+ guard(p,signal)
+ if(!result.output)fail('ImageGen 출력 없음')
+ const raw=result.output!;if(raw.length>32*1024**2)fail('시트 출력 파일 크기 제한');writeBinary(p,m,'sheet-'+randomUUID()+'.png',raw);const meta=await sharp(raw,{limitInputPixels:DDAY_LIMIT}).metadata()
+ if(meta.format!=='png'||!meta.hasAlpha||!meta.width||meta.width!==meta.height||meta.width<512||(meta.pages??1)!==1)fail('고정 정사각형·실제 투명 PNG 필요')
+ const normalized=await sharp(raw,{limitInputPixels:DDAY_LIMIT}).ensureAlpha().resize(SHEET_SIZE,SHEET_SIZE,{fit:'fill'}).raw().toBuffer()
+ return {tiles,normalized}
+}
+async function decodeTile(normalized:Buffer,t:Tile){
+ const {slot:s,frame:f,crop:b}=t
+ let gutter=0,opaque=0
+ for(let y=s.y;y<s.y+s.height;y++)for(let x=s.x;x<s.x+s.width;x++)if(x<f.x||x>=f.x+f.width||y<f.y||y>=f.y+f.height){gutter++;if(normalized[(y*SHEET_SIZE+x)*4+3]>16)opaque++}
+ if(opaque>gutter*.02)fail('해당 칸의 투명 여백 침범')
+ const patch=await sharp(normalized,{raw:{width:SHEET_SIZE,height:SHEET_SIZE,channels:4}}).extract({left:f.x,top:f.y,width:f.width,height:f.height}).resize(b.width,b.height,{fit:'fill'}).raw().toBuffer()
+ return new Uint8Array(patch)
+}
+async function parallelGroups(indices:number[],fn:(group:number[])=>Promise<void>,signal:AbortSignal){
+ const groups:number[][]=[];for(let i=0;i<indices.length;i+=BATCH_SIZE)groups.push(indices.slice(i,i+BATCH_SIZE))
+ let next=0
+ const workers=Array.from({length:Math.min(CONCURRENCY,groups.length)},async()=>{while(next<groups.length){signal.throwIfAborted();await fn(groups[next++])}})
+ // Never leave sibling jobs running after one worker exits.
+ const results=await Promise.allSettled(workers);signal.throwIfAborted();const rejected=results.find(x=>x.status==='rejected');if(rejected?.status==='rejected')throw rejected.reason
+}
+async function processGroups(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],stage:'cut'|'restore',q:Selection,signal:AbortSignal,owner?:Uint8Array,reason=''){
+ const setError=(i:number,message:string)=>{const r=m.rows[i];if(stage==='restore'&&reason&&r.layer&&!r.error){r.warning='수정 요청 실패 · 이전 복원 후보 유지: '+message}else r.error=message;saveMeta(p,m)}
+ async function batch(group:number[],retry:boolean){
+  const phase=stage==='cut'?'parallel-dday-cut':'parallel-dday-restore',started=Date.now();logEvent(phase,{provider:'codex',outcome:'start',stats:{parts:group.length}})
+  let data:Awaited<ReturnType<typeof invokeSheet>>
+  try{data=await invokeSheet(p,a,m,src,group,stage,q,signal,owner,reason)}catch(e){guard(p,signal);logEvent(phase,{provider:'codex',outcome:'error',error:e,stats:{parts:group.length,elapsedMs:Date.now()-started}});for(const i of group)setError(i,e instanceof Problem?e.message:'ImageGen 시트 생성 실패');return}
+  const failed:number[]=[]
+  for(const t of data.tiles){
+   guard(p,signal)
+   const row=m.rows[t.index]
+   try{
+    let raw:Uint8Array=await decodeTile(data.normalized,t)
+    const g=owner?tileGuide(src,a.width,t,owner):undefined
+    const reference=g?.visible??extractCrop(src,a.width,t.crop)
+    const aligned=alignTile(reference,raw,t,m.plan,g?.hole);raw=aligned.rgba
+    let n=0,inside=0
+    for(let y=0;y<t.crop.height;y++)for(let x=0;x<t.crop.width;x++){const k=(y*t.crop.width+x)*4;if(raw[k+3]>=24){n++;if(targetContains(t,t.crop.x+x,t.crop.y+y)&&(g?.hole[k/4]||reference[k+3]))inside++}}
+    if(n&&inside/n<.50)fail('대상 원본 범위와 정합 불일치')
+    if(stage==='cut'){
+     if(!n||!inside)fail('보이는 파츠 마스크 없음')
+     const saved=await writeRaster(p,m,t,raw);row.cut=saved.file;row.cutHash=saved.hash
+    }else{
+     const r=renderTile(src,a.width,t,owner!,raw)
+     if(r.visibleCount&&r.covered/r.visibleCount<.60)fail('복원 후보가 고정 가시 마스크에 충분히 정합되지 않음')
+     if(!r.visibleCount&&!r.restored)fail('복원 레이어가 비어 있음')
+     const saved=await writeRaster(p,m,t,r.rgba);row.layer=saved.file;row.layerHash=saved.hash;row.visible=r.visibleCount;row.restored=r.restored;row.hidden=r.hiddenCount
+    }
+    row.warning=aligned.reg.status==='uncertain'?'정합 불확실 · 실제 파츠 확인':aligned.reg.status==='insufficient'&&(!g||g.visibleCount>0)?'정합 기준 부족 · 원래 프레임 유지, 실제 파츠 확인':undefined
+    delete row.error
+    guard(p,signal);saveMeta(p,m)
+   }catch(e){guard(p,signal);setError(t.index,e instanceof Problem?e.message:'칸 디코딩/정합 오류');failed.push(t.index)}
+  }
+  logEvent(phase,{provider:'codex',outcome:failed.length?'warning':'ok',stats:{parts:group.length,outputCount:group.length-failed.length,warnings:failed.length,elapsedMs:Date.now()-started}})
+  if(retry)for(const i of failed){guard(p,signal);await batch([i],false)}
+ }
+ await parallelGroups(indices,group=>batch(group,true),signal)
+}
+async function buildOwnership(p:Project,a:Asset,m:Meta,src:Uint8Array){
+ const cuts=[]
+ for(let i=0;i<m.rows.length;i++){const t=tile(m,a,i),r=m.rows[i];if(r.cut)cuts.push({tile:t,rgba:await readRaster(p,m,t,r.cut,r.cutHash)})}
+ const owner=ownership(src,a.width,a.height,cuts)
+ m.residual=owner.reduce((n,v)=>n+Number(v===255),0)
+ m.ownerFile=randomUUID()+'.bin';m.ownerHash=digest(owner);writeBinary(p,m,m.ownerFile,Buffer.from(owner))
+ return owner
+}
+function readOwner(p:Project,a:Asset,m:Meta){const b=read(DDAY_LIMIT,p.id,dirName(m.job),m.ownerFile??'ownership.bin');if(b.length!==a.width*a.height||digest(b)!==m.ownerHash)fail('소유권 지도 크기 오류');return new Uint8Array(b)}
+async function layerParts(p:Project,a:Asset,m:Meta,src:Uint8Array,owner:Uint8Array){
+ const parts:DecomposedPart[]=[]
+ for(let i=0;i<m.rows.length;i++){
+  const r=m.rows[i],t=tile(m,a,i),target=m.plan.parts[i]
+  // Missing restored layer: preview the fixed original visible mask only, never fake a completed restore.
+  const rgba=r.layer?await readRaster(p,m,t,r.layer,r.layerHash):renderTile(src,a.width,t,owner).rgba
+  const full=new Uint8Array(src.length),b=t.crop
+  for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++){
+   const j=(b.y+y)*a.width+b.x+x,alpha=rgba[(y*b.width+x)*4+3]
+   if(owner[j]===i+1){if(alpha!==src[j*4+3])fail('소유 원본 알파 변경 감지')}
+   else if(alpha&&!(owner[j]>0&&owner[j]<i+1&&src[j*4+3]===255&&targetContains(t,b.x+x,b.y+y)))fail('다른 파츠 또는 투명 영역 침범 감지')
+  }
+  for(let y=0;y<b.height;y++)full.set(rgba.subarray(y*b.width*4,(y+1)*b.width*4),((b.y+y)*a.width+b.x)*4)
+  const part=cropPart(full,a.width,a.height,target.id,target.name,target.role,target.side,255-i);if(part)parts.push(part)
+ }
+ if(m.residual){const raw=new Uint8Array(src.length);for(let i=0;i<owner.length;i++)if(owner[i]===255)raw.set(src.subarray(i*4,i*4+4),i*4);const residual=cropPart(raw,a.width,a.height,'parallel_residual','미배정 원본 픽셀 · 검수 필요','other','center',0);if(residual)parts.push(residual)}
+ return parts
+}
+async function qa(p:Project,a:Asset,m:Meta,src:Uint8Array,owner:Uint8Array){
+ const parts=await layerParts(p,a,m,src,owner),composite=compositeParts(a.width,a.height,parts)
+ for(let i=3;i<src.length;i+=4)if(src[i]!==composite[i])fail('합성 알파/실루엣 불일치 · 승인 불가')
+ const stats=measureDecomposition(src,a.width,a.height,parts);m.match=stats.rgbaMatchRate;m.silhouette=stats.silhouetteIoU;return parts
+}
+async function complete(p:Project,a:Asset,m:Meta,q:Selection,signal:AbortSignal){
+ const src=await source(p,a)
+ if(m.phase==='cut'){
+  await processGroups(p,a,m,src,m.rows.flatMap((r,i)=>r.cut?[]:[i]),'cut',q,signal)
+  // Unresolved cuts remain explicitly flagged and can be retried in the final review.
+  const owner=await buildOwnership(p,a,m,src)
+  for(let i=0;i<m.rows.length;i++){const g=tileGuide(src,a.width,tile(m,a,i),owner);Object.assign(m.rows[i],{visible:g.visibleCount,hidden:g.hiddenCount})}
+  m.phase='restore';m.version++;saveMeta(p,m)
+ }
+ if(m.phase==='restore'){
+  const owner=readOwner(p,a,m),needed:number[]=[]
+  for(let i=0;i<m.rows.length;i++){
+   guard(p,signal)
+   const r=m.rows[i],t=tile(m,a,i);if(r.layer)continue
+   const g=tileGuide(src,a.width,t,owner)
+   if(!g.hiddenCount&&g.visibleCount){const result=renderTile(src,a.width,t,owner);const saved=await writeRaster(p,m,t,result.rgba);r.layer=saved.file;r.layerHash=saved.hash;r.visible=result.visibleCount;r.restored=0;saveMeta(p,m)}
+   else if(g.hiddenCount)needed.push(i)
+   else{r.error='이 파츠에 배정된 원본 또는 명시적 가림 픽셀이 없습니다.';saveMeta(p,m)}
+  }
+  await processGroups(p,a,m,src,needed,'restore',q,signal,owner)
+  guard(p,signal);await qa(p,a,m,src,owner);m.phase='review';m.version++;saveMeta(p,m)
+  logEvent('parallel-dday-review',{outcome:'ok',stats:{parts:m.rows.length,repairPixels:m.rows.reduce((n,r)=>n+r.restored,0),unassignedPixels:m.residual}})
+ }
+ return view(p,m)
+}
+export async function parallelStart(p:Project,input:unknown,signal:AbortSignal){
+ const q=ref.extend({...provider,brief:z.string().max(4000),maxParts:z.int().min(2).max(63),plan:ddayPlan.optional(),newCopy:z.boolean().optional()}).parse(input),a=srcAsset(p,q)
+ return locked(p,a,async()=>{
+  if(latest(p,a.id)&&!q.newCopy)fail('기존 작업을 재개하거나 새 사본을 선택하세요.')
+  const plan=q.plan??(await planDday(p,{id:q.id,revision:q.revision,asset:q.asset,provider:q.provider,model:q.model,effort:q.effort,confirmed:true,brief:q.brief,maxParts:q.maxParts,parallel:true},signal)).plan
+  if(plan.parts.length>q.maxParts)fail('파트 개수 상한 초과')
+  const area=plan.parts.reduce((sum,t,i)=>{const b=tileFor(t,i,a.width,a.height,0).crop;return sum+b.width*b.height},0)
+  if(area>MAX_CROPPED_PIXELS)fail('참조 영역 합계가 너무 큽니다. 범위를 줄이세요.')
+  guard(p,signal)
+  const m:Meta={job:randomUUID(),asset:a.id,version:0,phase:'cut',plan,rows:plan.parts.map(t=>({id:t.id,visible:0,restored:0,hidden:0})),brief:q.brief,residual:0}
+  fs.mkdirSync(local(p.id,dirName(m.job)));saveMeta(p,m);atomic(JSON.stringify({job:m.job}),p.id,ptr(a.id))
+  return complete(p,a,m,q,signal)
+ })
+}
+export async function parallelResume(p:Project,input:unknown,signal:AbortSignal){
+ const q=stamp.extend(provider).parse(input),a=srcAsset(p,q)
+ return locked(p,a,async()=>{const m=loadMeta(p,a.id,q.job);assertVersion(p,m,q.version);if(m.phase==='approved')fail('이미 승인된 작업');return complete(p,a,m,q,signal)})
+}
+export async function parallelRepair(p:Project,input:unknown,signal:AbortSignal){
+ const q=stamp.extend({...provider,reason:z.string().trim().min(1).max(2000),ids:z.array(z.string()).max(63).optional()}).parse(input),a=srcAsset(p,q)
+ return locked(p,a,async()=>{
+  const m=loadMeta(p,a.id,q.job);assertVersion(p,m,q.version);if(m.phase!=='review')fail('최종 검수 단계에서만 수정할 수 있습니다.')
+  let ids=q.ids??[]
+  if(!ids.length){
+   const enumIds=m.rows.map(r=>r.id),schema={type:'object',properties:{ids:{type:'array',items:{type:'string',enum:enumIds},maxItems:enumIds.length}},required:['ids'],additionalProperties:false}
+   const result=await analyzeVision(p,{...q,attachments:[]},'Select ONLY explicitly requested layer IDs; return empty if ambiguous. Never select neighbors automatically. '+JSON.stringify({parts:m.plan.parts.map(({id,name})=>({id,name})),request:q.reason}),signal,()=>{},undefined,schema)
+   ids=z.strictObject({ids:z.array(z.string()).max(63)}).parse(parseModelJson(result.answer)).ids
+  }
+  const indices=[...new Set(ids)].map(id=>m.rows.findIndex(r=>r.id===id))
+  if(!indices.length||indices.includes(-1))fail('수정할 파츠를 정확히 선택하세요.')
+  const src=await source(p,a),owner=readOwner(p,a,m)
+  m.version++;m.repairIds=indices.map(i=>m.rows[i].id);saveMeta(p,m)
+  try{
+   // A missing cut may reclaim only otherwise unassigned source pixels. No
+   // existing owner or unrelated layer is changed by a targeted repair.
+   const missing=indices.filter(i=>!m.rows[i].cut||!m.rows[i].visible&&!m.rows[i].hidden)
+   if(missing.length){
+    await processGroups(p,a,m,src,missing,'cut',q,signal,undefined,q.reason)
+    const cuts=[]
+    for(const i of missing){const t=tile(m,a,i),r=m.rows[i];if(r.cut)cuts.push({tile:t,rgba:await readRaster(p,m,t,r.cut,r.cutHash)})}
+    const proposed=ownership(src,a.width,a.height,cuts)
+    let changed=false
+    for(let i=0;i<owner.length;i++)if(owner[i]===255&&proposed[i]>0&&proposed[i]<255){owner[i]=proposed[i];changed=true}
+    if(changed){
+     m.ownerFile=randomUUID()+'.bin';m.ownerHash=digest(owner);writeBinary(p,m,m.ownerFile,Buffer.from(owner));m.residual=owner.reduce((n,v)=>n+Number(v===255),0)
+     // Reclaimed pixels need a valid preview even if the next request fails.
+     for(const i of missing){const t=tile(m,a,i),r=m.rows[i],rendered=renderTile(src,a.width,t,owner);r.layer=undefined;r.layerHash=undefined;r.visible=rendered.visibleCount;r.hidden=rendered.hiddenCount;r.restored=0}
+     saveMeta(p,m)
+    }
+   }
+   await processGroups(p,a,m,src,indices,'restore',q,signal,owner,q.reason);guard(p,signal);await qa(p,a,m,src,owner)
+  }
+  finally{delete m.repairIds;m.version++;saveMeta(p,m)}
+  return view(p,m)
+ })
+}
+export async function parallelApprove(p:Project,input:unknown){
+ const q=stamp.extend({confirmed:z.literal(true)}).parse(input),a=srcAsset(p,q)
+ return locked(p,a,async()=>{
+  const m=loadMeta(p,a.id,q.job);assertVersion(p,m,q.version);if(m.phase!=='review')fail('검수 완료 전 승인 불가')
+  if(m.rows.some(r=>!r.layer||r.error))fail('복원 실패 파츠를 먼저 수정하세요.')
+  const src=await source(p,a),owner=readOwner(p,a,m),parts=await qa(p,a,m,src,owner)
+  const state={width:a.width,height:a.height,layers:parts} as DdayState
+  const data=writeLayeredPsd(a.width,a.height,a.id,ddaySemanticPlan(state),parts,true)
+  writeBinary(p,m,'approved.psd',data);m.psdHash=digest(data);m.phase='approved';m.version++;saveMeta(p,m);return view(p,m)
+ })
+}
+export function parallelExport(p:Project,input:unknown){
+ const q=stamp.extend({confirmed:z.literal(true)}).parse(input),a=srcAsset(p,q),m=loadMeta(p,a.id,q.job);assertVersion(p,m,q.version)
+ if(m.phase!=='approved')fail('최종 사용자 승인 후에만 PSD를 내보낼 수 있습니다.')
+ const data=read(MAX_PSD_BYTES,p.id,dirName(m.job),'approved.psd');if(digest(data)!==m.psdHash)fail('승인 PSD 해시 불일치');return data
+}
+export async function parallelImage(p:Project,asset:string,job:string,kind:string){
+ const a=srcAsset(p,{id:p.id,revision:p.revision,asset}),m=loadMeta(p,a.id,job)
+ if(m.phase==='cut')fail('아직 마스크를 추출 중입니다.')
+ const i=m.rows.findIndex(r=>r.id===kind)
+ if(i>=0){
+  const r=m.rows[i],t=tile(m,a,i)
+  const raw=r.layer?await readRaster(p,m,t,r.layer,r.layerHash):renderTile(await source(p,a),a.width,t,readOwner(p,a,m)).rgba
+  // Preview crop only; native layer crop/origin and saved bytes are unchanged.
+  const b=extent(alphaMask(raw),t.crop.width,t.crop.height)
+  return b?png(extractCrop(raw,t.crop.width,b),b.width,b.height):png(raw,t.crop.width,t.crop.height)
+ }
+ const owner=readOwner(p,a,m),src=await source(p,a)
+ if(kind==='residual'){const raw=new Uint8Array(src.length);for(let i=0;i<owner.length;i++)if(owner[i]===255)raw.set(src.subarray(i*4,i*4+4),i*4);return png(raw,a.width,a.height)}
+ if(kind==='map')return png(ownerMap(owner,src),a.width,a.height)
+ if(kind==='composite')return png(compositeParts(a.width,a.height,await layerParts(p,a,m,src,owner)),a.width,a.height)
+ return fail('파츠 없음')
+}

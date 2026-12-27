@@ -59,10 +59,10 @@ function field(raw:Uint8Array,w:number,h:number,b:Box,hole?:Uint8Array) {
 /** CPU translation only, robust bounded multi-cell evidence. Candidate-to-source
  * dx/dy are in native image pixels. No fitting of unrelated edges or automatic
  * PSD edits. Scores are errors [0..1], smaller is better. */
-export function registerDday(s:DdayState,candidate:Uint8Array,b:Box):Registration{
+export function registerDday(s:DdayState,candidate:Uint8Array,b:Box,nativeMax?:number):Registration{
  const {width:w,height:h}=s
  if(candidate.length!==s.work.length)throw Error('DDAY · 정합 후보 크기 오류')
- const radius=Math.max(2,Math.min(Math.round(24*Math.max(w,h)/1448),Math.floor(Math.min(b.width,b.height)*.08),64))
+ const radius=Math.max(2,Math.min(Math.round(24*(nativeMax??Math.max(w,h))/1448),Math.floor(Math.min(b.width,b.height)*.08),64))
  const hole=s.phase==='fill'?s.hole:undefined
  const reference=field(s.work,w,h,b,hole),generated=field(candidate,w,h,b,hole)
  const buckets=new Map<number,{feature:Feature;strength:number}[]>()

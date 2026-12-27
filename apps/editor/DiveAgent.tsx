@@ -426,8 +426,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     if(editorBusy()){deadline=Date.now()+900_000;setHighlight(undefined);progress('running','DDAY · 현재 레이어 처리 중');await wait(100);continue}
     if(queue.current.length){await drainCorrections(signal,{stage:'dday-review',description:'DDAY 실제 레이어 검수',error:currentError()});deadline=Date.now()+900_000}
     const w=document.querySelector('.dive-workshop[data-agent-dday="on"]')!,phase=w.getAttribute('data-agent-dday-phase'),candidate=w.getAttribute('data-agent-dday-candidate')==='yes'
-    const id:ActionTarget=phase==='start'?'dday-plan':phase==='plan'?'dday-start':phase==='done'?'dday-attach':candidate?'dday-approve':target('dday-final')?'dday-final':'dday-generate'
-    const description=phase==='start'?'DDAY 움직임·가림 기준 의미 파츠 순서 분석 승인':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':'다음 한 레이어 ImageGen 요청 승인'
+    const parallel=w.getAttribute('data-agent-dday-parallel')==='on'
+    const id:ActionTarget=parallel?(phase==='review'?'dday-approve':phase==='done'?'dday-attach':'dday-plan'):phase==='start'?'dday-plan':phase==='plan'?'dday-start':phase==='done'?'dday-attach':candidate?'dday-approve':target('dday-final')?'dday-final':'dday-generate'
+    const description=parallel?(phase==='review'?'병렬 DDAY 최종 파츠 검수 · 승인 또는 지정 파츠 재복원':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':'병렬 DDAY 일괄 분절·복원 시작 승인'):phase==='start'?'DDAY 움직임·가림 기준 의미 파츠 순서 분석 승인':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':'다음 한 레이어 ImageGen 요청 승인'
     if(id!==last){last=id;deadline=Date.now()+900_000;append({role:'agent',text:description});setOpen(false)}
     if(target(id))setHighlight(id)
     progress('waiting',currentError()?'막힘 · '+currentError()+' · 후보/계획 직접 수정 또는 다시 요청':description)
@@ -435,7 +436,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     await wait(100)
    }
    if(!workshop()||!target('rig-build'))throw Error('DDAY 작업실이 닫혔습니다. 기존 PSD 작업은 보존됩니다.')
-  }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
+  }finally{if(signal.aborted)window.dispatchEvent(new Event('dive-agent-cancel-dday'));gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
  }
  async function rig(step:Extract<AgentStep,{op:'rig_character'}>,signal:AbortSignal){
   const l=getLayer(step.layer),x=latest.current,a=x.data.current.assets.find(v=>v.id===l.assetId)

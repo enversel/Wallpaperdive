@@ -1,0 +1,88 @@
+import {useEffect,useRef,useState} from 'react'
+import {WandSparkles,X} from 'lucide-react'
+import {type Asset} from '../../packages/schema'
+import {ddayPlan} from '../../packages/dday'
+import type {ParallelView} from '../server/parallel-dday'
+import {post,locationOf,type Studio} from './studio'
+import {Icon} from './controls'
+import {JobElapsed} from './JobElapsed'
+
+type Props={s:Studio;a:Asset;initialBrief:string;agent:boolean;back:()=>void;close:()=>void;attach:(blob:Blob,ref:{id:string;revision:number},signal:AbortSignal)=>Promise<void>}
+export function ParallelDdayWorkshop({s,a,initialBrief,agent,back,close,attach}:Props){
+ const [state,setState]=useState<ParallelView|null>(null),[ready,setReady]=useState(false),[busy,work]=useState(''),[error,fail]=useState('')
+ const [brief,setBrief]=useState(initialBrief),[maxParts,setMaxParts]=useState(63),[planText,setPlanText]=useState(''),[showPlan,setShowPlan]=useState(false),[newCopy,setNewCopy]=useState(false)
+ const [reason,setReason]=useState(''),[selected,setSelected]=useState<string[]>([]),[composite,setComposite]=useState(false),[zoom,setZoom]=useState<string|null>(null)
+ const controller=useRef<AbortController|null>(null),base=useRef(s.data.current),pollRef=useRef<{id:string;revision:number}|null>(null),lastRef=useRef<{id:string;revision:number}|null>(null)
+ const codex=s.providerInfo?.providers.find(p=>p.id==='codex'),image=s.providerInfo?.imageProviders.find(p=>p.id==='codex')
+ const model=s.provider==='codex'?s.model:codex?.models.find(m=>m.isDefault)?.model??codex?.models[0]?.model??''
+ const effort=s.provider==='codex'?s.effort:codex?.models.find(m=>m.model===model)?.defaultReasoningEffort??''
+ const canUse=!!codex?.ready&&codex.capabilities.imageInput==='ready'&&!!image?.ready&&image.capabilities.referenceImageEdit==='ready'
+ const provider={provider:'codex',model,effort,confirmed:true}
+ const path=(kind:string)=>'/parallel-dday-image/'+s.p.id+'/'+a.id+'/'+state?.job+'/'+kind+'?v='+state?.version
+ async function json(kind:string,body:unknown,signal?:AbortSignal){const r=await post('parallel-dday/'+kind,body,signal),v=await r.json();if(!r.ok){if(kind==='start'&&typeof v.candidate==='string'){setPlanText(v.candidate);setShowPlan(true)}throw Error(v.error||'병렬 DDAY 요청 실패');}return v as ParallelView|null}
+ const stamp=(ref:{id:string;revision:number})=>({...ref,asset:a.id,job:state!.job,version:state!.version})
+ async function run(label:string,fn:(ref:{id:string;revision:number},signal:AbortSignal)=>Promise<void>){
+  if(controller.current)return
+  const ctrl=new AbortController();controller.current=ctrl;work(label);fail('')
+  let ref:{id:string;revision:number}|undefined
+  try{if(s.data.current!==base.current)throw Error('프로젝트가 변경되었습니다. 작업실을 다시 여세요.');ref=await s.flush();pollRef.current=ref;lastRef.current=ref;await fn(ref,ctrl.signal)}
+  catch(e){fail(ctrl.signal.aborted?'요청 취소 · 완료된 파츠는 보존되었습니다.':(e as Error).message)}
+  finally{pollRef.current=null;controller.current=null;work('');setReady(true);if(ref){try{setState(await json('open',{...ref,asset:a.id}))}catch{/* original error is retained */}}}
+ }
+ useEffect(()=>{void run('기존 작업 확인',async(ref,signal)=>{setState(await json('open',{...ref,asset:a.id},signal))});const cancel=()=>controller.current?.abort();window.addEventListener('dive-agent-cancel-dday',cancel);return()=>{window.removeEventListener('dive-agent-cancel-dday',cancel);cancel()}},[])
+ useEffect(()=>{if(busy||!state?.busy)return;let alive=true;const timer=setInterval(()=>{const ref=lastRef.current;if(ref)void json('open',{...ref,asset:a.id}).then(v=>{if(alive)setState(v)}).catch(()=>{})},1000);return()=>{alive=false;clearInterval(timer)}},[busy,state?.busy])
+ useEffect(()=>{if(!busy)return;let alive=true;const timer=setInterval(()=>{const ref=pollRef.current;if(ref)void json('open',{...ref,asset:a.id}).then(v=>{if(alive&&v)setState(v)}).catch(()=>{})},1500);return()=>{alive=false;clearInterval(timer)}},[busy])
+ function start(){
+  if(!canUse)return
+  let plan:ReturnType<typeof ddayPlan.parse>|undefined
+  if(showPlan){try{plan=ddayPlan.parse(JSON.parse(planText))}catch{fail('순서 JSON을 확인하세요.');return}}
+  if(!confirm('Codex에 원본을 보내 분절·가림 복원을 여러 파츠씩 자동 처리합니다. 계정 사용량이 발생하며 마지막 검수 전에는 중간 승인을 기다리지 않습니다. 시작할까요?'))return
+  void run('병렬 분절 · 복원 진행 중',async(ref,signal)=>{setState(await json('start',{...ref,asset:a.id,...provider,brief,maxParts,plan,newCopy:newCopy||undefined},signal));setNewCopy(false)})
+ }
+ function resume(){void run('미완료 파츠 재개',async(ref,signal)=>{setState(await json('resume',{...stamp(ref),...provider},signal))})}
+ function repair(){
+  if(!reason.trim())return
+  void run('지정 파츠만 재복원',async(ref,signal)=>{setState(await json('repair',{...stamp(ref),...provider,ids:selected,reason},signal));setSelected([]);setReason('')})
+ }
+ function approve(){void run('최종 PSD 저장',async(ref,signal)=>{
+  const v=await json('approve',{...stamp(ref),confirmed:true},signal);setState(v)
+  if(agent&&v){const r=await post('parallel-dday/export',{...ref,asset:a.id,job:v.job,version:v.version,confirmed:true},signal);if(!r.ok)throw Error((await r.json()).error);await attach(await r.blob(),ref,signal)}
+ })}
+ function exportPsd(attachNow=false){
+  void run(attachNow?'완성 PSD 읽기':'완성 PSD 다운로드',async(ref,signal)=>{
+   const r=await post('parallel-dday/export',{...stamp(ref),confirmed:true},signal);if(!r.ok)throw Error((await r.json()).error)
+   const blob=await r.blob();if(attachNow){await attach(blob,ref,signal);return}
+   const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=a.name.replace(/\.[^.]+$/,'')+'-DDAY-parallel.psd';link.click();setTimeout(()=>URL.revokeObjectURL(url),10000)
+  })
+ }
+ const current=state&&!newCopy,review=current&&['review','approved'].includes(state.phase),approved=current&&state.phase==='approved'
+ const activePhase=busy||state?.busy?'running':review?(approved?'done':'review'):current?'resume':'start'
+ const source=locationOf(s.p,a.id)
+ const problems=state?.rows.filter(r=>r.error||!r.layer)??[]
+ return <div className="shade" role="dialog" aria-label="Dive 제작 작업실"><div className="workshop dive-workshop" data-agent-dday="on" data-agent-dday-parallel="on" data-agent-dday-phase={activePhase} data-agent-job={busy||state?.busy?'busy':'idle'}><h3><WandSparkles/>병렬 DDAY · Codex 고정 좌표 PSD<b/><small>{a.width} × {a.height}</small><Icon title="Dive 닫기" i={X} disabled={!!busy||!!state?.busy} click={close}/></h3>
+ <div className="parts-grid"><section className="part-canvas" style={{display:'block',overflow:'auto',padding:12}}>
+ <div style={{display:'flex',gap:12,alignItems:'flex-start',justifyContent:'center'}}>
+ <figure style={{width:'48%',margin:0}}><figcaption>원본 · 좌표 기준</figcaption><img alt="병렬 DDAY 원본" src={source} style={{width:'100%',maxHeight:'55vh',objectFit:'contain'}}/></figure>
+ <figure style={{width:'48%',margin:0}}><figcaption>{composite?'복원 합성 후보':'실제 픽셀 마스크 지도'}</figcaption>{current&&state.phase!=='cut'?<img alt={composite?'복원 합성 후보':'픽셀 마스크 지도'} src={path(composite?'composite':'map')} style={{width:'100%',maxHeight:'55vh',objectFit:'contain'}}/>:<p>분절 완료 후 픽셀 배정 지도가 표시됩니다.</p>}</figure>
+ </div>
+ {review&&<><h4>ImageGen 복원 파츠 시트 · 실제 PSD 후보 ({state.rows.length}개)</h4><div style={{display:'grid',gridTemplateColumns:'repeat(auto-fill,minmax(140px,1fr))',gap:8}}>
+ {state.rows.map((r,i)=><div key={r.id} style={{border:selected.includes(r.id)?'2px solid #56e6c4':'1px solid #44505e',padding:6,borderRadius:5}}><button style={{width:'100%',padding:0}} title="크게 보기" onClick={()=>setZoom(r.id)}><img alt={state.plan.parts[i].name} src={path(r.id)} style={{width:'100%',height:135,objectFit:'contain'}}/></button><label><input type="checkbox" checked={selected.includes(r.id)} disabled={!!busy||!!approved} onChange={e=>setSelected(v=>e.target.checked?[...v,r.id]:v.filter(x=>x!==r.id))}/>{state.plan.parts[i].name}</label><small style={{display:'block'}}><span style={{display:'inline-block',width:10,height:10,marginRight:5,background:'rgb('+(((i+1)*89)%206+49)+','+(((i+1)*137)%206+49)+','+(((i+1)*173)%206+49)+')'}}/>{r.id} · 복원 {r.restored.toLocaleString()}px</small>{r.error&&<p className="warn">{r.error}</p>}{r.warning&&<p className="warn">{r.warning}</p>}</div>)}
+ {state.residual>0&&<div style={{border:'1px solid #888',padding:6}}><button onClick={()=>setZoom('residual')}><img alt="미배정 원본 픽셀" src={path('residual')} style={{width:'100%',height:135,objectFit:'contain'}}/></button><p>회색 · 미배정 원본 픽셀 {state.residual.toLocaleString()}px</p></div>}
+ </div>{zoom&&<div style={{position:'fixed',inset:'10% 20%',background:'#17202b',zIndex:50,border:'1px solid #56e6c4',padding:16,display:'grid',gridTemplateRows:'auto 1fr'}}><button onClick={()=>setZoom(null)}>크게 보기 닫기</button><img alt="독립 파츠 확대" src={path(zoom)} style={{width:'100%',height:'100%',minHeight:0,objectFit:'contain'}}/></div>}</>}
+ </section><section className="part-tools">
+ {!busy&&state?.busy&&<p role="status">중지 처리 중 · 이미 완료한 파츠는 저장됩니다.</p>}{busy&&<p role="status">{busy} <JobElapsed active={!!busy}/><button type="button" onClick={()=>controller.current?.abort()}>중지</button></p>}
+ <fieldset disabled={!!busy||!!state?.busy}>
+ {!current?<><h4>01　병렬 분절 및 복원</h4><p>고정 좌표 시트 4파츠씩, 최대 두 작업 동시 처리. 중간 승인 없이 최종 검수로 이동합니다. 고정 장식은 묶고, 머리카락·얼굴·이목구비는 필수 분리합니다.</p><textarea aria-label="병렬 DDAY 제작 목표" value={brief} onChange={e=>setBrief(e.target.value)} maxLength={4000}/><label className="row">최대 파츠 수<input aria-label="병렬 DDAY 최대 파츠 수" type="number" min={2} max={63} value={maxParts} onChange={e=>setMaxParts(Math.max(2,Math.min(63,Math.round(Number(e.target.value)||2))))}/></label><p>Codex · {canUse?'비전 및 ImageGen 준비':'CLI 로그인·ImageGen 확인 필요'}</p><button onClick={s.refreshProviders}>CLI 상태 새로 확인</button><button onClick={()=>setShowPlan(v=>!v)}>선택 사항 · 순서 JSON 직접 입력</button>{showPlan&&<textarea aria-label="병렬 DDAY 순서 JSON" rows={12} value={planText} onChange={e=>setPlanText(e.target.value)}/>}<button className="primary wide" data-agent-target="dday-plan" disabled={!ready||!canUse||!a.transparent} onClick={start}>병렬 분절·복원 시작</button>{newCopy&&<button onClick={()=>setNewCopy(false)}>기존 작업으로 돌아가기</button>}</>:<>
+ <h4>{approved?'03　승인 완료':review?'02　최종 일괄 검수':'01　자동 처리 중'}</h4><p>분절 {state.cutDone}/{state.rows.length} · 복원/저장 {state.restoreDone}/{state.rows.length}</p><p>원본 좌표 고정 · 잔여 미배정 {state.residual.toLocaleString()}px (회색)</p>
+ {state.match!==undefined&&<p>RGBA 일치 {(100*state.match).toFixed(2)}% · 실루엣 {(100*(state.silhouette??0)).toFixed(2)}%</p>}
+ {review?<><button onClick={()=>setComposite(v=>!v)}>{composite?'픽셀 마스크 지도 보기':'전체 합성 보기'}</button>{approved?<><button className="primary wide" data-agent-target="dday-attach" onClick={()=>exportPsd(true)}>완성 PSD 첨부 · 리깅 준비</button><button onClick={()=>exportPsd()}>완성 PSD 다운로드</button></>:<>
+ {problems.length>0&&<p className="warn">오류/누락 {problems.length}개: {problems.map(r=>r.id).join(', ')}. 해당 파츠를 재복원하거나 새 계획을 시작하세요.</p>}
+ <button className="primary wide" data-agent-target="dday-approve" disabled={problems.length>0} onClick={approve}>최종 승인 · PSD 완성</button>
+ <label>마음에 들지 않는 파츠와 이유<textarea aria-label="병렬 DDAY 수정 요청" value={reason} onChange={e=>setReason(e.target.value)} placeholder="예: 오른쪽 옆머리 끝이 너무 뭉툭해. 가닥을 부드럽게 복원해줘." maxLength={2000}/></label><p>선택된 파츠 {selected.length}개 · 선택하지 않으면 설명에서 Codex가 대상 ID만 찾습니다. 다른 파츠와 확정된 픽셀 소유권은 유지합니다. 누락 파츠는 미배정 픽셀만 회수할 수 있습니다.</p><button className="outline wide" disabled={!canUse||!reason.trim()} onClick={repair}>지정 파츠만 다시 복원</button>
+ </>}</>:<button className="primary wide" data-agent-target="dday-plan" disabled={!canUse} onClick={resume}>미완료 파츠 이어서 진행</button>}
+ <button className="outline wide" onClick={()=>{setNewCopy(true);setPlanText('');setShowPlan(false)}}>새 PSD 작업 사본 만들기</button>
+ </>}
+ {!agent&&<button onClick={back}>제작 방식으로 돌아가기</button>}
+ </fieldset>{error&&<p role="alert" className="warn">{error}</p>}
+ </section></div></div></div>
+}
