@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import {MAX_SEMANTIC_PARTS} from './rig-limits.ts'
 
 /**
  * Provider-independent, deterministic semantic decomposition.
@@ -89,7 +90,7 @@ function shapeValid(outer: SemanticPoint[], holes: SemanticPoint[][] = []) {
   return true
 }
 export const semanticPlan = z.strictObject({
-  parts: z.array(partSchema).min(1).max(32),
+  parts: z.array(partSchema).min(1).max(MAX_SEMANTIC_PARTS),
 }).superRefine(({ parts }, ctx) => {
   const fail = (message: string, path: (string|number)[] = ['parts']) => ctx.addIssue({ code: 'custom', message, path })
   const byId = new Map(parts.map((p) => [p.id, p]))

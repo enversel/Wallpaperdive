@@ -5,7 +5,8 @@ import { z } from 'zod'
 export const OPENBONE_VERSION = '0.6.0' as const
 export const RIG_MAX_DIMENSION = 4096
 export const RIG_MAX_PIXELS = 24_000_000
-export const RIG_MAX_PARTS = 33
+import {RIG_MAX_PARTS,RIG_MAX_BONES} from './rig-limits.ts'
+export {RIG_MAX_PARTS} from './rig-limits.ts'
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).refine(s => !['__proto__','prototype','constructor'].includes(s))
 const name = z.string().min(1).max(100)
 const hash = z.string().regex(/^[0-9a-f]{64}\.png$/)
@@ -35,7 +36,7 @@ const machine = z.strictObject({id:identifier,name,inputs:z.array(input).min(2).
 const documentSchema = z.strictObject({
   format:z.literal('openbone'),version:z.literal(1),name,width:dim,height:dim,originX:num,originY:num,background:z.null(),fps:z.literal(30),textureFilter:z.enum(['linear','nearest']).optional(),
   images:z.array(z.strictObject({id:identifier,name,src:hash,width:dim,height:dim})).min(1).max(RIG_MAX_PARTS),
-  skeleton:z.strictObject({bones:z.array(bone).min(2).max(80),slots:z.array(slot).min(1).max(RIG_MAX_PARTS),skins:z.array(skin).length(1),ik:none,transform:none,path:none,physics:none}),
+  skeleton:z.strictObject({bones:z.array(bone).min(2).max(RIG_MAX_BONES),slots:z.array(slot).min(1).max(RIG_MAX_PARTS),skins:z.array(skin).length(1),ik:none,transform:none,path:none,physics:none}),
   events:none,animations:z.array(animation).min(1).max(12),stateMachines:z.array(machine).length(1),scripts:none
 })
 const unique = (list:readonly {id:string}[]) => new Set(list.map(o=>o.id)).size===list.length

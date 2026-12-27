@@ -1,3 +1,4 @@
+import {MAX_SEMANTIC_PARTS} from './rig-limits.ts'
 import {z} from 'zod'
 import {semanticPlan,partSchema,type SemanticPlan,type SemanticPoint} from './decomposition.ts'
 const point=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
@@ -5,13 +6,13 @@ const polygon=z.array(point).min(3).max(96),id=z.string().regex(/^[a-z][a-z0-9_-
 export const anchoredOcclusion=z.strictObject({parts:z.array(z.strictObject({
  id,parentId:id.nullable(),zOrder:z.int().min(0).max(255),pivot:point,joint:point.optional(),
  occludedBy:z.array(id).max(16).optional(),repairPoints:polygon.optional(),repairHoles:z.array(polygon).max(8).optional()
-})).min(1).max(32)})
+})).min(1).max(MAX_SEMANTIC_PARTS)})
 export type AnchoredOcclusion=z.infer<typeof anchoredOcclusion>
 // Phase one is only geometry. Hierarchy and hidden repair requirements belong
 // exclusively to phase two. Keep zOrder provisional to resolve visible overlap.
 export const anchoredVisibleInput=z.strictObject({parts:z.array(partSchema.omit({
  parentId:true,joint:true,repairPoints:true,repairHoles:true,occludedBy:true
-}).extend({pivot:point.optional()})).min(1).max(32)})
+}).extend({pivot:point.optional()})).min(1).max(MAX_SEMANTIC_PARTS)})
 const same=(a:unknown,b:unknown)=>Array.isArray(a)&&Array.isArray(b)&&a.length===2&&b.length===2&&a[0]===b[0]&&a[1]===b[1]
 // An explicitly repeated closing vertex or consecutive duplicate has exactly
 // the same geometric boundary. Never simplify, rescale or guess a bad polygon.

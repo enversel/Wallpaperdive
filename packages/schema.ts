@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import {RIG_MAX_PARTS} from './rig-limits.ts'
 import { semanticPlan } from './decomposition.ts'
 import { assemblyPlan } from './assembly.ts'
 const num = (min: number, max: number) => z.number().min(min).max(max)
@@ -50,7 +51,7 @@ export const boneRig = z.strictObject({
   engineVersion: z.literal('0.6.0'),
   width: z.int().min(1).max(4096),
   height: z.int().min(1).max(4096),
-  assetIds: z.array(hash).min(1).max(33),
+  assetIds: z.array(hash).min(1).max(RIG_MAX_PARTS),
   document: z.record(z.string(), z.unknown()),
   stateMachine: z.string().min(1).max(80),
   enabled: flag,
@@ -65,7 +66,7 @@ export const boneRig = z.strictObject({
     restored: z.int().nonnegative(),
     repairSource: hash.optional(),
     generation:z.strictObject({provider:z.enum(['codex','api','gemini-api']),model:z.string().max(100),effort:z.string().max(40),source:hash,output:hash}).optional(),
-  })).min(1).max(33),
+  })).min(1).max(RIG_MAX_PARTS),
 }).superRefine((r,c)=>{
   if(new Set(r.assetIds).size!==r.assetIds.length || new Set(r.parts.map(p=>p.id)).size!==r.parts.length || r.parts.some(p=>!r.assetIds.includes(p.assetId)||p.box.x+p.box.width>r.width||p.box.y+p.box.height>r.height))
     c.addIssue({code:'custom',message:'리깅 파트 참조 또는 원본 범위 오류'})

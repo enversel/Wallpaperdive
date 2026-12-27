@@ -1,3 +1,4 @@
+import {MAX_SEMANTIC_PARTS} from './rig-limits.ts'
 import { z } from 'zod'
 import { decompositionRoles, semanticPlan, type Box, type DecomposedPart, type SemanticPlan } from './decomposition.ts'
 
@@ -12,7 +13,7 @@ export const assemblyPlan=z.strictObject({
   zOrder:z.int().min(0).max(100),components:z.array(componentId).min(1).max(128),
   target:z.strictObject({x:unit,y:unit,width:z.number().positive().max(1),height:z.number().positive().max(1)}),
   pivot:point,joint:point.optional(),rotation:z.number().min(-180).max(180).default(0)
- })).min(1).max(32),
+ })).min(1).max(MAX_SEMANTIC_PARTS),
  ignored:z.array(componentId).max(512).default([])
 })
 export type AssemblyPlan=z.infer<typeof assemblyPlan>

@@ -7,6 +7,7 @@ import {parseAnchoredVisible} from '../../packages/anchored.ts'
 import {logEvent} from './diagnostics.ts'
 import {buildAnchoredRepairGuide,alignAnchoredOutput} from './anchored.ts'
 import { semanticPlan } from '../../packages/decomposition.ts'
+import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
 import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { createRig, exportRigHtml } from './openbone.ts'
@@ -39,8 +40,11 @@ export function parseDiveAnalysis(answer:string,anchored=false){
   // include fixed error codes and counts, not names, model output or paths.
   const code=issue?.code==='custom'?'DECOMPOSITION_GEOMETRY':'DECOMPOSITION_SCHEMA'
   const json=JSON.stringify(candidate)
-  logEvent('decomposition-plan',{outcome:'error',reason:'invalid-plan',field:issue?.path[2]??'parts',stats:{warnings:error.issues.length,partIndex:typeof issue?.path[1]==='number'?issue.path[1]:undefined,pointIndex:typeof issue?.path[3]==='number'?issue.path[3]:undefined}})
-  throw new DivePlanError(code,'분할 계획 검증 실패 · '+field.slice(0,100)+' · '+(issue?.message??'잘못된 입력').slice(0,180),json)
+  const partArray=(candidate as {parts?:unknown}|null)?.parts
+  const count=Array.isArray(partArray)?partArray.length:undefined
+  const detail=count!==undefined&&count>MAX_SEMANTIC_PARTS?'파트 '+count+'개 · 최대 '+MAX_SEMANTIC_PARTS+'개를 지원합니다. 함께 움직이는 장식만 묶고 관절 파트는 유지하세요.':issue?.message??'잘못된 입력'
+  logEvent('decomposition-plan',{outcome:'error',reason:'invalid-plan',field:issue?.path[2]??'parts',stats:{warnings:error.issues.length,parts:count,partIndex:typeof issue?.path[1]==='number'?issue.path[1]:undefined,pointIndex:typeof issue?.path[3]==='number'?issue.path[3]:undefined}})
+  throw new DivePlanError(code,'분할 계획 검증 실패 · '+field.slice(0,100)+' · '+detail.slice(0,180),json)
  }
  if(anchored||!envelope)return {plan}
  // Optional motion/effects cannot invalidate independently valid geometry.

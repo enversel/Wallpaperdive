@@ -6,12 +6,13 @@ import sharp from 'sharp'
 import {z} from 'zod'
 import {MAX_SOURCE_PIXELS,type RasterOwnership,type SemanticPart,type SemanticPlan} from '../../packages/decomposition.ts'
 import {Problem} from './storage.ts'
+import {MAX_SEMANTIC_PARTS,SAM_MAX_TOTAL_PIXELS} from '../../packages/rig-limits.ts'
 const engineId=z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
 export const samEngineId=engineId
 const engineStatus=z.object({id:engineId,name:z.string().min(1).max(100),requirements:z.string().max(400),sourceUrl:z.string().url(),downloadBytes:z.int().nonnegative(),installed:z.boolean(),provider:z.enum(['cpu','dml']).optional(),reason:z.string().max(1000).optional()})
 const engineList=z.object({engines:z.array(engineStatus).max(32),selected:engineId.nullable()})
 export type SegmentationEngines=z.infer<typeof engineList>
-export const samAudit=z.strictObject({engine:engineId,engineName:z.string().max(100),provider:z.enum(['cpu','dml']),overlapPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),unassignedPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),nearOpaquePixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),parts:z.array(z.strictObject({id:z.string().max(48),score:z.number().min(0).max(1),pixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS)})).min(1).max(32)})
+export const samAudit=z.strictObject({engine:engineId,engineName:z.string().max(100),provider:z.enum(['cpu','dml']),overlapPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),unassignedPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),nearOpaquePixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),parts:z.array(z.strictObject({id:z.string().max(48),score:z.number().min(0).max(1),pixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS)})).min(1).max(MAX_SEMANTIC_PARTS)})
 export type SamAudit=z.infer<typeof samAudit>
 const fixedCli=()=>path.resolve('scripts','segmentation-engine.mjs')
 // No API parameter is a command, file path or URL. The fixed script is part
@@ -81,7 +82,7 @@ export function roughSamPrompts(plan:SemanticPlan,width:number,height:number):Pr
   return {id:p.id,box:[x0,y0,x1,y1],points}
  })
 }
-const prediction=z.object({width:z.int().positive(),height:z.int().positive(),parts:z.array(z.object({id:z.string().max(48),maskPath:z.string().max(4096),score:z.number().min(0).max(1)})).min(1).max(32),engineId:engineId,provider:z.enum(['cpu','dml'])})
+const prediction=z.object({width:z.int().positive(),height:z.int().positive(),parts:z.array(z.object({id:z.string().max(48),maskPath:z.string().max(4096),score:z.number().min(0).max(1)})).min(1).max(MAX_SEMANTIC_PARTS),engineId:engineId,provider:z.enum(['cpu','dml'])})
 async function localOutput(dir:string,file:string,max:number){
  const resolved=path.resolve(dir,file)
  if(path.relative(dir,path.dirname(resolved))!==''||path.relative(dir,resolved)===''||!resolved.toLowerCase().endsWith('.png')&&!resolved.toLowerCase().endsWith('.json'))throw new Problem('SAM 출력 경로가 올바르지 않습니다.')
@@ -90,7 +91,7 @@ async function localOutput(dir:string,file:string,max:number){
  return fs.readFile(resolved)
 }
 export async function predictSamMasks(rgba:Uint8Array,width:number,height:number,plan:SemanticPlan,selected:string,signal:AbortSignal):Promise<{raster:RasterOwnership;audit:SamAudit}>{
- if(width*height*plan.parts.length>192_000_000)throw new Problem('SAM 분절 영역 합계가 너무 큽니다. 원본 크기 또는 파트 수를 줄여 주세요.')
+ if(width*height*plan.parts.length>SAM_MAX_TOTAL_PIXELS)throw new Problem('SAM 분절 영역 합계가 너무 큽니다. 원본 크기 또는 파트 수를 줄여 주세요.')
  const engine=(await listSegmentationEngines(signal)).engines.find(v=>v.id===selected)
  if(!engine?.installed)throw new Problem('선택한 SAM 분절 엔진이 설치되지 않았습니다. 실행기에서 설치 후 다시 시도하세요.')
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'wd-sam-'))
