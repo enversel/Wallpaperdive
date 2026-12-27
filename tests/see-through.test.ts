@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,realpathSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
@@ -9,7 +9,8 @@ import {semanticPlan,splitSemantic,compositeParts,type SemanticPart} from '../pa
 const rect=(x:number,y:number,w:number,h:number):SemanticPart['points']=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]]
 const part=(id:string,role:SemanticPart['role'],zOrder:number,points=rect(0,0,1,1)):SemanticPart=>({id,name:id,role,side:'center',parentId:null,zOrder,points,pivot:[.5,.5]})
 test('See-through raster/depth validation and scoped SAM preserve every unrelated owner and exact RGBA',async()=>{
- const dir=mkdtempSync(path.join(tmpdir(),'wd-see-test-'))
+ // Match production: Windows temporary paths can use DOS 8.3 aliases.
+ const dir=realpathSync(mkdtempSync(path.join(tmpdir(),'wd-see-test-')))
  try{
   const {readSeePrediction}=await import('../apps/server/sam.ts')
   const w=8,h=4,n=w*h,rgba=Buffer.alloc(n*4),owners=Buffer.alloc(n),depth=Buffer.alloc(n*4)
