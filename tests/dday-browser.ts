@@ -1,0 +1,120 @@
+import '../apps/server/psd.ts'
+import assert from 'node:assert/strict'
+import {chromium} from 'playwright'
+import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync,readdirSync} from 'node:fs'
+import {join} from 'node:path'
+import {tmpdir} from 'node:os'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import sharp from 'sharp'
+import {readPsd,getLayerImageData} from 'ag-psd'
+import {installCli} from './fakeCodex'
+const dir=mkdtempSync(join(tmpdir(),'DDAY ')),port=process.env.WD_DDAY_TEST_PORT||'47870',origin='http://127.0.0.1:'+port
+const source=join(dir,'source.png')
+const png=(shapes:string)=>sharp(Buffer.from('<svg width="100" height="100">'+shapes+'</svg>')).png().toBuffer()
+const face='<rect x="30" y="20" width="40" height="60" fill="#975544"/>',hair='<rect x="25" y="20" width="50" height="20" fill="#abcdef"/>'
+writeFileSync(source,await png(face+hair))
+async function frame(data:Buffer,b:{x:number;y:number;width:number;height:number}){
+ const ratio=944/Math.max(b.width,b.height),w=Math.round(b.width*ratio),h=Math.round(b.height*ratio),left=Math.floor((1024-w)/2),top=Math.floor((1024-h)/2)
+ const resized=await sharp(data).extract({left:b.x,top:b.y,width:b.width,height:b.height}).resize(w,h,{fit:'fill',kernel:'nearest'}).png().toBuffer()
+ return sharp(resized).extend({left,right:1024-w-left,top,bottom:1024-h-top-h+h,background:'#00000000'}).png().toBuffer()
+}
+const plan={parts:[{id:'hair',name:'Bangs',role:'front_hair',side:'center',region:[.25,.2,.75,.4]},{id:'face',name:'Face',role:'face',side:'center',region:[.3,.2,.7,.8]}]}
+const cut=await frame(await png(hair),{x:9,y:4,width:82,height:52})
+const restored=await frame(await png(face),{x:9,y:4,width:82,height:52})
+installCli(dir, `const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert'),send=x=>console.log(JSON.stringify(x))
+if(args[0]==='--version')console.log('codex-cli 0.180.0')
+else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
+else if(args[0]==='login')console.error('Logged in using ChatGPT')
+else if(args[0]==='app-server'){
+ const threadId='223f23f1-970a-4c1f-af0f-827f021289ad',turnId='turn-dday'
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+ const {id,method,params:p}=JSON.parse(line),reply=result=>send({id,result}),event=(method,x)=>send({method,params:{threadId,turnId,...x}})
+ if(method==='initialize')reply({})
+ if(method==='model/list')reply({data:[{model:'test-model',isDefault:true,defaultReasoningEffort:'ultra',supportedReasoningEfforts:[{reasoningEffort:'ultra'}]}]})
+ if(method==='skills/list')reply({data:[{skills:[{name:'imagegen',enabled:true}]}]})
+ if(method==='experimentalFeature/list')reply({data:[{name:'image_generation',enabled:true}]})
+ if(method==='account/read')reply({account:{type:'chatgpt'}})
+ if(method==='thread/start')reply({thread:{id:threadId},modelProvider:'openai',model:p.model,approvalPolicy:p.approvalPolicy,cwd:p.cwd,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}})
+ if(method==='turn/start'){
+  reply({turn:{id:turnId}})
+  const text=p.input[0].text
+  if(text.includes('DDAY CUTOUT')||text.includes('DDAY REVEAL')){
+   const fill=text.includes('DDAY REVEAL')
+   assert(text.includes('ACTUAL REMAINING ART'))
+   assert(p.input.length===(fill?4:2))
+   fs.appendFileSync(require('node:path').join(${JSON.stringify(dir)},'requests.log'),(fill?'fill':'cut')+'\\n')
+   const item={id:'image',type:'imageGeneration',status:'completed',result:fill?'${restored.toString('base64')}':'${cut.toString('base64')}'}
+   event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
+  }else{
+   const answer=text.includes('in-app production planner')?{goal:'DDAY PSD 제작',answer:'제자리 순차 분리',steps:[{op:'rig_character',label:'DDAY',layer:'selected',brief:'DDAY 두 파트 시험',method:'dday'}]}:${JSON.stringify(plan)}
+   event('item/completed',{item:{type:'agentMessage',text:JSON.stringify(answer)}})
+  }
+  event('turn/completed',{turn:{id:turnId,status:'completed'}})
+ }
+ })}`)
+const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
+const launch=()=>spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects'),WALLPAPERDIVE_LOG:'normal'},stdio:['ignore','pipe','inherit']})
+let server=launch()
+async function waitServer(){let log='';server.stdout.on('data',v=>log+=String(v));const deadline=Date.now()+20000;while(!log.includes('Wallpaperdive '+origin)&&Date.now()<deadline){if(server.exitCode!==null)throw Error(log);await new Promise(r=>setTimeout(r,100))};assert(log.includes('Wallpaperdive '+origin))}
+const agentMode=process.argv.includes('--agent')
+try{
+ await waitServer()
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),args:process.platform==='linux'?['--no-sandbox']:[]})
+ try{
+ const page=await browser.newPage({viewport:{width:1440,height:900}}),errors:string[]=[]
+ page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());page.setDefaultTimeout(20000)
+ await page.goto(origin);await page.getByText('철길과 전봇대',{exact:true}).first().waitFor()
+ await page.locator('.library input').setInputFiles(source);await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
+ await page.getByLabel('에셋 분류').selectOption('캐릭터')
+ await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="이미지 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
+ await page.getByLabel('대화 제공자').selectOption('codex')
+ const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'}),target=(id:string)=>dialog.locator('[data-agent-target="'+id+'"]')
+ if(agentMode){
+  const agent=page.getByRole('complementary',{name:'Dive 플로팅 채팅'})
+  await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 요청',{exact:true}).fill('DDAY 두 파트 시험');await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+ }else{
+  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+  await target('psd-create').click();await target('dday-entry').click()
+ }
+ try{
+ await target('dday-plan').click();await target('dday-start').click()
+ await target('dday-generate').waitFor();await dialog.getByText(/정지 원본 RGBA 일치 100.00%/).waitFor()
+ await target('dday-generate').click();await target('dday-approve').waitFor()
+ await dialog.getByRole('button',{name:'분리 후 남은 그림'}).click()
+ if(!agentMode){
+  await dialog.getByLabel('마스크 X 보정(px)').fill('1');assert(await target('dday-approve').isDisabled());await dialog.getByRole('button',{name:'마스크 수정 미리보기 적용'}).click();await target('dday-approve').waitFor();await dialog.getByLabel('마스크 X 보정(px)').fill('0');await dialog.getByRole('button',{name:'마스크 수정 미리보기 적용'}).click();await target('dday-approve').waitFor()
+ }
+ await target('dday-approve').click();await dialog.getByText(/가림 뒤 허용된 가림 영역|가림 영역 .*픽셀 복원/).waitFor()
+ const psdFiles=readdirSync(join(dir,'projects'),{recursive:true}).map(String).filter(x=>/dday-[\da-f-]+\.psd$/.test(x))
+ assert.equal(psdFiles.length,1);const file=join(dir,'projects',psdFiles[0])
+ const read=()=>readPsd(readFileSync(file),{useRawData:true,useImageData:true,skipCompositeImageData:true})
+ const first=read().children!.find(v=>v.name==='[WD:hair] Bangs')!
+ assert(first.hidden);assert.equal(first.left,25);assert.equal(first.top,20);assert.equal(first.right,75);assert.equal(first.bottom,40)
+ const firstBytes=getLayerImageData(first)!.data
+ assert(read().children?.find(v=>v.name?.startsWith('[WD:dday_hole]'))?.hidden)
+ if(!agentMode){
+  await dialog.getByRole('button',{name:'Dive 닫기'}).click()
+  server.kill();await once(server,'exit');server=launch();await waitServer();await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
+  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-entry').click()
+  await dialog.getByText(/가림 영역 .*픽셀 복원/).waitFor()
+ }
+ await target('dday-generate').click();await target('dday-approve').waitFor()
+ await target('dday-approve').click();await target('dday-final').waitFor()
+ await target('dday-final').click();await target('dday-attach').waitFor()
+ const completed=read()
+ assert.deepEqual(completed.children!.map(v=>v.name),['[WD:face] Face','[WD:hair] Bangs'])
+ assert(completed.children!.every(v=>!v.hidden))
+ assert.deepEqual(getLayerImageData(completed.children!.at(-1)!)!.data,firstBytes)
+ assert.deepEqual(readFileSync(join(dir,'requests.log'),'utf8').trim().split(/\n/),['cut','fill'])
+ await dialog.getByRole('button',{name:'눈 끄기'}).first().click();const preview=dialog.getByRole('img',{name:'DDAY 작업 미리보기'});await preview.waitFor();const src=await preview.getAttribute('src');assert(src?.includes('hide-hair'));const response=await page.request.get(origin+src);assert(response.ok());const raw=await sharp(await response.body()).ensureAlpha().raw().toBuffer();assert.deepEqual([...raw.subarray((25*100+35)*4,(25*100+35)*4+4)],[151,85,68,255]);assert.equal(raw[(25*100+26)*4+3],0,'no duplicate front hair outside face')
+ await target('dday-attach').click();await dialog.getByText('PSD 레이어 첨부 완료',{exact:true}).waitFor()
+ await target('rig-build').click();await target('rig-approve').waitFor();await target('rig-approve').click()
+ await dialog.waitFor({state:'hidden'})
+ assert.deepEqual(errors,[])
+ console.log('DDAY browser: '+(agentMode?'Dive agent':'manual')+' order, ImageGen alpha extraction, same PSD hidden layers, reveal, exact pixel QA, final PSD and rig')
+ }catch(e){console.error(await page.locator('body').innerText());throw e}
+ }finally{await browser.close()}
+}finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

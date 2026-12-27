@@ -34,7 +34,7 @@ function clampPosition(p:WindowPosition,rect:{width:number;height:number}):Windo
 }
 type WindowDrag={pointer:number;x:number;y:number;start:WindowPosition;moving:boolean}
 const phase={connection:0,assets:1,animation:2,interaction:3,effects:4,export:5}
-type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'layerd-start'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'anchor-repair-start'|'anchor-repair-manual'|'anchor-repair-approve'|'anchor-repair-reject'|'anchor-finish-partial'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
+type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'layerd-start'|'dday-plan'|'dday-start'|'dday-generate'|'dday-approve'|'dday-final'|'dday-attach'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'anchor-repair-start'|'anchor-repair-manual'|'anchor-repair-approve'|'anchor-repair-reject'|'anchor-finish-partial'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
 const targetSelector=(id:ActionTarget)=>'[data-agent-target="'+id+'"]'
 function visible(el:Element|null):el is HTMLElement {
  return el instanceof HTMLElement&&el.isConnected&&!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'
@@ -413,12 +413,36 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
   progress('running','복원 검수 완료 · 다음 작업 준비')
  }
+ async function ddayWorkflow(signal:AbortSignal){
+  let deadline=Date.now()+900_000,last='',rejected=false
+  const observe=(e:MouseEvent)=>{
+   if(!(e.target instanceof Element)||!e.target.closest('.dive-workshop[data-agent-dday]'))return
+   try{guard.current?.()}catch{e.preventDefault();e.stopImmediatePropagation();rejected=true}
+  }
+  document.addEventListener('click',observe,true);gateOwned.current=true
+  try{
+   while(state('.dive-workshop[data-agent-dday="on"]')){
+    signal.throwIfAborted();guard.current?.();if(rejected)throw Error('DDAY 작업을 중단했습니다. 승인된 PSD는 유지됩니다.')
+    if(editorBusy()){deadline=Date.now()+900_000;setHighlight(undefined);progress('running','DDAY · 현재 레이어 처리 중');await wait(100);continue}
+    if(queue.current.length){await drainCorrections(signal,{stage:'dday-review',description:'DDAY 실제 레이어 검수',error:currentError()});deadline=Date.now()+900_000}
+    const w=document.querySelector('.dive-workshop[data-agent-dday="on"]')!,phase=w.getAttribute('data-agent-dday-phase'),candidate=w.getAttribute('data-agent-dday-candidate')==='yes'
+    const id:ActionTarget=phase==='start'?'dday-plan':phase==='plan'?'dday-start':phase==='done'?'dday-attach':candidate?'dday-approve':target('dday-final')?'dday-final':'dday-generate'
+    const description=phase==='start'?'DDAY 앞뒤 순서 분석 승인 (2개 시험 또는 전체 파트 수 선택)':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':'다음 한 레이어 ImageGen 요청 승인'
+    if(id!==last){last=id;deadline=Date.now()+900_000;append({role:'agent',text:description});setOpen(false)}
+    if(target(id))setHighlight(id)
+    progress('waiting',currentError()?'막힘 · '+currentError()+' · 후보/계획 직접 수정 또는 다시 요청':description)
+    if(Date.now()>=deadline)throw Error('DDAY 사용자 승인 대기 만료. PSD 작업은 보존됩니다.')
+    await wait(100)
+   }
+   if(!workshop()||!target('rig-build'))throw Error('DDAY 작업실이 닫혔습니다. 기존 PSD 작업은 보존됩니다.')
+  }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
+ }
  async function rig(step:Extract<AgentStep,{op:'rig_character'}>,signal:AbortSignal){
   const l=getLayer(step.layer),x=latest.current,a=x.data.current.assets.find(v=>v.id===l.assetId)
   if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요. 기존 리깅은 자동으로 교체하지 않습니다.')
   if(!x.activeProvider?.ready||x.activeProvider.capabilities.imageInput!=='ready')throw Error('이미지 분석을 지원하는 대화 제공자가 필요합니다.')
   if(step.method==='restored_sheet'&&!restoredSheet)throw Error('이 작업실에는 독립 복원 시트 기능이 없습니다.')
-  if(step.method==='layerd'){
+  if(step.method==='layerd'||step.method==='dday'){
    const codex=x.providerInfo?.providers.find(p=>p.id==='codex'),image=x.providerInfo?.imageProviders.find(p=>p.id==='codex')
    if(x.provider!=='codex'||!codex?.ready||codex.capabilities.imageInput!=='ready'||!image?.ready||image.capabilities.referenceImageEdit!=='ready')throw Error('Codex CLI 로그인 및 이미지 편집 기능을 확인해 주세요. 로컬 분절 모델은 필요하지 않습니다.')
   }
@@ -426,7 +450,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   await navigate(2,signal,l.id)
   latest.current.setDiveIntent({layerId:l.id,brief:step.brief,method:step.method})
   await waitUntil(signal,workshop)
-  if(step.method==='restored_sheet'){
+  if(step.method==='dday'){
+   await ddayWorkflow(signal)
+  }else if(step.method==='restored_sheet'){
    await autoClick(signal,'sheet-start',()=>sheetState('sheet-ready'),'복원 파트 시트 제작 시작')
    if(!sheetReached('sheet-preview'))await uiGate(signal,canGenerateSheet?'sheet-generate':'sheet-import',canGenerateSheet?'복원 파트 시트 이미지 생성 승인 또는 기존 PNG 가져오기':'기존 투명 파트 PNG 가져오기 · 파일 선택',()=>sheetReached('sheet-preview'),'workshop',true)
    if(!sheetReached('sheet-approved'))await uiGate(signal,'sheet-approve','투명 파트 시트 검수 및 승인 (불투명하면 먼저 배경을 제거해 주세요)',()=>sheetReached('sheet-approved'),'workshop',true)
@@ -448,7 +474,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
    await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')
   }
-  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam'||step.method==='layerd')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
+  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam'||step.method==='layerd'||step.method==='dday')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
   else await autoClick(signal,'rig-build',()=>rigState('rig')||!!target('rig-approve'),'OpenBone 뼈대 및 움직임 프리뷰 생성 중')
   const oldIds=new Set(latest.current.data.current.layers.map(v=>v.id))
   await uiGate(signal,'rig-approve','리깅 프리뷰 검토 및 프로젝트 등록 승인',()=>!workshop()&&latest.current.data.current.layers.some(v=>!oldIds.has(v.id)&&v.boneRig&&v.id===latest.current.selected),'workshop')

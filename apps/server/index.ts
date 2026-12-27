@@ -14,6 +14,7 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
+import {DdayPlanError,planDday,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,exportDday,ddayImage} from './dday.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
@@ -86,6 +87,8 @@ const server = http.createServer(async (req, res) => {
           route.endsWith('js') ? 'text/javascript' : 'text/css',
         )
       if (h.cookie?.split('; ').includes('wd=' + assetToken)) {
+        const dd=route.match(/^\/dday-image\/([a-z0-9-]+)\/([a-f0-9]{64}\.[a-z]+)\/([a-z0-9-]+)\/([a-z0-9_-]+)$/i)
+        if(dd)return binary(await ddayImage(load(uid.parse(dd[1])),dd[2],dd[3],dd[4],url.searchParams.get('candidate')??undefined),'image/png')
         const m=route.match(/^\/dive-part\/([a-z0-9-]+)\/([a-z0-9-]+)\/([\w-]+)\/(image|mask|repairMask)$/i)
         if(m){const [,id,job,key,kind]=m;return binary(decompositionBytes(id,job,key,z.enum(['image','mask','repairMask']).parse(kind)),'image/png')}
         const ownership=route.match(/^\/dive-anchor-map\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
@@ -142,6 +145,7 @@ const server = http.createServer(async (req, res) => {
       const revision=z.coerce.number().int().nonnegative().parse(url.searchParams.get('revision'))
       return send(await importDecompositionPsd(p,{id,revision,asset:url.searchParams.get('asset'),confirmed:url.searchParams.get('confirmed')==='true'},data))
     }
+    if(route==='/dday/export'){const input=JSON.parse(data.toString()),p=load(uid.parse(input.id));res.setHeader('Content-Disposition','attachment; filename="DDAY.psd"');return binary(await exportDday(p,input),'image/vnd.adobe.photoshop')}
     if (route === '/dive/psd-export') {
       const input=JSON.parse(data.toString()),p=load(uid.parse(input.id))
       res.setHeader('Content-Disposition','attachment; filename="Wallpaperdive-character.psd"')
@@ -188,10 +192,10 @@ const server = http.createServer(async (req, res) => {
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
     if (route === '/dive/engines') return send(await listSegmentationEngines())
-    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/candidate','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
-      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
+      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
@@ -204,6 +208,8 @@ const server = http.createServer(async (req, res) => {
         if (route === '/dive/sheet-analyze') return send(await analyzeAssemblySheet(p,input,signal))
         if (route === '/dive/sheet-review') return send(await reviewAssemblySheet(p,input,signal))
         if (route === '/dive/sheet-prepare') return send(await prepareAssemblySheet(p,input))
+        if(route==='/dday/plan')return send(await planDday(p,input,signal))
+        if(route==='/dday/candidate')return send(await candidateDday(p,input,signal))
         if (route === '/dive/analyze') return send(await analyzeDive(p,input,signal))
         if (route === '/dive/psd-analyze') return send(await analyzePsdRig(p,input,signal))
         if (route === '/dive/direct') return send(await textDirectDive(p,input,signal))
@@ -253,6 +259,11 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if(route==='/dday/open')return send(await openDday(p,input))
+    if(route==='/dday/start')return send(await startDday(p,input))
+    if(route==='/dday/adjust')return send(await adjustDday(p,input))
+    if(route==='/dday/decide')return send(await decideDday(p,input))
+    if(route==='/dday/replan')return send(await replanDday(p,input))
     if (route === '/dive/psd-plan') return send(applyPsdMetadata(p,input))
     if (route === '/dive/normalize-alpha') return send(await normalizeSourceAlpha(p,input))
     if (route === '/dive/sheet-recover') return send(await recoverAssemblySheet(p,input))
@@ -290,11 +301,12 @@ const server = http.createServer(async (req, res) => {
           ? 'AI 제공자 응답 시간 초과 · 진단 ID '+trace.id.slice(0,8)
           : e instanceof Problem || e instanceof AssemblyInputError
           ? e.message
+          : e instanceof Error && e.message.startsWith('DDAY ') ? e.message
           : e instanceof z.ZodError
             ? '입력값을 확인하세요 · ' + e.issues[0]?.path.join('.')
             : '파일이나 프로젝트를 처리할 수 없습니다. 저장 폴더와 로그를 확인하세요. · 진단 ID '+trace.id.slice(0,8),
       requestId:trace.id,
-      ...(e instanceof DivePlanError||e instanceof AnchorOrderError?{code:e.code,candidate:e.candidate}:{}),
+      ...(e instanceof DivePlanError||e instanceof AnchorOrderError?{code:e.code,candidate:e.candidate}:e instanceof DdayPlanError?{candidate:e.candidate}:{}),
     })
   }
   })

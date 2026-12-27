@@ -10,21 +10,21 @@ const XMP_START='<wd:layerPlan>',XMP_END='</wd:layerPlan>'
 const marker=(id:string)=>'[WD:'+id+'] '
 type PsdManifest={version:1;complete:boolean;source:string;parts:SemanticPart[]}
 function fail(message:string):never{throw new Problem('PSD · '+message)}
-export function writeLayeredPsd(w:number,h:number,source:string,plan:SemanticPlan,parts:DecomposedPart[],complete=true):Buffer{
- if(w<2||h<2||w>4096||h>4096||w*h>MAX_SOURCE_PIXELS||!parts.length||parts.length>MAX_SEMANTIC_PARTS)fail('캔버스 또는 파트 개수 제한')
+export function writeLayeredPsd(w:number,h:number,source:string,plan:SemanticPlan,parts:DecomposedPart[],complete=true,checkpoint?:{hiddenIds:string[];metadata:unknown}):Buffer{
+ if(w<2||h<2||w>4096||h>4096||w*h>MAX_SOURCE_PIXELS||!parts.length||parts.length>MAX_SEMANTIC_PARTS+(checkpoint&&!complete?2:0))fail('캔버스 또는 파트 개수 제한')
  const sorted=parts.slice().sort((a,b)=>a.zOrder-b.zOrder)
  let area=0
  const children:PsdLayer[]=sorted.map(p=>{
   const b=p.box
   if(b.x<0||b.y<0||b.x+b.width>w||b.y+b.height>h||p.rgba.length!==4*b.width*b.height)fail('파트 원본 좌표 불일치')
   area+=b.width*b.height;if(area>MAX_CROPPED_PIXELS)fail('레이어 픽셀 합계 제한')
-  return {name:marker(p.id)+p.name,left:b.x,top:b.y,right:b.x+b.width,bottom:b.y+b.height,blendMode:'normal',opacity:1,imageData:{width:b.width,height:b.height,data:new Uint8ClampedArray(p.rgba)}}
+  return {name:marker(p.id)+p.name,left:b.x,top:b.y,right:b.x+b.width,bottom:b.y+b.height,blendMode:'normal',opacity:1,hidden:checkpoint?.hiddenIds.includes(p.id)||undefined,imageData:{width:b.width,height:b.height,data:new Uint8ClampedArray(p.rgba)}}
  })
- const manifest:PsdManifest={version:1,complete,source,parts:plan.parts}
+ const manifest={version:1,complete,source,parts:plan.parts,...(checkpoint?{dday:checkpoint.metadata}:{})}
  const encoded=Buffer.from(JSON.stringify(manifest)).toString('base64')
  if(encoded.length>500_000)fail('메타데이터 크기 제한')
  const document:Psd={width:w,height:h,bitsPerChannel:8,colorMode:3,children,
-  imageData:{width:w,height:h,data:new Uint8ClampedArray(compositeParts(w,h,sorted))},
+  imageData:{width:w,height:h,data:new Uint8ClampedArray(compositeParts(w,h,sorted.filter(p=>!checkpoint?.hiddenIds.includes(p.id))))},
   imageResources:{xmpMetadata:'<?xml version="1.0"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:wd="https://github.com/enversel/Wallpaperdive">'+XMP_START+encoded+XMP_END+'</rdf:Description></rdf:RDF></x:xmpmeta>'}}
  const data=writePsdBuffer(document,{noBackground:true,generateThumbnail:false,trimImageData:false})
  if(data.length>MAX_PSD_BYTES)fail('파일 크기 64 MiB 초과')
