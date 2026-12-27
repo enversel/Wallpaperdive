@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises'
+import {realpathSync} from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import {spawn} from 'node:child_process'
@@ -90,7 +91,13 @@ async function localOutput(dir:string,file:string,max:number){
  const resolved=path.resolve(dir,file)
  if(path.relative(dir,path.dirname(resolved))!==''||path.relative(dir,resolved)===''||!resolved.toLowerCase().endsWith('.png')&&!resolved.toLowerCase().endsWith('.json'))throw new Problem('SAM 출력 경로가 올바르지 않습니다.')
  const stat=await fs.lstat(resolved)
- if(!stat.isFile()||stat.nlink!==1||stat.size>max||path.relative(resolved,await fs.realpath(resolved))!=='')throw new Problem('SAM 출력 파일 검증 실패')
+ if(!stat.isFile())throw new Problem('SAM 출력 파일 검증 실패 · 일반 파일 아님')
+ if(stat.nlink!==1)throw new Problem('SAM 출력 파일 검증 실패 · 링크 수 '+stat.nlink)
+ if(stat.size>max)throw new Problem('SAM 출력 파일 검증 실패 · 크기 초과')
+ // Native realpath expands Windows DOS aliases consistently for both the
+ // private output root and each file, without accepting linked outputs.
+ const expected=path.join(realpathSync.native(dir),path.basename(resolved))
+ if(path.relative(expected,realpathSync.native(resolved))!=='')throw new Problem('SAM 출력 파일 검증 실패 · 실제 경로 불일치')
  return fs.readFile(resolved)
 }
 export async function predictSamMasks(rgba:Uint8Array,width:number,height:number,plan:SemanticPlan,selected:string,signal:AbortSignal):Promise<{raster:RasterOwnership;audit:SamAudit}>{
@@ -98,7 +105,7 @@ export async function predictSamMasks(rgba:Uint8Array,width:number,height:number
  const engine=(await listSegmentationEngines(signal)).engines.find(v=>v.id===selected)
  if(!engine?.installed||engine.kind==='see-through')throw new Problem('선택한 SAM 분절 엔진이 설치되지 않았습니다. 실행기에서 설치 후 다시 시도하세요.')
  const directory=await fs.mkdtemp(path.join(os.tmpdir(),'wd-sam-'))
- const dir=await fs.realpath(directory)
+ const dir=realpathSync.native(directory)
  try {
   const imagePath=path.join(dir,'source.png'),requestFile=path.join(dir,'request.json'),responseFile=path.join(dir,'response.json')
   await fs.writeFile(imagePath,await sharp(rgba,{raw:{width,height,channels:4}}).png().toBuffer(),{flag:'wx'})
@@ -183,7 +190,7 @@ export async function readSeePrediction(dir:string,raw:unknown,rgba:Uint8Array,w
 export async function predictSeeThrough(rgba:Uint8Array,width:number,height:number,resolution:1024|1280,signal:AbortSignal){
  const engine=(await listSegmentationEngines(signal)).engines.find(v=>v.id===SEE_THROUGH_ID)
  if(!engine?.installed||engine.kind!=='see-through')throw new Problem('See-through가 설치되지 않았습니다. 실행기에서 CUDA 엔진을 다운로드하고 확인하세요.')
- const directory=await fs.mkdtemp(path.join(os.tmpdir(),'wd-see-through-')),dir=await fs.realpath(directory)
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'wd-see-through-')),dir=realpathSync.native(directory)
  try{
   const imagePath=path.join(dir,'source.png'),requestFile=path.join(dir,'request.json'),responseFile=path.join(dir,'response.json')
   await fs.writeFile(imagePath,await sharp(rgba,{raw:{width,height,channels:4}}).png().toBuffer(),{flag:'wx'})

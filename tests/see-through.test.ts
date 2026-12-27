@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync,realpathSync,writeFileSync,rmSync} from 'node:fs'
+import {mkdtempSync,realpathSync,writeFileSync,rmSync,linkSync,unlinkSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import path from 'node:path'
 import sharp from 'sharp'
@@ -10,7 +10,7 @@ const rect=(x:number,y:number,w:number,h:number):SemanticPart['points']=>[[x,y],
 const part=(id:string,role:SemanticPart['role'],zOrder:number,points=rect(0,0,1,1)):SemanticPart=>({id,name:id,role,side:'center',parentId:null,zOrder,points,pivot:[.5,.5]})
 test('See-through raster/depth validation and scoped SAM preserve every unrelated owner and exact RGBA',async()=>{
  // Match production: Windows temporary paths can use DOS 8.3 aliases.
- const dir=realpathSync(mkdtempSync(path.join(tmpdir(),'wd-see-test-')))
+ const dir=realpathSync.native(mkdtempSync(path.join(tmpdir(),'wd-see-test-')))
  try{
   const {readSeePrediction}=await import('../apps/server/sam.ts')
   const w=8,h=4,n=w*h,rgba=Buffer.alloc(n*4),owners=Buffer.alloc(n),depth=Buffer.alloc(n*4)
@@ -23,6 +23,11 @@ test('See-through raster/depth validation and scoped SAM preserve every unrelate
   writeFileSync(path.join(dir,'depth.png'),await sharp(depth,{raw:{width:w,height:h,channels:4}}).png().toBuffer())
   const raw={width:w,height:h,engineId:'see-through-v3-nf4',provider:'cuda',parts:[{id:'st_legwear',name:'legwear',role:'leg',box:[0,0,3,4],pixels:12,depth:200/255},{id:'st_objects',name:'objects',role:'accessory',box:[3,0,6,4],pixels:12,depth:80/255}],overlapPixels:8,unassignedPixels:8,ownerFile:'ownership.png',depthFile:'depth.png'}
   const initial=await readSeePrediction(dir,raw,rgba,w,h,'fixture')
+  // An extra hard link must remain forbidden, regardless of root spelling.
+  const alias=path.join(dir,'linked-owner.png')
+  linkSync(path.join(dir,'ownership.png'),alias)
+  try{await assert.rejects(readSeePrediction(dir,raw,rgba,w,h,'fixture'),/링크 수/)}
+  finally{unlinkSync(alias)}
   assert.equal(initial.audit.kind,'see-through');assert.equal(initial.audit.parts[0].depth,200/255)
   assert(initial.plan.parts[0].zOrder<initial.plan.parts[1].zOrder)
   assert.deepEqual(compositeParts(w,h,splitSemantic(rgba,w,h,initial.plan,undefined,initial.raster).parts),new Uint8Array(rgba))
