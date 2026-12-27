@@ -25,13 +25,14 @@ const rect=(d:typeof defs[number])=>'<rect x="'+d.box[0]+'" y="'+d.box[1]+'" wid
 const png=(shapes:string)=>sharp(Buffer.from('<svg width="128" height="128">'+shapes+'</svg>')).png().toBuffer()
 const region=(d:typeof defs[number])=>[d.box[0]/size,d.box[1]/size,(d.box[0]+d.box[2])/size,(d.box[1]+d.box[3])/size]
 const plan={parts:defs.map(d=>{const lower=defs.find(x=>x.id===d.reveal);return {id:d.id,name:d.name,role:d.role,side:'center',region:region(d),contextRegion:null,revealTarget:lower?{name:lower.name,region:region(lower)}:null}})}
-const source=join(dir,'source.png')
-writeFileSync(source,await png(defs.slice().reverse().map(rect).join('')))
+const source=join(dir,'source.png'),transparentArt=await png(defs.slice().reverse().map(rect).join(''))
+const opaqueMode=process.argv.includes('--opaque')
+writeFileSync(source,opaqueMode?await png('<rect width="128" height="128" fill="#ff77aa"/><rect x="4" y="4" width="17" height="8" fill="#222222"/>'+defs.slice().reverse().map(rect).join('')):transparentArt)
 
 const fillPng=Object.fromEntries(await Promise.all(defs.map(async d=>[d.id,(await png(rect(d))).toString('base64')])))
 const sharpPath=createRequire(import.meta.url).resolve('sharp')
 installCli(dir,`const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert/strict'),sharp=require(${JSON.stringify(sharpPath)}),send=x=>console.log(JSON.stringify(x))
-const plan=${JSON.stringify(plan)},defs=${JSON.stringify(defs)},fillPng=${JSON.stringify(fillPng)}
+const plan=${JSON.stringify(plan)},defs=${JSON.stringify(defs)},fillPng=${JSON.stringify(fillPng)},transparentArt=${JSON.stringify(transparentArt.toString('base64'))}
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
 else if(args[0]==='login')console.error('Logged in using ChatGPT')
@@ -55,6 +56,24 @@ else if(args[0]==='app-server'){
    assert(text.includes('SMALLEST SUFFICIENT')&&text.includes('watch on wrist')&&text.includes('hanging cords')&&text.includes('NEVER a target'))
    assert(text.includes('PARALLEL mode'));assert(text.includes('MANDATORY HEAD SEPARATION')&&text.includes('front_hair (bangs)')&&text.includes('side hair')&&text.includes('facial features, face skin (face), and back_hair')&&text.includes('Never merge any of these categories'))
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify(plan)}})
+  }else if(text.startsWith('PARALLEL DDAY REMOVE BACKGROUND')){
+   const ctx=JSON.parse(text.split('\\n').at(-1));assert.equal(ctx.sourceWidth,128);assert.equal(ctx.sourceHeight,128);assert(ctx.sourceToFrame)
+   const f=ctx.frame,logFile=${JSON.stringify(join(dir,'requests.log'))},attempt=fs.existsSync(logFile)&&fs.readFileSync(logFile,'utf8').includes('background:start')
+   fs.appendFileSync(logFile,'background:start\\n')
+   let result
+   if(!attempt)result=await sharp({create:{width:1024,height:1024,channels:3,background:'#ff77aa'}}).png().toBuffer()
+   else{
+    const original=Buffer.from(transparentArt,'base64'),raw=await sharp(original).ensureAlpha().raw().toBuffer()
+    // Deliberately redraw one opaque RGB pixel. Host must use original RGB.
+    raw.set([12,34,56,255],(100*128+52)*4)
+    const image=await sharp(raw,{raw:{width:128,height:128,channels:4}}).resize(f.width,f.height,{fit:'fill',kernel:'nearest'}).png().toBuffer()
+    result=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).composite([{input:image,left:f.x,top:f.y}]).png().toBuffer()
+   }
+   const item={id:'background',type:'imageGeneration',status:'completed',result:result.toString('base64')}
+   event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
+  }else if(text.startsWith('PARALLEL DDAY BACKGROUND REVIEW')){
+   fs.appendFileSync(${JSON.stringify(join(dir,'requests.log'))},'background:review\\n')
+   event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({pass:true,reason:'fixture source-position foreground'})}})
   }else if(text.startsWith('Select ONLY')){
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ids:['face']})}})
   }else if(text.startsWith('PARALLEL DDAY SOURCE ANCHORS')){
@@ -147,7 +166,7 @@ try{
     await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
     await dialog.getByRole('button',{name:'미완료 파츠 이어서 진행'}).click()
    }
-   await target('dday-approve').waitFor({timeout:90000})
+   await page.waitForFunction(()=>!!document.querySelector('[data-agent-target="dday-approve"]')||!!document.querySelector('[data-agent-dday-parallel] [role="alert"]'),{},{timeout:90000});if(await target('dday-approve').count()===0)throw Error(await dialog.innerText())
    await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
    if(process.argv.includes('--blocked')||process.argv.includes('--bad-landmarks')){
     assert(await target('dday-approve').isEnabled());assert((await target('dday-approve').innerText()).includes('경고 확인'))
@@ -182,9 +201,21 @@ try{
    const metaPath=join(dir,'projects',files().find(x=>/parallel-dday-[\da-f-]+\.json$/.test(x)&&!/[a-f0-9]{64}\.json$/.test(x))!)
    const readMeta=()=>JSON.parse(readFileSync(metaPath,'utf8'))
    const before=readMeta();assert.equal(before.phase,'review');assert.equal(before.rows.length,6);assert.equal(before.pipeline,'generated-v2');assert.equal(before.sourceWidth,128);assert.equal(before.sourceHeight,128);assert(before.rows.every((r:any,i:number)=>r.placement.id===r.id&&r.placement.index===i&&r.placement.crop&&r.placement.frame));assert(!before.ownerFile);assert(before.silhouette>.93);assert.equal(before.quality.status,'pass');assert.equal(before.fixed.parts.length,6);assert(before.fixed.joints.length===1)
+   if(opaqueMode){
+    assert(before.foreground);assert.equal(readFileSync(join(dir,'requests.log'),'utf8').split('\n').filter(v=>v==='background:start').length,2);assert.equal(readFileSync(join(dir,'requests.log'),'utf8').split('\n').filter(v=>v==='background:review').length,1)
+    const file=join(dir,'projects',files().find(f=>f.endsWith(before.foreground.file))!)
+    const prepared=await sharp(readFileSync(file)).ensureAlpha().raw().toBuffer({resolveWithObject:true})
+    assert.equal(prepared.info.width,128);assert.equal(prepared.info.height,128)
+    assert.equal(prepared.data[3],0,'background removed');assert.deepEqual([...prepared.data.subarray((100*128+52)*4,(100*128+52)*4+4)],[255,204,0,255],'native RGB is not model repaint')
+    const original=await sharp(readFileSync(source)).ensureAlpha().raw().toBuffer()
+    assert.equal(original[3],255);assert.equal(before.quality.status,'pass')
+    await dialog.getByRole('img',{name:'병렬 DDAY 자동 배경 제거 전경'}).waitFor()
+    await dialog.getByRole('button',{name:'원본 배경 보기'}).click();await dialog.getByRole('img',{name:'병렬 DDAY 원본'}).waitFor()
+    await dialog.getByRole('button',{name:'자동 전경 보기'}).click()
+   }else assert(!before.foreground)
    const face=before.rows.find((r:any)=>r.id==='face');assert.equal(face.alignment.status,'adjusted');assert.equal(face.landmarks.length,4);assert(Math.abs(face.alignment.transform.dx+3)<.01);assert(Math.abs(face.alignment.transform.dy-2)<.01);const hand=before.rows.find((r:any)=>r.id==='hand');assert.equal(hand.retryCount,1);assert.equal(hand.alignment.status,'identity')
    const lines=readFileSync(join(dir,'requests.log'),'utf8').trim().split(/\n/)
-   assert.equal(lines.filter(v=>v.startsWith('start:generate:')).length,process.argv.includes('--retry')||process.argv.includes('--resume')?4:3);assert(lines[0].startsWith('start:generate:'));assert(lines[1].startsWith('start:generate:'));assert(lines.includes('start:generate:hand'));assert(lines.findIndex(v=>v.startsWith('align:'))>lines.findIndex(v=>v.startsWith('end:generate:')))
+   assert.equal(lines.filter(v=>v.startsWith('start:generate:')).length,process.argv.includes('--retry')||process.argv.includes('--resume')?4:3);const generationLines=lines.filter(v=>!v.startsWith('background:'));assert(generationLines[0].startsWith('start:generate:'));assert(generationLines[1].startsWith('start:generate:'));assert(lines.includes('start:generate:hand'));assert(lines.findIndex(v=>v.startsWith('align:'))>lines.findIndex(v=>v.startsWith('end:generate:')))
    assert(!files().some(f=>f.endsWith('approved.psd')))
    if(process.argv.includes('--retry'))assert(lines.includes('start:generate:ribbon'))
    if(process.argv.includes('--resume'))assert.equal(lines.filter(v=>v==='start:generate:ribbon,hair,hand,face').length,1)
@@ -223,6 +254,18 @@ try{
    if(!agentMode)await target('dday-attach').click()
    await dialog.getByText('PSD 레이어 첨부 완료',{exact:true}).waitFor()
    await target('rig-build').click();await target('rig-approve').waitFor();await target('rig-approve').click();await dialog.waitFor({state:'hidden'})
+   if(opaqueMode){
+    const requestsBefore=readFileSync(join(dir,'requests.log'),'utf8')
+    writeFileSync(join(dir,'requests.log'),requestsBefore.split('\n').filter(v=>v.startsWith('background:')).join('\n')+'\n')
+    await page.locator('.saved').click();await page.locator('.saved').filter({hasText:'저장됨'}).waitFor()
+    const latestProject=(await (await page.request.post(origin+'/open',{headers:auth,data:JSON.stringify({id:pid})})).json()).project
+    const retry=await page.request.post(origin+'/parallel-dday/start',{headers:auth,timeout:90000,data:JSON.stringify({id:pid,revision:latestProject.revision,asset:before.asset,provider:'codex',model:'test-model',effort:'ultra',confirmed:true,brief:before.brief,maxParts:63,newCopy:true})})
+    assert(retry.ok(),await retry.text())
+    const newState=await retry.json();assert.equal(newState.foreground.hash,before.foreground.hash);assert.equal(newState.quality.status,'pass')
+    const requestsAfter=readFileSync(join(dir,'requests.log'),'utf8')
+    assert.equal(requestsAfter.split('\n').filter(v=>v==='background:start').length,requestsBefore.split('\n').filter(v=>v==='background:start').length)
+    console.log('Opaque DDAY: automatic retry, alpha-only fixed source, original preserved, foreground reused, PSD rig passed')
+   }
    console.log('Parallel DDAY '+(agentMode?'agent':'manual')+': 6 layers, two concurrent complete RGBA sheets, native-point review, numerical shift, large-error targeted retry, final-only approval, protected unrelated layers and PSD reattachment')
    }
   }catch(e){console.error(await dialog.innerText().catch(()=>''));throw e}
