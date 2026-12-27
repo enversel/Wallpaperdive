@@ -3,7 +3,7 @@ const files=JSON.parse(fs.readFileSync(new URL('./see-through-models.json',impor
 export const SEE_ID='see-through-v3-nf4';
 export const seeEngine={
  id:SEE_ID,name:'See-through V3 NF4 (CUDA)',family:'see-through',
- requirements:'Windows x64 · NVIDIA CUDA VRAM 8GB 이상(12GB 권장) · RAM 32GB 권장(16GB 실측 필요) · 여유 공간 25GB 이상 · 최초 Python/PyTorch 설치 별도 · 모델 OpenRAIL++',
+ requirements:'Windows x64 · NVIDIA CUDA VRAM 12GB 권장(8GB 미검증) · RAM 32GB 권장(16GB 실측 필요) · 여유 공간 25GB 이상 · 최초 Python/PyTorch 설치 별도 · 모델 OpenRAIL++',
  sourceUrl:'https://huggingface.co/24yearsold/seethroughv0.0.2_layerdiff3d_nf4',
  officialUrl:'https://github.com/shitagaki-lab/see-through',
  license:'OpenRAIL++ (model), Apache-2.0 (code)',

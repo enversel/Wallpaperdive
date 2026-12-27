@@ -19,9 +19,17 @@ const packages=[
 function run(file,args,cwd,env=process.env,progress=true,failureLog=null){
  return new Promise((resolve,reject)=>{
   const child=spawn(file,args,{cwd,windowsHide:true,env,stdio:['ignore','pipe','pipe'],shell:false});
-  let tail='';
+  let tail='',diagnostics='',pending='';
   const append=d=>{
-   if(failureLog)tail=(tail+String(d)).slice(-96000);
+   if(failureLog){
+    const chunk=String(d);
+    tail=(tail+chunk).slice(-96000);
+    const lines=(pending+chunk).split(/[\r\n]+/);
+    pending=lines.pop()?.slice(-1024)||'';
+    for(const line of lines){
+     if(/^See-through (CUDA |:)/.test(line)||/^See-through:/.test(line))diagnostics=(diagnostics+line+'\n').slice(-16000);
+    }
+   }
    if(progress)process.stdout.write(d);else process.stderr.write(d);
   };
   child.stdout.on('data',append);
@@ -33,7 +41,7 @@ function run(file,args,cwd,env=process.env,progress=true,failureLog=null){
    // Keep the smoke traceback after the failed staging folder is removed.
    // Unique, exclusive file creation avoids overwriting user files or links.
    if(failureLog){
-    try{await fs.writeFile(failureLog,tail,{encoding:'utf8',flag:'wx'});message+='; install error log: '+failureLog}
+    try{await fs.writeFile(failureLog,'=== stage and memory diagnostics ===\n'+diagnostics+'\n=== process output tail ===\n'+tail,{encoding:'utf8',flag:'wx'});message+='; install error log: '+failureLog}
     catch{message+='; could not save install error log'}
    }
    reject(Error(message));

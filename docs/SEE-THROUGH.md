@@ -6,7 +6,7 @@ Wallpaperdive의 SAM 브랜치는 그대로 유지합니다. 일반 SAM과 Effic
 
 서버 종료 → 실행기 **분절 엔진** → **See-through V3 NF4 (CUDA)** → 다운로드 → 검증 완료 후 **이 엔진 사용**.
 기존 실행기는 동적으로 엔진 목록을 읽습니다. 모델 및 실행 환경은 Git 밖의 `%LOCALAPPDATA%\Wallpaperdive\Engines` 에 설치합니다. 전용 CPython 3.12.10, CUDA PyTorch 및 고정된 See-through 소스, LayerDiff 3D/Marigold NF4 체크포인트를 설치합니다. 시스템 Python/환경 변수/레지스트리는 바꾸지 않습니다. 두 모델은 약 5.69 GB(5.30 GiB), Python/CUDA 의존성 별도이며 최소 25 GiB 여유 공간을 확인합니다. 확인된 모델 파일은 다운로드 캐시에 유지해 설치 중단 후 다시 사용할 수 있습니다.
-설치 완료 표시에는 실제 CUDA 추론 스모크 테스트의 마스크·깊이 출력이 필요합니다. CUDA cuBLAS 초기화를 모델 적재 전에 실행하며 LayerDiff의 태그 임베딩을 한 태그씩 계산하고 CPU로 옮깁니다. 메모리 부족 등으로 스모크 테스트가 실패하면 엔진 저장소의 `see-through-install-error-*.log`에 최근 오류 및 GPU 메모리 수치가 보존됩니다. Windows 8 GB VRAM 이상, 12 GB 권장, RAM 32 GB 권장(16 GB는 실측 필요). 호환 드라이버가 필요합니다. 별도 API 키는 불필요합니다. 공개 모델과 라이선스를 설치하는 것은 최초 다운로드 버튼의 사용자 승인으로 진행됩니다.
+설치 완료 표시에는 실제 CUDA 추론 스모크 테스트의 마스크·깊이 출력이 필요합니다. CUDA cuBLAS 초기화를 모델 적재 전에 실행하며 LayerDiff의 태그 임베딩을 한 태그씩 계산하고 CPU로 옮깁니다. 메모리 부족 등으로 스모크 테스트가 실패하면 엔진 저장소의 `see-through-install-error-*.log`에 최근 오류 및 GPU 메모리 수치가 보존됩니다. Windows 12 GB VRAM 권장(8 GB 미검증), RAM 32 GB 권장(16 GB는 실측 필요). Windows의 NF4는 group offload를 끄고, body/head 패스 사이 및 LayerDiff와 Marigold 사이에 캐시를 해제합니다. 이는 공식 저장소의 [동일 오류 보고 #11](https://github.com/shitagaki-lab/see-through/issues/11) 및 [12 GB Windows 실기 보고 #52](https://github.com/shitagaki-lab/see-through/issues/52)를 반영합니다. 같은 모델/가중치와 30 스텝을 유지하며 1280·1024 해상도의 실제 VRAM은 기기별로 다릅니다. 호환 드라이버가 필요합니다. 별도 API 키는 불필요합니다. 공개 모델과 라이선스를 설치하는 것은 최초 다운로드 버튼의 사용자 승인으로 진행됩니다.
 
 ## 사용 흐름
 

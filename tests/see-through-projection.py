@@ -84,3 +84,18 @@ except RuntimeError as e:
 else: raise AssertionError("error must not be swallowed")
 assert "encode_cropped_prompt_77tokens" not in vars(p)
 print("Sequential tag cache, exact tag order, CPU staging and error restoration PASS")
+
+# On native Windows both builders receive the same NF4, group-offload-free
+# parameters; the call adapter frees only unused GPU allocator blocks.
+args=worker.windows_nf4_args(Path("/models"))
+assert args.quant_mode=="nf4" and not args.group_offload and not args.cpu_offload
+assert args.repo_id_layerdiff.endswith("layerdiff") and args.repo_id_depth.endswith("marigold")
+class MockLayerDiff:
+ def __call__(self,tag):
+  calls.append(tag)
+  return {"tag":tag}
+worker.release_between_layerdiff_passes(MockLayerDiff,torch)
+p=MockLayerDiff()
+assert p("body")=={"tag":"body"} and calls[-2:]==["body","empty_cache"]
+assert p("head")=={"tag":"head"} and calls[-2:]==["head","empty_cache"]
+print("Windows resident NF4 mode and between-pass allocator cleanup PASS")

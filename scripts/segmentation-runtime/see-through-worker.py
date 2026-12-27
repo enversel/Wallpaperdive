@@ -140,6 +140,27 @@ def enable_sequential_tag_cache(pipeline_type, torch):
 
     pipeline_type.cache_tag_embeds = cache_tag_embeds
 
+def windows_nf4_args(root):
+    # The pinned upstream's default group offload interacts badly with
+    # bitsandbytes NF4 on native Windows. See upstream issues #11 and #52:
+    # reversing cache/offload alone can still trigger a UNet illegal access.
+    # Keep the actual NF4 weights and resident CUDA execution; never silently
+    # enable the incompatible offload path or fall back to another model.
+    return argparse.Namespace(quant_mode="nf4", repo_id_layerdiff=str(root/"layerdiff"),
+         repo_id_depth=str(root/"marigold"),cpu_offload=False,group_offload=False)
+
+def release_between_layerdiff_passes(pipeline_type, torch):
+    upstream_call = pipeline_type.__call__
+    def call(self, *args, **kwargs):
+        result = upstream_call(self, *args, **kwargs)
+        # Upstream returns CPU/numpy images. Release unused allocator blocks
+        # before its next body/head pass; weights and outputs stay untouched.
+        gc.collect()
+        torch.cuda.empty_cache()
+        cuda_memory(torch, "after LayerDiff pass")
+        return result
+    pipeline_type.__call__ = call
+
 def inference(root, source, output, resolution, steps):
     # Bound all network behavior to installation. Models are pinned offline
     # directories, with safetensors only; no arbitrary user-supplied model paths.
@@ -167,13 +188,14 @@ def inference(root, source, output, resolution, steps):
     spec = importlib.util.spec_from_file_location("wd_pinned_see_through", repo/"inference/scripts/inference_psd_quantized.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    # Match the author's NF4 path and group offload parameters. Use the
-    # immutable local checkpoint's scheduler rather than any external repo.
+    # Match the author's NF4 model and scheduler. Use verified local
+    # checkpoint paths and the native Windows-compatible resident CUDA mode.
     from modules.layerdiffuse import diffusers_kdiffusion_sdxl
     diffusers_kdiffusion_sdxl.LAYERDIFF3D_REPO_ID = str(root/"layerdiff")
     enable_sequential_tag_cache(diffusers_kdiffusion_sdxl.KDiffusionStableDiffusionXLPipeline, torch)
-    args = argparse.Namespace(quant_mode="nf4", repo_id_layerdiff=str(root/"layerdiff"),
-         repo_id_depth=str(root/"marigold"),cpu_offload=False,group_offload=True)
+    release_between_layerdiff_passes(diffusers_kdiffusion_sdxl.KDiffusionStableDiffusionXLPipeline, torch)
+    args = windows_nf4_args(root)
+    print("See-through: Windows NF4 resident CUDA (group offload disabled)", flush=True)
     generated = output / "generated"
     generated.mkdir(parents=True, exist_ok=True)
     with torch.inference_mode():
