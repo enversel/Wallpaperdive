@@ -35,7 +35,7 @@ try{
 
   await page.getByLabel('이미지 제공자').selectOption('codex')
   const agent=page.getByRole('complementary',{name:'Dive 플로팅 채팅'}),status=agent.getByRole('status')
-  await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 요청',{exact:true}).fill('가려진 파트까지 복원하고 조립해 주세요');await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 비전 계획 및 SAM 수정 이미지 전송').uncheck();await agent.getByLabel('Dive 요청',{exact:true}).fill('가려진 파트까지 복원하고 조립해 주세요');await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
   const send=async(prompt:string)=>{
     if(await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).count())await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click()
     const input=agent.getByLabel('Dive 요청',{exact:true});assert(await input.isEnabled(),'composer remains enabled during work')

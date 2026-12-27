@@ -88,7 +88,7 @@ try{
  await page.getByLabel('대화 제공자').selectOption('claude')
 
  const agent=page.getByRole('complementary',{name:'Dive 플로팅 채팅'}),agentStatus=agent.getByRole('status')
- const send=async(text:string)=>{if(await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).count())await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 요청',{exact:true}).fill(text);await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()}
+ const send=async(text:string)=>{if(await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).count())await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 비전 계획 및 SAM 수정 이미지 전송').uncheck();await agent.getByLabel('Dive 요청',{exact:true}).fill(text);await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()}
  const auth={Origin:origin,'X-WD':(await page.locator('meta[name=session]').getAttribute('content'))!}
  const call=async(route:string,body:unknown={})=>{const res=await page.request.post(origin+'/'+route,{headers:auth,data:JSON.stringify(body)});const result=await res.json();if(!res.ok)throw Error(route+': '+result.error);return result}
  const projectId=(await call('list')).projects[0].id

@@ -43,7 +43,7 @@ try{
   await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click();await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="대화 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='claude'&&!(x as HTMLOptionElement).disabled))
   await page.getByLabel('대화 제공자').selectOption('claude')
   const agent=page.getByRole('complementary',{name:'Dive 플로팅 채팅'}),status=agent.getByRole('status')
-  await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 요청',{exact:true}).fill('원본 위치 고정 분절 및 가려진 영역만 복원');await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click();await agent.getByLabel('Dive 비전 계획 및 SAM 수정 이미지 전송').uncheck();await agent.getByLabel('Dive 요청',{exact:true}).fill('원본 위치 고정 분절 및 가려진 영역만 복원');await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
   const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'}),state=(name:string)=>dialog.locator('[data-agent-state="'+name+'"]:visible')
   const gate=async(id:string,description:RegExp)=>{await status.getByText(description).waitFor();await dialog.locator('[data-agent-target="'+id+'"]').click()}
   await status.getByText(/보이는 원본 파트 분절 분석 승인/).waitFor()

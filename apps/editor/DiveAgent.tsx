@@ -4,6 +4,8 @@ import {useEffect,useLayoutEffect,useRef,useState,type PointerEvent as ReactPoin
 import {createPortal} from 'react-dom'
 import {ChevronDown,ChevronUp,GripVertical,Send,Square,WandSparkles,Volume2,VolumeX} from 'lucide-react'
 import {parseAgentPlan,interventionResponse,validatedCorrection,type AgentPlan,type AgentStep} from '../../packages/dive-agent'
+import {getSamIntervention} from './sam-intervention'
+import {semanticPlan} from '../../packages/decomposition'
 import {getAssemblyIntervention} from './assembly-intervention'
 import {project,type Project,type Layer} from '../../packages/schema'
 import {createRigClip,playableClips} from '../../packages/rig-clips'
@@ -20,6 +22,8 @@ type Status={kind:'idle'|'planning'|'running'|'waiting'|'done'|'error'|'cancelle
 const idle:Status={kind:'idle',text:'대기 중 · 무엇을 만들까요?',index:0,total:0}
 type WindowPosition={left:number;top:number}
 const positionKey='wd-dive-window-position-v1'
+const visionShareKey='wd-dive-vision-sharing-v1'
+function initialVisionShare(){try{return localStorage.getItem(visionShareKey)!=='off'}catch{return true}}
 function rememberedPosition():WindowPosition|undefined{
  try{const p=JSON.parse(sessionStorage.getItem(positionKey)||'null');if(p&&typeof p.left==='number'&&typeof p.top==='number'&&Number.isFinite(p.left)&&Number.isFinite(p.top))return {left:p.left,top:p.top}}catch{/* Unavailable storage must not disable editing. */}
 }
@@ -55,6 +59,19 @@ async function waitUntil<T>(signal:AbortSignal,fn:()=>T|undefined|false,ms=12_00
  while(Date.now()<end){signal.throwIfAborted();checkError?.();const x=fn();if(x)return x;await wait(100)}
  throw Error('완료를 확인하지 못했습니다. 현재 화면과 작업 상태를 확인해 주세요.')
 }
+function scenePreview(){
+ const source=document.querySelector<HTMLCanvasElement>('canvas[data-agent-scene]')
+ if(!source?.width||!source.height)return undefined
+ try{
+  const c=document.createElement('canvas'),ctx=c.getContext('2d');if(!ctx)return undefined
+  for(const size of [768,512,384]){
+   const scale=Math.min(1,size/Math.max(source.width,source.height));c.width=Math.max(1,Math.round(source.width*scale));c.height=Math.max(1,Math.round(source.height*scale))
+   ctx.drawImage(source,0,0,c.width,c.height)
+   const data=c.toDataURL('image/png');if(data.length<=1_400_000)return data
+  }
+ }catch{/* Select only approved source when the current scene cannot be captured. */}
+ return undefined
+}
 async function json(path:string,input:unknown,signal:AbortSignal){
  const r=await post(path,input,signal),v=await r.json()
  if(!r.ok)throw Error(v.error||'Dive 요청 실패')
@@ -74,7 +91,8 @@ function Arrow({id}:{id:ActionTarget}){
 }
 export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:()=>void;restoredSheet?:boolean}){
  const latest=useRef(s);latest.current=s
- const [open,setOpen]=useState(false),[input,setInput]=useState('')
+ const [open,setOpen]=useState(false),[input,setInput]=useState(''),[shareVision,setShareVision]=useState(initialVisionShare)
+ const shareVisionRef=useRef(shareVision);shareVisionRef.current=shareVision
  const [position,setPosition]=useState<WindowPosition|undefined>(rememberedPosition),[dragging,setDragging]=useState(false)
  const panel=useRef<HTMLElement|null>(null),positionRef=useRef(position),drag=useRef<WindowDrag|null>(null)
  function place(p:WindowPosition,save=false){
@@ -141,6 +159,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  }
 
  const active=!!controller.current
+ const canVision=s.activeProvider?.capabilities.imageInput==='ready'
  const canPlan=s.provider!=='manual'&&s.provider!=='mock'&&s.activeProvider?.ready&&s.activeProvider.capabilities.text==='ready'
  const append=(m:Message)=>setMessages(old=>[...old,m].slice(-36))
  useEffect(()=>{messageList.current?.scrollTo(0,messageList.current.scrollHeight)},[messages,open,confirmation])
@@ -213,18 +232,34 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    progress('running','사용자 보충 설명 우선 추론 중');setOpen(true)
    try{
     const x=latest.current,base=x.data.current,selection=x.selected
-    const bridge=getAssemblyIntervention(),raw=bridge?.snapshot()
+    const samBridge=getSamIntervention(),samRaw=shareVisionRef.current&&x.activeProvider?.capabilities.imageInput==='ready'?samBridge?.snapshot():undefined
+    const sam=samRaw?structuredClone(samRaw):undefined,samIdentity=sam?JSON.stringify(sam):''
+    const bridge=getAssemblyIntervention(),raw=sam?undefined:bridge?.snapshot()
     const snapshot=raw?structuredClone(raw):undefined,identity=snapshot?JSON.stringify(snapshot):''
-    const fresh=()=>latest.current.data.current===base&&latest.current.selected===selection&&(!snapshot||(getAssemblyIntervention()===bridge&&JSON.stringify(bridge?.snapshot())===identity))
+    const fresh=()=>latest.current.data.current===base&&latest.current.selected===selection&&(!snapshot||(getAssemblyIntervention()===bridge&&JSON.stringify(bridge?.snapshot())===identity))&&(!sam||(getSamIntervention()===samBridge&&JSON.stringify(samBridge?.snapshot())===samIdentity))
     const result=interventionResponse.parse((await json('dive/agent-intervene',{
      ...(await x.flush()),provider:x.provider,model:x.model,effort:x.effort,selected:selection,imageProvider:x.imageProvider,restoredSheet,
      prompt,goal:runInfo.current.goal.slice(0,400),stage:stage.stage.slice(0,80),description:stage.description.slice(0,600),
-     error:(stage.error||'').slice(0,800),currentStep:JSON.stringify(runInfo.current.step??{}).slice(0,1500),assembly:snapshot,
+     error:(stage.error||'').slice(0,800),currentStep:JSON.stringify(runInfo.current.step??{}).slice(0,1500),assembly:snapshot,sam:sam?{source:sam.source,job:sam.job,confirmed:true}:undefined,
     },signal)).result)
     guard.current?.();signal.throwIfAborted()
     if(!fresh()){append({role:'agent',text:'추론 중 작업실·조립 초안이 바뀌어 제안을 폐기했습니다. 현재 상태에서 다시 말씀해 주세요.'});continue}
     append({role:'agent',text:result.answer})
     if(!result.correction){append({role:'agent',text:'이 단계는 안내만 제공했습니다. 현재 작업 결과와 승인 대기 상태는 유지됩니다.'});continue}
+    if(result.correction.kind==='sam_plan'){
+     if(!sam||!samBridge)throw Error('현재 SAM 마스크 검수 초안이 없습니다.')
+     const next=semanticPlan.parse(result.correction.plan),oldById=new Map(sam.plan.parts.map(p=>[p.id,p])),nextById=new Map(next.parts.map(p=>[p.id,p]))
+     const changed=[...new Set([...oldById.keys(),...nextById.keys()])].flatMap(id=>JSON.stringify(oldById.get(id))===JSON.stringify(nextById.get(id))?[]:[nextById.get(id)?.name||oldById.get(id)?.name||id])
+     if(!changed.length){append({role:'agent',text:'SAM 위치 힌트에 변경이 없습니다. 현재 결과를 유지합니다.'});continue}
+     const accept=await reviewCorrection(signal,{answer:result.answer+' · 승인하면 로컬 SAM을 다시 실행합니다.',before:JSON.stringify(sam.plan,null,2),after:JSON.stringify(next,null,2),changed})
+     signal.throwIfAborted();guard.current?.()
+     if(!accept){append({role:'agent',text:'수정안을 거절했습니다. 기존 마스크를 유지합니다.'});continue}
+     if(!fresh()){append({role:'agent',text:'검토 중 SAM 초안이 변경되어 수정안을 폐기했습니다.'});continue}
+     progress('running','승인된 힌트로 로컬 SAM 재분절 중')
+     if(!await samBridge.apply(next,signal)){append({role:'agent',text:'재분절 실패: 현재 오류를 확인하세요. 이전 마스크를 유지합니다.'});continue}
+     append({role:'agent',text:'수정 힌트로 SAM을 다시 실행했습니다. 실제 픽셀 배정 지도를 재검수해주세요. 아직 가림·관절 분석은 진행하지 않았습니다.'})
+     continue
+    }
     const source=snapshot&&base.assets.find(a=>a.id===snapshot.source)
     if(!snapshot||!bridge||!source)throw Error('현재 조립 초안에는 수정안을 적용할 수 없습니다.')
     const next=validatedCorrection(result.correction.plan,snapshot.components,source.width,source.height)
@@ -290,6 +325,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     signal.throwIfAborted();guard.current?.()
     if(rejected)throw Error(reediting?'사용자가 조립 결과를 보류하고 직접 수정합니다. 현재 작업실과 시트는 유지됩니다.':'사용자가 결과를 거절했습니다.')
     if(done()&&(clicked||equivalent))break
+    // React commits the replacement asynchronously after SAM reruns. Check
+    // for a stale order on each idle poll, not only in the correction callback.
+    if(id==='anchor-apply'&&!clicked&&!editorBusy()&&sheetState('anchor-cut')&&!anchorReached('anchor-order-ready'))break
     if(scope==='workshop'&&!workshop())throw Error('제작 작업실이 닫혔습니다.')
     if(scope==='assistant'&&!state('.assistant.open'))throw Error('이미지 도우미가 닫혔습니다.')
     if(editorBusy()){
@@ -306,6 +344,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     if(queue.current.length){
      await drainCorrections(signal,{stage:id,description,error:blocked||error})
      initialError=currentError();if(blocked&&!initialError)blocked='';approvalDeadline=Date.now()+900_000
+     // A successful SAM correction at the order-review gate invalidates the
+     // proposed order. Return to the prior review instead of awaiting a hidden button.
+     if(id==='anchor-apply'&&sheetState('anchor-cut')&&!anchorReached('anchor-order-ready'))break
     }
     if(Date.now()>=approvalDeadline)throw Error('사용자 승인 대기 시간이 만료되었습니다.')
     if(target(id))setHighlight(id)
@@ -355,7 +396,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     await uiGate(signal,'rig-analyze','보이는 원본 파트 분절 분석 승인',()=>rigState('analyzed')||anchorReached('anchor-cut'),'workshop',true)
     if(!anchorReached('anchor-cut'))await uiGate(signal,'rig-split','원본 위치 고정 분절 검수 승인',()=>anchorReached('anchor-cut'),'workshop',true)
    }
-   if(!anchorReached('anchor-occlusion')){
+   while(!anchorReached('anchor-occlusion')){
     if(!anchorReached('anchor-order-ready'))await uiGate(signal,'anchor-order',step.method==='sam'?'실제 SAM 마스크 검수 및 가림·관절 분석 승인':'고정 분절 기준 가림·관절 분석 승인',()=>anchorReached('anchor-order-ready'),'workshop',true)
     if(!anchorReached('anchor-occlusion'))await uiGate(signal,'anchor-apply','가림 순서와 숨은 영역 마스크 승인',()=>anchorReached('anchor-occlusion'),'workshop',true)
    }
@@ -465,7 +506,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    const x=latest.current,base=x.data.current
    const selected=x.selected,provider=x.provider,model=x.model,effort=x.effort,imageProvider=x.imageProvider,imageModel=x.imageModel,imageEffort=x.imageEffort
    guard.current=()=>{const now=latest.current;if(now.data.current.id!==base.id||now.provider!==provider||now.model!==model||now.effort!==effort||now.imageProvider!==imageProvider||now.imageModel!==imageModel||now.imageEffort!==imageEffort)throw Error('프로젝트 또는 AI 제공자/모델이 바뀌었습니다. 다시 요청해 주세요.')}
-   const response=await json('dive/agent-plan',{...(await x.flush()),provider,model,effort,selected,imageProvider,restoredSheet,prompt,previous:prev||undefined},c.signal)
+   const useVision=shareVisionRef.current&&x.activeProvider?.capabilities.imageInput==='ready',scene=useVision?scenePreview():undefined
+   if(useVision&&!scene)append({role:'agent',text:'캔버스 미리보기를 캡처하지 못했습니다. 선택 원본이 있으면 원본만 전송합니다.'})
+   const response=await json('dive/agent-plan',{...(await x.flush()),provider,model,effort,selected,imageProvider,restoredSheet,prompt,previous:prev||undefined,vision:useVision?{confirmed:true,scene}:undefined},c.signal)
    if(latest.current.data.current!==base||latest.current.selected!==selected)throw Error('계획 작성 중 장면이나 선택이 변경되었습니다. 다시 요청해 주세요.')
    const p=parseAgentPlan(response.plan);setPlan(p);runInfo.current={goal:p.goal}
    append({role:'agent',text:p.goal+(p.answer?'\n'+p.answer:'')})
@@ -515,7 +558,8 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    <div role="progressbar" aria-label="Dive 작업 진행도" aria-valuemin={0} aria-valuemax={100} aria-valuenow={status.kind==='planning'?undefined:percent} className={'dive-agent-progress '+(status.kind==='planning'?'indeterminate':'')}><span style={{width:(status.kind==='planning'?30:percent)+'%'}}/></div>
    <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}{queued>0&&<small> · 보충 요청 {queued}개 대기</small>}<JobElapsed active={status.kind==='planning'||status.kind==='running'}/>{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
    {open&&<div className="dive-agent-body">
-    <p className="dive-agent-account">{providerNames[s.provider]}{s.model?' · '+s.model:''} · 화면·이미지 파일은 계획 요청에 보내지 않습니다.</p>
+    <p className="dive-agent-account">{providerNames[s.provider]}{s.model?' · '+s.model:''} · {shareVision&&canVision?'선택 원본·캔버스 전송':'텍스트 계획만 전송'}</p>
+    <label className="dive-agent-account"><input type="checkbox" aria-label="Dive 비전 계획 및 SAM 수정 이미지 전송" checked={shareVision&&!!canVision} disabled={!canVision||correcting} onChange={e=>{const enabled=e.target.checked;setShareVision(enabled);try{localStorage.setItem(visionShareKey,enabled?'on':'off')}catch{}}}/> 요청 시 선택 원본·편집 캔버스, SAM 검수 시 마스크 전송 (선택 AI)</label>
     {!canPlan&&<p className="dive-agent-warn">CLI 연결에서 사용 가능한 대화 AI를 선택해 주세요.</p>}
     <div ref={messageList} className="dive-agent-messages">
      {!messages.length&&<p>목표를 말하면 계획하고 실제 편집기를 조작합니다. 원본은 유지하며 전송 및 생성 결과 승인 단계에서 멈춥니다.</p>}
@@ -525,7 +569,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     {correctionReview&&<div className="dive-agent-confirm" aria-label="보충 수정 제안"><p>{correctionReview.answer}</p><p>변경 예정: {correctionReview.changed.join(', ')}</p><details><summary>기존·수정 계획 비교</summary><pre>{correctionReview.before}</pre><pre>{correctionReview.after}</pre></details><div><button className="primary" data-agent-target="intervention-approve" onClick={()=>correctionDecision.current?.(true)}>수정안 승인</button><button onClick={()=>correctionDecision.current?.(false)}>수정안 거절</button></div></div>}
     {confirmation&&<div className="dive-agent-confirm"><p>{confirmation.text}</p>{confirmation.images&&<><small>{confirmation.images.time.toFixed(2)}초 · 기존/수정 포즈</small><div className="dive-agent-compare"><img alt="기존 포즈" src={'data:image/png;base64,'+confirmation.images.before}/><img alt="수정 포즈" src={'data:image/png;base64,'+confirmation.images.after}/></div></>}<div><button className="primary" data-agent-target="agent-approve" disabled={correcting||queued>0} onClick={()=>decision.current?.(true)}>승인 · 진행</button><button disabled={correcting||queued>0} onClick={()=>decision.current?.(false)}>거절</button></div></div>}
     <form onSubmit={e=>{e.preventDefault();void run()}}><textarea data-agent-target="agent-input" aria-label="Dive 요청" maxLength={4000} value={input} onChange={e=>setInput(e.target.value)} placeholder={active?"진행 중 추가 설명이나 막힌 부분을 말해 주세요":"예: 눈을 내리게 하고 머리를 클릭하면 인사하도록 만들어줘"}/><button aria-label="Dive 요청 보내기" disabled={!canPlan||queued>=maxInterventions||!input.trim()} type="submit"><Send size={18}/></button></form>
-    {active&&<p className="dive-agent-account">{correcting?'보충 설명을 우선 검토합니다.':queued?'현재 AI 요청을 마친 뒤 보충 설명부터 처리합니다.':'작업 중에도 채팅을 보낼 수 있습니다.'} 이미지 파일은 보충 요청으로 전송하지 않습니다.</p>}
+    {active&&<p className="dive-agent-account">{correcting?'보충 설명을 우선 검토합니다.':queued?'현재 AI 요청을 마친 뒤 보충 설명부터 처리합니다.':'작업 중에도 채팅을 보낼 수 있습니다.'} SAM 마스크 수정 요청은 위 비전 체크가 켜져 있을 때만 원본·실제 마스크를 전송합니다.</p>}
    </div>}
   </aside>
   {highlight&&<Arrow id={highlight}/>}

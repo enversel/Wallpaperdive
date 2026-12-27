@@ -10,7 +10,7 @@ import {locationOf,post,type Studio} from './studio'
 
 type SheetView={job:string;asset:Asset;approved:boolean;components:Component[];cleanup?:AlphaCleanup;recoverySaved?:boolean}
 type Ref={id:string;revision:number}
-type Run=(label:string,fn:(ref:Ref,signal:AbortSignal)=>Promise<void>)=>Promise<void>
+type Run=(label:string,fn:(ref:Ref,signal:AbortSignal)=>Promise<void>)=>Promise<unknown>
 const colors=['#56e6c4','#ffb979','#ae98ff','#72c9ff','#ff88a6','#e9ec85','#e39fea','#85ea81']
 export function AssemblySheet({s,a,brief,setBrief,pixel,busy,error,run,fail,onBack,onPrepared,stop,previous,active=true,suggestion,onSuggestionApplied}:{s:Studio;a:Asset;brief:string;setBrief:(v:string)=>void;pixel:boolean;busy:string;error:string;run:Run;fail:(message:string)=>void;onBack:()=>void;onPrepared:(d:DecompositionView)=>void;stop:()=>void;previous?:BoneRig['assembly'];active?:boolean;suggestion?:AssemblyPlan;onSuggestionApplied?:()=>void}){
  const [sheet,setSheet]=useState<SheetView>(),[plan,setPlan]=useState<AssemblyPlan>(),[jsonEdit,setJsonEdit]=useState(''),[view,setView]=useState<'sheet'|'placement'>('sheet'),[selected,pick]=useState(0)

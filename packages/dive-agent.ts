@@ -44,6 +44,7 @@ export function parseAgentPlan(raw:unknown):AgentPlan {
 // mid-job response can explain the blockage or propose a replacement of the
 // currently staged assembly plan; it cannot replay prior jobs or click UI.
 import {assemblyPlan,validateAssembly,type Component} from './assembly'
+import {semanticPlan} from './decomposition'
 const component=z.strictObject({id:z.int().min(1).max(512),box:z.strictObject({x:z.int().min(0).max(4095),y:z.int().min(0).max(4095),width:z.int().min(1).max(4096),height:z.int().min(1).max(4096)}),pixels:z.int().positive().max(12_000_000)})
 export const interventionSnapshot=z.strictObject({
  source:hash,job:uid,
@@ -54,7 +55,7 @@ export const interventionSnapshot=z.strictObject({
 })
 export const interventionResponse=z.strictObject({
  answer:z.string().trim().min(1).max(2000),
- correction:z.strictObject({kind:z.literal('assembly_plan'),plan:assemblyPlan}).nullable(),
+ correction:z.discriminatedUnion('kind',[z.strictObject({kind:z.literal('assembly_plan'),plan:assemblyPlan}),z.strictObject({kind:z.literal('sam_plan'),plan:semanticPlan})]).nullable(),
 })
 export type InterventionResponse=z.infer<typeof interventionResponse>
 /** Shared validation of corrective plans using inventory metadata only. The

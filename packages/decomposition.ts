@@ -26,6 +26,8 @@ export const partSchema = z.strictObject({
   points: polygon,
   holes: z.array(polygon).max(8).optional(),
   pivot: point,
+  // Optional explicit positive/negative SAM prompts in original normalized coordinates.
+  samPoints: z.array(z.tuple([unit, unit, z.union([z.literal(0),z.literal(1)])])).max(16).optional(),
   joint: point.optional(),
   occludedBy: z.array(id).max(16).optional(),
   repairPoints: polygon.optional(),

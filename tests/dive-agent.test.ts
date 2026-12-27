@@ -27,3 +27,20 @@ test('Dive planner sees bounded project metadata, no provenance paths, image or 
  assert(!JSON.stringify(ctx).includes('secret'));assert(!JSON.stringify(ctx).includes('source.png'))
  assert.equal(agentContext(p,{selected:'not-present',imageProvider:'manual'}).selected,undefined)
 })
+
+test('planning vision accepts only explicit bounded canvas PNG and selected asset, no arbitrary attachments',async()=>{
+ const {agentVision,planningVision}=await import('../apps/server/dive-vision.ts')
+ const sharp=(await import('sharp')).default
+ const p=blank('vision'),a:Asset={id:'a'.repeat(64)+'.png',name:'selected',source:'private',width:100,height:100,bytes:5,alpha:true}
+ const b={...a,id:'b'.repeat(64)+'.png',name:'not selected'}
+ p.assets=[a,b];const l=newLayer(a);p.layers=[l,newLayer(b)]
+ assert.equal((await planningVision(p,l.id,undefined)).attachments.length,0)
+ const png=await sharp({create:{width:32,height:16,channels:4,background:'red'}}).png().toBuffer()
+ const scene='data:image/png;base64,'+png.toString('base64')
+ assert(!agentVision.safeParse({confirmed:false,scene}).success)
+ assert(!agentVision.safeParse({confirmed:true,scene,attachments:[b.id]}).success)
+ const v=await planningVision(p,l.id,agentVision.parse({confirmed:true,scene}))
+ assert.equal(v.attachments.length,2);assert.equal(v.attachments[0],a.id);assert(!v.attachments.includes(b.id));assert.equal(v.transient.size,1)
+ assert.equal(p.assets.length,2,'preview not registered or persisted')
+ await assert.rejects(planningVision(p,l.id,agentVision.parse({confirmed:true,scene:'data:image/png;base64,AA=='})),/미리보기/)
+})

@@ -198,6 +198,7 @@ export function Stage({ s }: { s: Studio }) {
         }}
       >
         <canvas
+          data-agent-scene
           width={w}
           height={h}
           ref={canvas}

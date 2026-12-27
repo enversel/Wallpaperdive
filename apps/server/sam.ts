@@ -76,7 +76,8 @@ export function roughSamPrompts(plan:SemanticPlan,width:number,height:number):Pr
    candidates.push([Math.min(width-1,Math.floor(x*width)),Math.min(height-1,Math.floor(y*height)),border-2*exclusivity])
   }
   candidates.sort((a,b)=>b[2]-a[2])
-  if(candidates.length&&candidates[0][2]>=0)points.push([candidates[0][0],candidates[0][1],1])
+  if(p.samPoints?.length){for(const [x,y,label] of p.samPoints)points.push([Math.min(width-1,Math.floor(x*width)),Math.min(height-1,Math.floor(y*height)),label])}
+  else if(candidates.length&&candidates[0][2]>=0)points.push([candidates[0][0],candidates[0][1],1])
   // Do not require a dubious point if the hint is occluded; the box is still
   // a valid model prompt. No synthetic shape is used as the resulting mask.
   return {id:p.id,box:[x0,y0,x1,y1],points}

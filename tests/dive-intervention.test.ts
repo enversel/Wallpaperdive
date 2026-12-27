@@ -27,3 +27,10 @@ test('stale bridge cleanup cannot remove the new mounted assembly editor',()=>{
  assert.equal(getAssemblyIntervention(),current);assert.equal(current?.snapshot(),snapshot)
  dispose();assert.equal(getAssemblyIntervention(),undefined)
 })
+
+test('SAM correction permits bounded positive and negative points, rejects invalid coordinates/labels',()=>{
+ const part={id:'tail',name:'tail',role:'tail',side:'center',parentId:null,zOrder:0,pivot:[.5,.5],points:[[.1,.1],[.8,.1],[.8,.8],[.1,.8]],samPoints:[[.2,.4,1],[.9,.4,0]]}
+ assert(interventionResponse.safeParse({answer:'correct hints',correction:{kind:'sam_plan',plan:{parts:[part]}}}).success)
+ assert(!interventionResponse.safeParse({answer:'invalid',correction:{kind:'sam_plan',plan:{parts:[{...part,samPoints:[[1.1,.2,1]]}]}}}).success)
+ assert(!interventionResponse.safeParse({answer:'invalid',correction:{kind:'sam_plan',plan:{parts:[{...part,samPoints:[[.2,.2,3]]}]}}}).success)
+})
