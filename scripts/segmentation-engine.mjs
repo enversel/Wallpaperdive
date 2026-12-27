@@ -12,11 +12,15 @@ import { Transform, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { engines, downloadBytes, extractedModels } from "./segmentation-runtime/catalog.mjs";
 import { smokeModel, runModel, writeMasks } from "./segmentation-runtime/inference.mjs";
+import {seeEngine,SEE_ID} from "./segmentation-runtime/see-through-catalog.mjs";
+import {installSeeRuntime,inspectSeeRuntime,predictSeeRuntime,ensureSeeSupported} from "./segmentation-runtime/see-through-install.mjs";
 
 const here=path.dirname(fileURLToPath(import.meta.url)),runtimeSource=path.join(here,"segmentation-runtime");
 const runtimeLock=await fs.readFile(path.join(runtimeSource,"package-lock.json"));
 const runtimeVersion="v1-"+createHash("sha256").update(runtimeLock).digest("hex").slice(0,16);
 const installSchema=1;
+const seeRuntimeVersion="see-through-v3-1";
+const versionOf=engine=>engine?.family==="see-through"?seeRuntimeVersion:runtimeVersion;
 const store=path.resolve(process.env.WALLPAPERDIVE_ENGINES_DIR ||
    (process.platform==="win32"?path.join(process.env.LOCALAPPDATA||os.homedir(),"Wallpaperdive","Engines"):
       path.join(process.env.XDG_DATA_HOME||path.join(os.homedir(),".local","share"),"Wallpaperdive","Engines")));
@@ -42,7 +46,7 @@ async function assertManagedTarget(dir,engine){
   try{
     await dirCheck(dir);
     const marker=await readJson(path.join(dir,"verified.json"));
-    if(marker.runtimeVersion!==runtimeVersion||
+    if(marker.runtimeVersion!==versionOf(engine)||
       (engine&&(marker.schema!==installSchema||marker.engineId!==engine.id)))throw Error("Unmanaged engine directory; refusing to overwrite it");
     return true;
   }catch(e){
@@ -95,11 +99,16 @@ const chosenProviders=(engine,ort)=>{
 };
 async function inspectEngine(engine,runtimeReady){
   const base={id:engine.id,name:engine.name,requirements:engine.requirements,sourceUrl:engine.sourceUrl,
-    officialUrl:engine.officialUrl,license:engine.license,downloadBytes:downloadBytes(engine),installed:false};
+    officialUrl:engine.officialUrl,license:engine.license,kind:engine.family==="see-through"?"see-through":"sam",downloadBytes:downloadBytes(engine),installed:false};
   try {
     const dir=modelDir(engine.id);
     await dirCheck(path.join(store,"models"));await dirCheck(dir);
     const marker=await readJson(path.join(dir,"verified.json"));
+    if(engine.family==="see-through"){
+      if(marker.schema!==installSchema||marker.engineId!==engine.id||marker.runtimeVersion!==seeRuntimeVersion||marker.catalogFingerprint!==fingerprint(engine)||marker.provider!=="cuda")throw Error("See-through verification is outdated");
+      await inspectSeeRuntime(dir,marker,verifiedFile,fileStat,false);
+      return {...base,installed:true,provider:"cuda"};
+    }
     if(marker.schema!==installSchema||marker.engineId!==engine.id||marker.runtimeVersion!==runtimeVersion||
       marker.catalogFingerprint!==fingerprint(engine)||!["cpu","dml"].includes(marker.provider))throw Error("Engine verification is outdated");
     if(!runtimeReady)throw Error("ONNX runtime is missing or invalid");
@@ -196,11 +205,11 @@ async function ensureRuntime(){
   }finally{await fs.rm(stage,{recursive:true,force:true}).catch(()=>{})}
 }
 async function download(artifact,dest){
-  if(!artifact.url.startsWith("https://huggingface.co/"))throw Error("Untrusted model source");
+  if(!artifact.url.startsWith("https://huggingface.co/")&&![seeEngine.python.url,seeEngine.upstream.url].includes(artifact.url))throw Error("Untrusted model source");
   let failure;
   for(let attempt=0;attempt<3;attempt++){
     const controller=new AbortController();
-    const absolute=setTimeout(()=>controller.abort(),20*60*1000);
+    const absolute=setTimeout(()=>controller.abort(),artifact.size>1_000_000_000?3*60*60*1000:20*60*1000);
     let timer;
     const touch=()=>{clearTimeout(timer);timer=setTimeout(()=>controller.abort(),60_000)};
     try{
@@ -261,21 +270,28 @@ async function install(id){
       progress("✅ Engine already installed and verified.");return;
     }
     await assertManagedTarget(modelDir(id),engine);
-    const modules=await ensureRuntime();
+    const modules=engine.family==="see-through"?undefined:await ensureRuntime();
     const stage=await fs.mkdtemp(path.join(store,".model-stage-"));
     try{
+      let provider=null;
+      const files={};
+      if(engine.family==="see-through"){
+        ensureSeeSupported();
+        await installSeeRuntime(stage,store,download,verifiedFile,dirCheck);
+        provider="cuda";
+        for(const a of engine.files){const stat=await fileStat(path.join(stage,a.name));files[a.name]={size:stat.size,sha256:a.sha256,mtimeMs:stat.mtimeMs}}
+      }else{
       if(engine.archive){
         progress(`Downloading ${engine.name} (${Math.round(downloadBytes(engine)/1e6)} MB)...`);
         const archive=path.join(stage,"model.zip");await download(engine.archive,archive);
         progress("Verified SHA-256; extracting model...");
         await unpackSamZip(modules.yauzl,engine,archive,stage);await fs.rm(archive);
       }else for(const file of engine.files)await download(file,path.join(stage,file.destination));
-      const files={};
       for(const name of ["encoder.onnx","decoder.onnx"]){
         const p=path.join(stage,name);files[name]={size:(await fileStat(p)).size,sha256:await shaFile(p)};
         const expected=trustedFile(engine,name);if(!expected||files[name].size!==expected.size||files[name].sha256!==expected.sha256)throw Error("Extracted ONNX identity mismatch");
       }
-      let lastError,provider=null;
+      let lastError;
       for(const testProvider of chosenProviders(engine,modules.ort)){
         try{
           progress(`Verifying real local inference (${testProvider})...`);
@@ -285,7 +301,8 @@ async function install(id){
       }
       if(!provider)throw lastError||Error("Local inference unavailable");
       await fs.rm(path.join(stage,"smoke.png"),{force:true});
-      await atomicJson(path.join(stage,"verified.json"),{schema:installSchema,engineId:id,runtimeVersion,catalogFingerprint:fingerprint(engine),provider,files});
+      }
+      await atomicJson(path.join(stage,"verified.json"),{schema:installSchema,engineId:id,runtimeVersion:versionOf(engine),catalogFingerprint:fingerprint(engine),provider,files});
       await fs.mkdir(path.join(store,"models"),{recursive:true});await dirCheck(path.join(store,"models"));
       const target=modelDir(id), backup=target+".backup-"+randomUUID();
       let moved=false;
@@ -298,7 +315,7 @@ async function install(id){
       if(!status.engines.find(e=>e.id===id)?.installed)throw Error("Installed model failed final integrity validation");
       const persisted=await selectedId();
       if(!status.engines.some(e=>e.id===persisted&&e.installed))await atomicJson(selectionFile,{selected:current.selected??id});
-      progress(`✅ Installed and verified: ${engine.name} (${provider==="dml"?"DirectML requested + CPU fallback":"CPU"})`);
+      progress(`✅ Installed and verified: ${engine.name} (${provider==="cuda"?"NVIDIA CUDA":provider==="dml"?"DirectML requested + CPU fallback":"CPU"})`);
     }finally{await fs.rm(stage,{recursive:true,force:true}).catch(()=>{})}
   });
 }
@@ -314,6 +331,7 @@ async function predict(requestFile,responseFile){
   const id=request.engineId??(await list()).selected;
   if(!id)throw Error("Install a segmentation engine in the launcher first");
   const engine=catalog(id),status=await inspectEngine(engine,true);
+  if(engine.family==="see-through")throw Error("Use the See-through semantic extraction pipeline, not SAM prompts.");
   if(!status.installed)throw Error("Selected engine is not installed or verified: "+status.reason);
   const out=path.resolve(responseFile);
   await dirCheck(path.dirname(out));
@@ -335,5 +353,9 @@ try{
   else if(cmd==="install"&&arg&&!extra)await install(arg);
   else if(cmd==="select"&&arg&&!extra)await select(arg);
   else if(cmd==="predict"&&arg&&extra)await predict(arg,extra);
-  else throw Error("Usage: segmentation-engine.mjs list | install <id> | select <id> | predict <requestFile> <responseFile>");
+  else if(cmd==="see-through"&&arg&&extra){
+    const status=await inspectEngine(seeEngine,false);if(!status.installed)throw Error("See-through is not installed or verified: "+status.reason);
+    await predictSeeRuntime(modelDir(SEE_ID),store,path.resolve(arg),path.resolve(extra),readJson,dirCheck,verifiedFile,fileStat);
+  }
+  else throw Error("Usage: segmentation-engine.mjs list | install <id> | select <id> | predict <requestFile> <responseFile> | see-through <requestFile> <responseFile>");
 }catch(error){console.error("Segmentation engine: "+(error?.message||String(error)));process.exitCode=1}

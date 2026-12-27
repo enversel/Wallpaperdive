@@ -240,7 +240,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     const result=interventionResponse.parse((await json('dive/agent-intervene',{
      ...(await x.flush()),provider:x.provider,model:x.model,effort:x.effort,selected:selection,imageProvider:x.imageProvider,restoredSheet,
      prompt,goal:runInfo.current.goal.slice(0,400),stage:stage.stage.slice(0,80),description:stage.description.slice(0,600),
-     error:(stage.error||'').slice(0,800),currentStep:JSON.stringify(runInfo.current.step??{}).slice(0,1500),assembly:snapshot,sam:sam?{source:sam.source,...(sam.job?{job:sam.job}:{plan:sam.plan}),confirmed:true}:undefined,
+     error:(stage.error||'').slice(0,800),currentStep:JSON.stringify(runInfo.current.step??{}).slice(0,1500),assembly:snapshot,sam:sam?{source:sam.source,...(sam.job?{job:sam.job,refineScope:sam.refineScope}:{plan:sam.plan}),confirmed:true}:undefined,
     },signal)).result)
     guard.current?.();signal.throwIfAborted()
     if(!fresh()){append({role:'agent',text:'추론 중 작업실·조립 초안이 바뀌어 제안을 폐기했습니다. 현재 상태에서 다시 말씀해 주세요.'});continue}
@@ -251,7 +251,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
      const next=semanticPlan.parse(result.correction.plan),oldById=new Map(sam.plan.parts.map(p=>[p.id,p])),nextById=new Map(next.parts.map(p=>[p.id,p]))
      const changed=[...new Set([...oldById.keys(),...nextById.keys()])].flatMap(id=>JSON.stringify(oldById.get(id))===JSON.stringify(nextById.get(id))?[]:[nextById.get(id)?.name||oldById.get(id)?.name||id])
      if(!changed.length){append({role:'agent',text:'SAM 위치 힌트에 변경이 없습니다. 현재 결과를 유지합니다.'});continue}
-     const accept=await reviewCorrection(signal,{answer:result.answer+' · 승인하면 로컬 SAM을 다시 실행합니다. '+(!sam.job&&base.assets.find(a=>a.id===sam.source)?.transparent!==true?'불투명 원본의 미배정 배경은 전경에서 제외됩니다.':''),before:JSON.stringify(sam.plan,null,2),after:JSON.stringify(next,null,2),changed})
+     const accept=await reviewCorrection(signal,{answer:result.answer+(sam.refineScope?' · 승인하면 선택 범위만 로컬 SAM으로 추가 분절합니다. ':' · 승인하면 로컬 SAM을 다시 실행합니다. ')+(!sam.job&&base.assets.find(a=>a.id===sam.source)?.transparent!==true?'불투명 원본의 미배정 배경은 전경에서 제외됩니다.':''),before:JSON.stringify(sam.plan,null,2),after:JSON.stringify(next,null,2),changed})
      signal.throwIfAborted();guard.current?.()
      if(!accept){append({role:'agent',text:'수정안을 거절했습니다. '+(sam.job?'기존 마스크를 유지합니다.':'기존 위치 힌트를 유지합니다.')});continue}
      if(!fresh()){append({role:'agent',text:'검토 중 SAM 초안이 변경되어 수정안을 폐기했습니다.'});continue}
@@ -436,7 +436,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     if(!anchorReached('anchor-cut'))await uiGate(signal,'rig-split','원본 위치 고정 분절 검수 승인',()=>anchorReached('anchor-cut'),'workshop',true)
    }
    while(!anchorReached('anchor-occlusion')){
-    if(!anchorReached('anchor-order-ready'))await uiGate(signal,'anchor-order',step.method==='sam'?'실제 SAM 마스크 검수 및 가림·관절 분석 승인':'고정 분절 기준 가림·관절 분석 승인',()=>anchorReached('anchor-order-ready'),'workshop',true)
+    if(!anchorReached('anchor-order-ready'))await uiGate(signal,'anchor-order',step.method==='sam'?(state('.dive-workshop[data-agent-engine-kind="see-through"]')?'See-through 마스크·깊이 검수 및 가림·관절 분석 승인':'실제 SAM 마스크 검수 및 가림·관절 분석 승인'):'고정 분절 기준 가림·관절 분석 승인',()=>anchorReached('anchor-order-ready'),'workshop',true)
     if(!anchorReached('anchor-occlusion'))await uiGate(signal,'anchor-apply','가림 순서와 숨은 영역 마스크 승인',()=>anchorReached('anchor-occlusion'),'workshop',true)
    }
    if(!anchorReached('anchor-ready'))await repairWorkflow(signal)

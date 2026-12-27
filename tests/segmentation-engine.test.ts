@@ -22,12 +22,12 @@ test('local engine catalog is standalone, pinned, and no downloads are started b
     const result=JSON.parse(s.invoke('list'))
     assert.equal(result.selected,null)
     assert.deepEqual(result.engines.map((e:{id:string})=>e.id),[
-      'efficientsam-ti','sam2-1-tiny','sam2-1-small','sam2-1-base-plus','sam2-1-large'])
+      'efficientsam-ti','sam2-1-tiny','sam2-1-small','sam2-1-base-plus','sam2-1-large','see-through-v3-nf4'])
     for(const engine of result.engines){
       assert.equal(engine.installed,false)
       assert.equal(typeof engine.requirements,'string')
       assert.match(engine.sourceUrl,/^https:/)
-      assert.equal(engine.license,'Apache-2.0')
+      if(engine.id==='see-through-v3-nf4'){assert.equal(engine.kind,'see-through');assert.match(engine.license,/OpenRAIL/);assert(engine.downloadBytes>5e9)}else assert.equal(engine.license,'Apache-2.0')
       assert.ok(engine.downloadBytes>0)
     }
   }finally{s.close()}

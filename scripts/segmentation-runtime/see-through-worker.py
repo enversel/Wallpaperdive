@@ -1,0 +1,143 @@
+"""Wallpaperdive adapter for pinned See-through V3, Apache-2.0 upstream.
+No generated RGB pixels are ever exported into a Wallpaperdive rig.
+LayerDiff's alpha and Marigold's relative depth serve as ownership hints only.
+"""
+import argparse
+import gc
+import importlib.util
+import json
+import os
+from pathlib import Path
+import sys
+
+# Ordered categories are the V3 body/head tags, excluding the composite head.
+TAGS = [
+    ("front hair", "front_hair"), ("back hair", "back_hair"),
+    ("headwear", "accessory"), ("face", "face"), ("irides", "eye"),
+    ("eyebrow", "brow"), ("eyewhite", "eye"), ("eyelash", "eye"),
+    ("eyewear", "accessory"), ("ears", "accessory"), ("earwear", "accessory"),
+    ("nose", "face"), ("mouth", "mouth"), ("neck", "neck"),
+    ("neckwear", "accessory"), ("topwear", "cloth"), ("handwear", "hand"),
+    ("bottomwear", "skirt"), ("legwear", "leg"), ("footwear", "foot"),
+    ("tail", "tail"), ("wings", "accessory"), ("objects", "accessory"),
+]
+
+def project_masks(source, generated, output):
+    """Undo upstream square padding and restore exact source coordinates.
+    Every label is from an actual predicted alpha mask. Depth is relative
+    (lower=nearer), ties favor RGB/alpha agreement. Unmatched source is residual.
+    """
+    import numpy as np
+    from PIL import Image
+
+    src = np.asarray(Image.open(source).convert("RGBA"))
+    h, w = src.shape[:2]
+    if w < 2 or h < 2 or w * h > 12_000_000 or max(w,h)>4096 or max(w/h,h/w)>4:
+        raise ValueError("Source size outside limits")
+    side = max(w, h)
+    px, py = (side - w) // 2, (side - h) // 2
+    eligibility = src[..., 3] > 0
+    owners = np.zeros((h, w), dtype=np.uint8)
+    closest = np.full((h, w), np.inf, dtype=np.float32)
+    depth_map = np.full((h, w), 255, dtype=np.uint8)
+    hit_count = np.zeros((h, w), dtype=np.uint8)
+    original_rgb = src[..., :3].astype(np.int16)
+
+    def source_space(file, mode, resample):
+        with Image.open(file) as im:
+            if im.width != im.height or not 1 <= im.width <= 2048:
+                raise ValueError("Unexpected See-through square output")
+            return np.asarray(im.convert(mode).resize((side, side), resample).crop((px, py, px+w, py+h)))
+
+    for n, (tag, _) in enumerate(TAGS, 1):
+        layer_file, depth_file = generated / (tag + ".png"), generated / (tag + "_depth.png")
+        # A missing alpha/depth pair is a broken pipeline, not an absent semantic part.
+        if not layer_file.is_file() or not depth_file.is_file():
+            raise ValueError("Expected alpha/depth pair missing: " + tag)
+        layer = source_space(layer_file, "RGBA", Image.Resampling.BILINEAR)
+        depth = source_space(depth_file, "L", Image.Resampling.NEAREST)
+        mask = (layer[..., 3] >= 16) & eligibility
+        hit_count += mask
+        # Use model depth substantially more than color. Color agreement is a
+        # secondary cue because generated RGB can differ from the illustration.
+        rgb_error = np.abs(layer[..., :3].astype(np.int16) - original_rgb).mean(axis=2, dtype=np.float32)
+        score = depth.astype(np.float32) + rgb_error * 0.35 + (255-layer[..., 3]).astype(np.float32)*0.18
+        take = mask & (score < closest)
+        closest[take] = score[take]
+        owners[take] = n
+        depth_map[take] = depth[take]
+    # Remove zero-assignment tags (entirely hidden or absent), compact labels.
+    parts = []
+    translation = np.zeros(len(TAGS)+1, dtype=np.uint8)
+    for n, (tag, role) in enumerate(TAGS, 1):
+        yy, xx = np.nonzero(owners == n)
+        if not xx.size:
+            continue
+        translation[n] = len(parts)+1
+        parts.append({"id":"st_"+tag.replace(" ","_"),"name":tag,"role":role,
+            "box":[int(xx.min()),int(yy.min()),int(xx.max())+1,int(yy.max())+1],
+            "pixels":int(xx.size),"depth":float(np.median(depth_map[yy,xx]))/255})
+    if not parts:
+        raise ValueError("No original pixels assigned")
+    owners = translation[owners]
+    output.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(owners, "L").save(output/"ownership.png")
+    # Alpha encodes assigned pixels so unassigned background is distinguishable.
+    depth_rgba = np.stack((depth_map, depth_map, depth_map, (owners>0).astype(np.uint8)*255), axis=2)
+    Image.fromarray(depth_rgba, "RGBA").save(output/"depth.png")
+    return {"width":w,"height":h,"parts":parts,"overlapPixels":int(np.sum(hit_count>1)),
+        "unassignedPixels":int(np.sum(eligibility & (owners==0))),"ownerFile":"ownership.png","depthFile":"depth.png"}
+
+def inference(root, source, output, resolution, steps):
+    # Bound all network behavior to installation. Models are pinned offline
+    # directories, with safetensors only; no arbitrary user-supplied model paths.
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    os.environ["OPENBLAS_NUM_THREADS"] = "4"
+    os.environ["OMP_NUM_THREADS"] = "4"
+    repo = root / "upstream"
+    sys.path.insert(0, str(repo/"common"))
+    os.chdir(repo)
+    import torch
+    if not torch.cuda.is_available():
+        raise RuntimeError("NVIDIA CUDA GPU and compatible driver required")
+    spec = importlib.util.spec_from_file_location("wd_pinned_see_through", repo/"inference/scripts/inference_psd_quantized.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    # Match the author's NF4 path and group offload parameters. Use the
+    # immutable local checkpoint's scheduler rather than any external repo.
+    from modules.layerdiffuse import diffusers_kdiffusion_sdxl
+    diffusers_kdiffusion_sdxl.LAYERDIFF3D_REPO_ID = str(root/"layerdiff")
+    args = argparse.Namespace(quant_mode="nf4", repo_id_layerdiff=str(root/"layerdiff"),
+         repo_id_depth=str(root/"marigold"),cpu_offload=False,group_offload=True)
+    generated = output / "generated"
+    generated.mkdir(parents=True, exist_ok=True)
+    with torch.inference_mode():
+        print("See-through: LayerDiff 3D body and head", flush=True)
+        pipeline = module.build_layerdiff_pipeline(args)
+        module.run_layerdiff(pipeline,str(source),str(generated),42,steps,resolution)
+        del pipeline
+        gc.collect()
+        torch.cuda.empty_cache()
+        print("See-through: Marigold relative depth", flush=True)
+        pipeline = module.build_marigold_pipeline(args)
+        module.run_marigold(pipeline,str(source),str(generated),42,768)
+        del pipeline
+        gc.collect()
+        torch.cuda.empty_cache()
+    return project_masks(source, generated/source.stem, output)
+
+def main():
+    parser=argparse.ArgumentParser()
+    parser.add_argument("--root",type=Path,required=True)
+    parser.add_argument("--source",type=Path,required=True)
+    parser.add_argument("--output",type=Path,required=True)
+    parser.add_argument("--resolution",type=int,choices=[512,1024,1280],default=1280)
+    parser.add_argument("--smoke",action="store_true",help="Installer smoke test uses the same 30 inference steps")
+    options=parser.parse_args()
+    result=inference(options.root.resolve(),options.source.resolve(),options.output.resolve(),options.resolution,30)
+    (options.output/"result.json").write_text(json.dumps(result,ensure_ascii=False),encoding="utf-8")
+
+if __name__=="__main__":
+    main()

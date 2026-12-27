@@ -13,7 +13,8 @@ import {
   type Box, type DecomposedPart, type DecompositionQA, type SemanticPlan,
 } from '../../packages/decomposition.ts'
 import { atomic,bytes,check,inspect,load,local,Problem,read,store } from './storage.ts'
-import {predictSamMasks,samEngineId,samAudit,type SamAudit} from './sam.ts'
+import {predictSamMasks,predictSeeThrough,samEngineId,samAudit,type SamAudit} from './sam.ts'
+import {SEE_THROUGH_ID,scopedSeeRefinement,refineSeeOwnership} from '../../packages/see-through.ts'
 import type {RasterOwnership} from '../../packages/decomposition.ts'
 import type { AssemblyPlan } from '../../packages/assembly.ts'
 
@@ -244,11 +245,59 @@ export async function prepareDecomposition(p:Project,input:unknown,signal=new Ab
   if(q.previousSamJob){
     if(!q.samEngine||!q.anchored)throw new Problem('SAM 재분절 요청 오류')
     return withDecompositionDraft(p.id,q.previousSamJob,async old=>{
-      if(old.source.id!==source.id||old.anchored?.phase!=='cut'||old.anchored.sam?.engine!==q.samEngine)throw new Problem('이전 SAM 초안과 원본 또는 엔진이 일치하지 않습니다.')
+      if(old.source.id!==source.id||old.anchored?.phase!=='cut'||old.anchored.sam?.kind==='see-through'||old.anchored.sam?.engine!==q.samEngine)throw new Problem('이전 SAM 초안과 원본 또는 엔진이 일치하지 않습니다.')
       return prepareOriginalDraft(p,source,plan,{phase:'cut',visiblePlan:plan,includeBase:false},true,undefined,undefined,q.samEngine,signal)
     })
   }
   return prepareOriginalDraft(p,source,plan,q.anchored?{phase:'cut',visiblePlan:plan,includeBase:!q.samEngine&&source.transparent===true}:undefined,true,undefined,undefined,q.samEngine,signal)
+}
+/** Run semantic/depth inference before requesting VLM hints, storing only
+ * ownership and depth; all actual art comes from the original source bytes. */
+export async function prepareSeeThrough(p:Project,input:unknown,signal:AbortSignal){
+ const q=sourceIdentity.extend({engineId:z.literal(SEE_THROUGH_ID),resolution:z.union([z.literal(1024),z.literal(1280)]),confirmed:z.literal(true)}).parse(input)
+ const source=sourceAsset(p,{id:q.id,revision:q.revision,asset:q.asset})
+ if(Math.max(source.width,source.height)>4096||Math.max(source.width/source.height,source.height/source.width)>4)throw new Problem('See-through 원본은 긴 변 4096 이하, 종횡비 4:1 이내로 준비하세요.')
+ const rgba=await decode(bytes(p.id,source.id),source)
+ logEvent('see-through-predict',{outcome:'start',stats:{width:source.width,height:source.height}})
+ const result=await predictSeeThrough(rgba,source.width,source.height,q.resolution,signal)
+ signal.throwIfAborted();check(p)
+ const depth=(await store(p.id,result.depthPng,'see-through-depth.png','See-through 원본 좌표 상대 깊이')).id
+ const owners=(await store(p.id,await maskPng(result.raster.owners,source.width,source.height),'see-through-ownership.png','원본 픽셀 배정')).id
+ const audit=samAudit.parse({...result.audit,depthAsset:depth})
+ logEvent('see-through-predict',{outcome:'ok',stats:{parts:result.plan.parts.length,overlapPixels:audit.overlapPixels,unassignedPixels:audit.unassignedPixels}})
+ return prepareOriginalDraft(p,source,result.plan,{phase:'cut',visiblePlan:result.plan,includeBase:false,sam:audit},true,result.raster,owners,undefined,signal)
+}
+export async function refineSeeThrough(p:Project,input:unknown,signal:AbortSignal){
+ const q=z.strictObject({id:uid,revision:z.int().nonnegative(),job:uid,scope:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),engine:samEngineId,plan:semanticPlan,confirmed:z.literal(true)}).parse(input)
+ if(q.id!==p.id||q.revision!==p.revision||q.engine===SEE_THROUGH_ID)throw new Problem('SAM 세분화 요청 오류')
+ return withDecompositionDraft(p.id,q.job,async d=>{
+  const anchored=d.anchored,internal=lookup(p.id,q.job)
+  if(anchored?.phase!=='cut'||anchored.sam?.kind!=='see-through'||!internal.raster)throw new Problem('먼저 See-through 원본 마스크를 준비하세요.')
+  // Only new parts are predicted. No old visible mask is recalculated.
+  let proposed:SemanticPlan
+  try{proposed=scopedSeeRefinement(anchored.visiblePlan,q.plan,q.scope)}catch(e){throw new Problem((e as Error).message)}
+  const oldIds=new Set(anchored.visiblePlan.parts.map(v=>v.id))
+  const subset=semanticPlan.parse({parts:proposed.parts.filter(v=>!oldIds.has(v.id))})
+  const sub=await predictSamMasks(internal.rgba,d.source.width,d.source.height,subset,q.engine,signal)
+  let result:ReturnType<typeof refineSeeOwnership>
+  try{result=refineSeeOwnership(anchored.visiblePlan,internal.raster,proposed,q.scope,sub.raster,internal.rgba)}catch(e){throw new Problem((e as Error).message)}
+  signal.throwIfAborted();check(p)
+  let nearOpaquePixels=0
+  for(let i=0;i<result.raster.owners.length;i++)if(result.raster.owners[i]&&internal.rgba[i*4+3]>=250&&internal.rgba[i*4+3]<255)nearOpaquePixels++
+  const audit=samAudit.parse({...anchored.sam,refinementEngine:q.engine,unassignedPixels:result.counts[0],nearOpaquePixels,
+   parts:result.plan.parts.map((v,i)=>{
+    const prior=anchored.sam?.parts.find(p=>p.id===v.id),fresh=sub.audit.parts.find(p=>p.id===v.id)
+    return {id:v.id,score:fresh?.score??prior?.score??0,pixels:result.counts[i+1],depth:prior?.depth??anchored.sam?.parts.find(p=>p.id===q.scope)?.depth,refined:!!fresh||prior?.refined||undefined}
+   })})
+  const owners=(await store(p.id,await maskPng(result.raster.owners,d.source.width,d.source.height),'see-through-refined-ownership.png','선택 영역만 SAM 세분화')).id
+  logEvent('see-through-refine',{outcome:'ok',stats:{parts:result.plan.parts.length,outputCount:result.added.length,unassignedPixels:result.counts[0]}})
+  return prepareOriginalDraft(p,d.source,result.plan,{phase:'cut',visiblePlan:result.plan,includeBase:false,sam:audit},true,result.raster,owners,undefined,signal)
+ })
+}
+export function seeThroughDepthBytes(id:string,job:string){
+ const draft=lookup(id,job),asset=draft.anchored?.sam?.depthAsset
+ if(!asset||draft.anchored?.sam?.kind!=='see-through')throw new Problem('See-through 깊이 지도가 없습니다.')
+ return bytes(id,asset)
 }
 export async function prepareAnchoredOcclusion(p:Project,input:unknown){
   const q=z.strictObject({id:uid,revision:z.int().nonnegative(),job:uid,order:z.unknown(),confirmed:z.literal(true),samReviewed:z.literal(true).optional()}).parse(input)
