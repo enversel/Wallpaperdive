@@ -20,8 +20,8 @@ async function frame(data:Buffer,b:{x:number;y:number;width:number;height:number
  return sharp(resized).extend({left,right:1024-w-left,top,bottom:1024-h-top-h+h,background:'#00000000'}).png().toBuffer()
 }
 const plan={parts:[{id:'hair',name:'Bangs',role:'front_hair',side:'center',region:[.25,.2,.75,.4]},{id:'face',name:'Face',role:'face',side:'center',region:[.3,.2,.7,.8]}]}
-const cut=await frame(await png(hair),{x:9,y:4,width:82,height:52})
-const restored=await frame(await png(face),{x:9,y:4,width:82,height:52})
+const cut=await frame(await png(hair),{x:0,y:0,width:100,height:68})
+const restored=await frame(await png(face),{x:0,y:0,width:100,height:68})
 installCli(dir, `const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert'),send=x=>console.log(JSON.stringify(x))
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
@@ -42,7 +42,7 @@ else if(args[0]==='app-server'){
   if(text.includes('DDAY CUTOUT')||text.includes('DDAY REVEAL')){
    const fill=text.includes('DDAY REVEAL')
    assert(text.includes('ACTUAL REMAINING ART'))
-   assert(p.input.length===(fill?4:2))
+   assert(p.input.length===(fill?5:3))
    fs.appendFileSync(require('node:path').join(${JSON.stringify(dir)},'requests.log'),(fill?'fill':'cut')+'\\n')
    const item={id:'image',type:'imageGeneration',status:'completed',result:fill?'${restored.toString('base64')}':'${cut.toString('base64')}'}
    event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
@@ -84,6 +84,10 @@ try{
  await target('dday-generate').click();await target('dday-approve').waitFor()
  await dialog.getByRole('button',{name:'분리 후 남은 그림'}).click()
  if(!agentMode){
+  await dialog.getByRole('button',{name:'후보 거절 · 저장된 후보 유지'}).click()
+  await dialog.getByRole('button',{name:'이 후보 다시 검수'}).click()
+  await target('dday-approve').waitFor()
+  assert.deepEqual(readFileSync(join(dir,'requests.log'),'utf8').trim().split(/\n/),['cut'])
   await dialog.getByLabel('마스크 X 보정(px)').fill('1');assert(await target('dday-approve').isDisabled());await dialog.getByRole('button',{name:'마스크 수정 미리보기 적용'}).click();await target('dday-approve').waitFor();await dialog.getByLabel('마스크 X 보정(px)').fill('0');await dialog.getByRole('button',{name:'마스크 수정 미리보기 적용'}).click();await target('dday-approve').waitFor()
  }
  await target('dday-approve').click();await dialog.getByText(/가림 뒤 허용된 가림 영역|가림 영역 .*픽셀 복원/).waitFor()
@@ -95,6 +99,12 @@ try{
  const firstBytes=getLayerImageData(first)!.data
  assert(read().children?.find(v=>v.name?.startsWith('[WD:dday_hole]'))?.hidden)
  if(!agentMode){
+  await dialog.getByRole('button',{name:'현재 앞 파츠 분리 되돌리기 · 마스크 수정'}).click()
+  await target('dday-approve').waitFor()
+  assert(read().children?.every(v=>!v.name?.includes('[WD:hair]')))
+  assert.deepEqual(readFileSync(join(dir,'requests.log'),'utf8').trim().split(/\n/),['cut'])
+  await target('dday-approve').click();await dialog.getByText(/가림 영역 .*픽셀 복원/).waitFor()
+  assert.deepEqual(getLayerImageData(read().children!.find(v=>v.name==='[WD:hair] Bangs')!)!.data,firstBytes)
   await dialog.getByRole('button',{name:'Dive 닫기'}).click()
   server.kill();await once(server,'exit');server=launch();await waitServer();await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
   await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
@@ -102,6 +112,19 @@ try{
   await dialog.getByText(/가림 영역 .*픽셀 복원/).waitFor()
  }
  await target('dday-generate').click();await target('dday-approve').waitFor()
+ if(!agentMode){
+  await dialog.getByRole('button',{name:'ImageGen 실제 출력',exact:true}).click()
+  const rawView=dialog.getByRole('img',{name:'DDAY 작업 미리보기'}),rawUrl=await rawView.getAttribute('src');assert(rawUrl?.includes('/raw?'))
+  const rawResponse=await page.request.get(origin+rawUrl);assert(rawResponse.ok());assert.deepEqual(await rawResponse.body(),restored)
+  await dialog.getByLabel('복원 X 보정(px)').fill('1');assert(await target('dday-approve').isDisabled());await dialog.getByRole('button',{name:'복원 위치 수정 미리보기 적용'}).click();await target('dday-approve').waitFor()
+  await dialog.getByRole('button',{name:'Dive 닫기'}).click();server.kill();await once(server,'exit');server=launch();await waitServer();await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
+  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-entry').click()
+  await target('dday-approve').waitFor()
+  assert.equal(await dialog.getByLabel('복원 X 보정(px)').inputValue(),'1')
+  await dialog.getByRole('button',{name:'보정 없음으로 초기화'}).click()
+  await target('dday-approve').waitFor()
+  assert.deepEqual(readFileSync(join(dir,'requests.log'),'utf8').trim().split(/\n/),['cut','fill'])
+ }
  await target('dday-approve').click();await target('dday-final').waitFor()
  await target('dday-final').click();await target('dday-attach').waitFor()
  const completed=read()
@@ -114,7 +137,7 @@ try{
  await target('rig-build').click();await target('rig-approve').waitFor();await target('rig-approve').click()
  await dialog.waitFor({state:'hidden'})
  assert.deepEqual(errors,[])
- console.log('DDAY browser: '+(agentMode?'Dive agent':'manual')+' order, ImageGen alpha extraction, same PSD hidden layers, reveal, exact pixel QA, final PSD and rig')
+ console.log('DDAY browser: '+(agentMode?'Dive agent':'manual')+' wider reference, original output, saved candidate reuse, scoped rollback, fill adjustment, same PSD, exact QA, final rig')
  }catch(e){console.error(await page.locator('body').innerText());throw e}
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

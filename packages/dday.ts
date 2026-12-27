@@ -7,6 +7,7 @@ export const ddayTarget=z.strictObject({
  name:z.string().trim().min(1).max(80),role:z.enum(decompositionRoles),side:z.enum(['center','left','right']),
  // Bounding hint only, never a cutting polygon.
  region:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid region'),
+ contextRegion:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid context region').optional(),
 })
 export const ddayPlan=z.strictObject({parts:z.array(ddayTarget).min(2).max(64)}).refine(v=>new Set(v.parts.map(p=>p.id)).size===v.parts.length,'Duplicate layer ID')
 export type DdayPlan=z.infer<typeof ddayPlan>
@@ -95,4 +96,14 @@ export function applyMaskStrokes(mask:Uint8Array,w:number,h:number,strokes:{x:nu
  const out=mask.slice()
  for(const {x,y,radius,add} of strokes)for(let py=Math.max(0,Math.floor(y-radius));py<=Math.min(h-1,Math.ceil(y+radius));py++)for(let px=Math.max(0,Math.floor(x-radius));px<=Math.min(w-1,Math.ceil(x+radius));px++)if((px-x)**2+(py-y)**2<=radius**2)out[py*w+px]=add?255:0
  return out
+}
+
+/** Scoped undo while the most recent cut is awaiting its hidden fill. The
+ * already approved earlier layers never change; neutral pixels remain exact. */
+export function undoLatestDdayCut(s:DdayState):DdayState{
+ if(s.phase!=='fill'||!s.layers.length||s.layers.at(-1)!.id!==s.plan.parts[s.index].id)throw Error('DDAY · 가림 복원 승인 전 현재 분리만 되돌릴 수 있습니다.')
+ const work=new Uint8Array(s.work),raw=fullPart(s.layers.at(-1)!,s.width,s.height)
+ for(let i=0;i<s.width*s.height;i++)if(raw[i*4+3]){if(work[i*4+3])throw Error('DDAY · 분리 복구 픽셀 충돌');work.set(pixel(raw,i),i*4)}
+ const next:DdayState={...s,work,layers:s.layers.slice(0,-1),hole:new Uint8Array(s.hole.length),phase:'cut',version:s.version+1}
+ ddayQa(next);return next
 }

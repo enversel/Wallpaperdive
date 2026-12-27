@@ -11,7 +11,7 @@ type Stroke={x:number;y:number;radius:number;add:boolean}
 export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studio;a:Asset;initialBrief:string;agent:boolean;back:()=>void;close:()=>void;attach:(blob:Blob,ref:{id:string;revision:number},signal:AbortSignal)=>Promise<void>}){
  const [state,setState]=useState<DdayView|null>(null),[ready,setReady]=useState(false),[busy,work]=useState(''),[error,fail]=useState('')
  const [brief,setBrief]=useState(initialBrief),[maxParts,setMaxParts]=useState(2),[planText,setPlanText]=useState(''),[showPlan,setShowPlan]=useState(false),[newCopy,setNewCopy]=useState(false)
- const [view,setView]=useState('work'),[threshold,setThreshold]=useState(128),[dx,setDx]=useState(0),[dy,setDy]=useState(0),[strokes,setStrokes]=useState<Stroke[]>([]),[brush,setBrush]=useState(8),[add,setAdd]=useState(true)
+ const [view,setView]=useState('work'),[zoom,setZoom]=useState(true),[threshold,setThreshold]=useState(128),[dx,setDx]=useState(0),[dy,setDy]=useState(0),[strokes,setStrokes]=useState<Stroke[]>([]),[brush,setBrush]=useState(8),[add,setAdd]=useState(true)
  const controller=useRef<AbortController|null>(null),strokePointer=useRef<number|null>(null),lastStroke=useRef<Stroke|null>(null)
  const base=useRef(s.data.current)
  const codex=s.providerInfo?.providers.find(p=>p.id==='codex'),image=s.providerInfo?.imageProviders.find(p=>p.id==='codex')
@@ -19,8 +19,8 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studi
  const effort=s.provider==='codex'?s.effort:codex?.models.find(m=>m.model===model)?.defaultReasoningEffort??''
  const canUse=!!codex?.ready&&codex.capabilities.imageInput==='ready'&&!!image?.ready&&image.capabilities.referenceImageEdit==='ready'
  const c=state?.candidate
- const dirty=!!c&&c.mode==='cut'&&(threshold!==c.threshold||dx!==c.dx||dy!==c.dy||JSON.stringify(strokes)!==JSON.stringify(c.strokes))
- function update(v:DdayView|null){setState(v);if(v){setPlanText(JSON.stringify(v.plan,null,2));setThreshold(v.candidate?.threshold??128);setDx(v.candidate?.dx??0);setDy(v.candidate?.dy??0);setStrokes(v.candidate?.strokes??[])}}
+ const dirty=!!c&&(dx!==c.dx||dy!==c.dy||c.mode==='cut'&&(threshold!==c.threshold||JSON.stringify(strokes)!==JSON.stringify(c.strokes)))
+ function update(v:DdayView|null){setState(v);if(v){setPlanText(JSON.stringify(v.plan,null,2));setThreshold(v.candidate?.threshold??128);setDx(v.candidate?.dx??0);setDy(v.candidate?.dy??0);setStrokes(v.candidate?.strokes??[]);if(v.warning)fail(v.warning)}}
  async function run(label:string,fn:(ref:{id:string;revision:number},signal:AbortSignal)=>Promise<void>){
   if(controller.current)return
   const ctrl=new AbortController();controller.current=ctrl;work(label);fail('')
@@ -45,15 +45,22 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studi
  }
  function generate(){
   if(!state||!canUse||!confirm('Codex ImageGen에 현재 남은 픽셀과 참조 프레임을 전송하여 이미지 한 장을 요청합니다. 계정 사용량이 발생할 수 있습니다.'))return
-  void run(state.phase==='cut'?'ImageGen · 현재 앞 파츠 누끼':'ImageGen · 가림 뒤 그림 복원',async(ref,signal)=>{const v=await json('candidate',{...stamp(ref),provider:'codex',model,effort,brief:brief.slice(0,2000),confirmed:true},signal);update(v);setView(v.phase==='cut'?'cut':'restored')})
+  void run(state.phase==='cut'?'ImageGen · 현재 앞 파츠 누끼':'ImageGen · 가림 뒤 그림 복원',async(ref,signal)=>{const v=await json('candidate',{...stamp(ref),provider:'codex',model,effort,brief:brief.slice(0,2000),confirmed:true},signal);update(v);setView(v.candidate?(v.phase==='cut'?'cut':'restored'):'work');setZoom(true)})
  }
- function adjust(){if(!c)return
-  void run('원본 좌표 마스크 미리보기 수정',async(ref,signal)=>{update(await json('adjust',{...stamp(ref),candidate:c.id,threshold,dx,dy,strokes},signal));setView('mask')})
+ function adjust(suggestion?:{dx:number;dy:number}){
+  if(!c)return
+  const x=suggestion?.dx??dx,y=suggestion?.dy??dy
+  void run('후보만 CPU 좌표 보정 · 미리보기',async(ref,signal)=>{update(await json('adjust',{...stamp(ref),candidate:c.id,threshold,dx:x,dy:y,strokes},signal));setView(c.mode==='cut'?'mask':'restored');setZoom(true)})
+ }
+ function reuse(id:string){void run('저장된 ImageGen 후보 다시 열기',async(ref,signal)=>{const v=await json('reuse',{...stamp(ref),rawId:id,confirmed:true},signal);update(v);setView(v.phase==='cut'?'cut':'restored');setZoom(true)})}
+ function removeCandidate(id:string){if(!confirm('이 거절 후보의 저장 이미지와 후보 정보만 삭제할까요? 승인된 PSD는 그대로 유지됩니다.'))return;void run('거절 후보 삭제',async(ref,signal)=>{update(await json('delete-candidate',{...stamp(ref),rawId:id,confirmed:true},signal));setView('work')})}
+ function undoCut(){if(!state||state.phase!=='fill'||!confirm('현재 앞 레이어의 분리만 되돌려 마스크를 편집할까요? 기존 PSD와 생성 후보는 이전 단계 사본으로 보존되고 다른 확정 레이어는 그대로 유지됩니다.'))return
+  void run('현재 분리 마스크 복구',async(ref,signal)=>{update(await json('undo-cut',{...stamp(ref),confirmed:true},signal));setView('mask');setZoom(true)})
  }
  function decide(accept:boolean,extra?:'final'|'empty'){
   if(!state||(!c&&!extra)||dirty&&accept&&!extra)return
-  if(accept&&!confirm(extra==='final'?'남아 있는 모든 픽셀을 마지막 레이어로 확정하고 모든 레이어를 표시할까요?':extra==='empty'?'가려졌던 부분에 실제로 다른 그림이 없는 경우에만 선택하세요. 해당 부분을 투명하게 유지할까요?':state.phase==='cut'?'이 실제 픽셀 마스크를 확정하고 앞 레이어를 같은 좌표에 저장한 뒤 숨길까요?':'표시된 허용 영역에만 복원 픽셀을 합성하고 저장할까요?'))return
-  void run(accept?'같은 PSD에 원자적 저장':'후보 거절',async(ref,signal)=>{const v=await json('decide',{...stamp(ref),confirmed:true,accept,...(extra?{[extra]:true}:{candidate:c!.id})},signal);update(v);setView(v.phase==='done'?'composite':'work')})
+  if(accept&&!confirm(extra==='final'?'남아 있는 모든 픽셀을 마지막 레이어로 확정하고 모든 레이어를 표시할까요?':extra==='empty'?'가려졌던 부분에 실제로 다른 그림이 없는 경우에만 선택하세요. 해당 부분을 투명하게 유지할까요?':state.phase==='cut'?'정합 전후와 남은 그림을 직접 검수한 실제 픽셀 마스크를 확정하고 앞 레이어를 같은 좌표에 저장한 뒤 숨길까요?':'정합 전후의 경계를 직접 검수했습니까? 표시된 허용 영역에만 복원 픽셀을 합성하고 저장할까요?'))return
+  void run(accept?'같은 PSD에 원자적 저장':'후보 거절',async(ref,signal)=>{const v=await json('decide',{...stamp(ref),confirmed:true,accept,...(extra?{[extra]:true}:{candidate:c!.id,reviewedRegistration:accept?true:undefined})},signal);update(v);setView(v.phase==='done'?'composite':'work')})
  }
  function exportPsd(attachNow=false){
   if(!state)return
@@ -65,13 +72,17 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studi
    const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=a.name.replace(/\.[^.]+$/,'')+(state.phase==='done'?'-DDAY.psd':'-DDAY-incomplete.psd');link.click();setTimeout(()=>URL.revokeObjectURL(url),10000)
   })
  }
- const url=(kind:string)=>state?'/dday-image/'+s.p.id+'/'+a.id+'/'+state.job+'/'+kind+'?v='+state.version+(c?'&candidate='+c.id:''):''
- const source=locationOf(s.p,a.id),selectedView=state&&view!=='original'?url(view):source
+ const useZoom=!!state&&state.phase!=='done'&&zoom&&view!=='composite'&&!view.startsWith('layer-')&&!view.startsWith('hide-'),region=useZoom?(c?.region??state?.context):undefined
+ const url=(kind:string,localZoom=useZoom)=>state?'/dday-image/'+s.p.id+'/'+a.id+'/'+state.job+'/'+kind+'?v='+state.version+(c?'&candidate='+c.id:'')+(localZoom&&kind!=='mask'&&kind!=='raw'&&!kind.startsWith('saved-')?'&zoom=1':''):''
+ const source=locationOf(s.p,a.id),selectedView=state&&view!=='original'?url(view):useZoom?url('original'):source
+ const refPreview=useZoom&&region?url('work'):source
+ const brushBox=region??{x:0,y:0,width:a.width,height:a.height}
+ const reg=c?.registration
  const current=state?.plan.parts[state.index],canFinal=state?.phase==='cut'&&state.index===state.plan.parts.length-1
  const display=state&&!newCopy
  function paint(e:React.PointerEvent<SVGSVGElement>,start=false){
   if(!c||c.mode!=='cut'||view!=='mask'||busy||!start&&strokePointer.current!==e.pointerId)return
-  const r=e.currentTarget.getBoundingClientRect(),x=Math.max(0,Math.min(a.width-1,Math.floor((e.clientX-r.left)*a.width/r.width))),y=Math.max(0,Math.min(a.height-1,Math.floor((e.clientY-r.top)*a.height/r.height)))
+  const r=e.currentTarget.getBoundingClientRect(),x=Math.max(0,Math.min(a.width-1,Math.floor(brushBox.x+(e.clientX-r.left)*brushBox.width/r.width))),y=Math.max(0,Math.min(a.height-1,Math.floor(brushBox.y+(e.clientY-r.top)*brushBox.height/r.height)))
   if(start){strokePointer.current=e.pointerId;e.currentTarget.setPointerCapture(e.pointerId);lastStroke.current=null}
   const now={x,y,radius:brush,add},prev=lastStroke.current
   if(prev&&Math.hypot(prev.x-x,prev.y-y)<Math.max(1,brush/3))return
@@ -82,9 +93,9 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studi
  return <div className="shade" role="dialog" aria-label="Dive 제작 작업실"><div className="workshop dive-workshop" data-agent-dday="on" data-agent-dday-phase={display?state.phase:showPlan?'plan':'start'} data-agent-dday-candidate={c?'yes':'no'} data-agent-job={busy?'busy':'idle'}><h3><WandSparkles/>DDAY · Codex 원본 좌표 PSD<b/><small>{a.width} × {a.height}</small><Icon title="Dive 닫기" i={X} disabled={!!busy} click={close}/></h3>
  <div className="parts-grid"><section className="part-canvas">
  <div style={{display:'flex',gap:12,width:'100%',alignItems:'center',justifyContent:'center'}}>
- <figure style={{width:'47%',margin:0}}><figcaption>원본 · 좌표 기준</figcaption><img alt="DDAY 원본" src={source} style={{width:'100%',maxHeight:'66vh',objectFit:'contain'}}/></figure>
- <figure style={{width:'47%',margin:0}}><figcaption>{view==='mask'?'마스크 편집 · 초록 선택':view==='work'?'남은 그림 · 앞 레이어 숨김':view==='composite'?'모든 레이어 표시':view==='remaining'?'예상 분리 후 남는 그림':view==='cut'?'분리할 실제 원본 픽셀':view==='restored'?'허용 영역 합성 후보':view==='hole'?'분홍색 · 복원 허용 영역':'레이어 검수'}</figcaption>
- {display&&view==='mask'&&c?.mode==='cut'?<svg aria-label="DDAY 마스크 편집" viewBox={'0 0 '+a.width+' '+a.height} style={{width:'min(100%, '+a.width/a.height*66+'vh)',aspectRatio:a.width/a.height,touchAction:'none'}} onPointerDown={e=>paint(e,true)} onPointerMove={e=>paint(e)} onPointerUp={()=>{strokePointer.current=null;lastStroke.current=null}} onLostPointerCapture={()=>{strokePointer.current=null;lastStroke.current=null}}><image href={selectedView} width={a.width} height={a.height}/>{strokes.slice(c.strokes.length).map((v,i)=><circle key={i} cx={v.x} cy={v.y} r={v.radius} fill={v.add?'#56e6c4':'#ff6080'} fillOpacity=".65"/>)}</svg>:<img alt="DDAY 작업 미리보기" src={display?selectedView:source} style={{width:'100%',maxHeight:'66vh',objectFit:'contain'}}/>}
+ <figure style={{width:'47%',margin:0}}><figcaption>{useZoom?'실제 남은 그림 · 정합 문맥 확대':'원본 · 좌표 기준'}</figcaption><img alt="DDAY 원본" src={refPreview} style={{width:'100%',maxHeight:'66vh',objectFit:'contain'}}/></figure>
+ <figure style={{width:'47%',margin:0}}><figcaption>{view==='mask'?'마스크 편집 · 초록 선택':view==='work'?'남은 그림 · 앞 레이어 숨김':view==='composite'?'모든 레이어 표시':view==='remaining'?'예상 분리 후 남는 그림':view==='cut'?'분리할 실제 원본 픽셀':view==='restored'?'허용 영역 합성 후보':view==='hole'?'분홍색 · 복원 허용 영역':view==='raw'||view.startsWith('saved-')?'ImageGen 원본 출력 · 모델 프레임':view==='generated'?'프레임 매핑 · 보정 전':view==='aligned'?'후보 좌표 보정 후':view==='overlay'?'정합 기준 영역 50% 겹쳐 보기':view==='diff'?'공통 픽셀 에지·색 차이 · 높을수록 빨강':view==='restored-before'?'정합 없이 복원 적용':'레이어 검수'}</figcaption>
+ {display&&view==='mask'&&c?.mode==='cut'?<svg aria-label="DDAY 마스크 편집" viewBox={brushBox.x+' '+brushBox.y+' '+brushBox.width+' '+brushBox.height} style={{width:'min(100%, '+brushBox.width/brushBox.height*66+'vh)',aspectRatio:brushBox.width/brushBox.height,touchAction:'none'}} onPointerDown={e=>paint(e,true)} onPointerMove={e=>paint(e)} onPointerUp={()=>{strokePointer.current=null;lastStroke.current=null}} onLostPointerCapture={()=>{strokePointer.current=null;lastStroke.current=null}}><image href={selectedView} width={a.width} height={a.height}/>{strokes.slice(c.strokes.length).map((v,i)=><circle key={i} cx={v.x} cy={v.y} r={v.radius} fill={v.add?'#56e6c4':'#ff6080'} fillOpacity=".65"/>)}</svg>:<img alt="DDAY 작업 미리보기" src={display?selectedView:source} style={{width:'100%',maxHeight:'66vh',objectFit:'contain'}}/>}
  </figure></div></section>
  <section className="part-tools"><fieldset disabled={!!busy}>
  {busy&&<p role="status">{busy} <JobElapsed active={!!busy}/><button type="button" onClick={()=>controller.current?.abort()}>취소</button></p>}
@@ -94,15 +105,20 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach}:{s:Studi
  {newCopy&&<button onClick={()=>{setNewCopy(false);setShowPlan(false)}}>기존 PSD로 돌아가기</button>}{!agent&&<button onClick={back}>제작 방식으로 돌아가기</button>}</>:<>
  <h4>{state.phase==='done'?'03　완성 PSD':'02　앞에서 뒤로 제자리 분리·복원'}</h4><p>확정 {state.layers.length}/{state.plan.parts.length}개 · 같은 PSD에 저장됨</p><p>정지 원본 RGBA 일치 {(state.match*100).toFixed(2)}% · 최대 채널 오차 {state.maxError} · 좌표 이동 없음</p>
  <div className="chips"><button onClick={()=>setView('original')}>원본</button><button onClick={()=>setView('work')}>남은 그림</button><button onClick={()=>setView('composite')}>전체 표시</button>{state.phase==='fill'&&<button onClick={()=>setView('hole')}>복원 영역</button>}</div>
+ {state.phase!=='done'&&<div className="chips"><button className={zoom?'on':''} onClick={()=>setZoom(v=>!v)}>{zoom?'전체 캔버스로 보기':'정합 영역 확대'}</button>{state.context&&<span>참조 {state.context.width}×{state.context.height}px</span>}</div>}
  <h4>레이어 표시 검수</h4>{state.layers.map(p=><div className="row" key={p.id}><span>{p.name}</span><button onClick={()=>setView('layer-'+p.id)}>독립 파츠</button><button onClick={()=>setView('hide-'+p.id)}>눈 끄기</button></div>)}
  {state.phase!=='done'&&<><p>현재: {current?.name} · {state.phase==='fill'?'이 레이어 아래 허용된 가림 영역 '+state.holePixels.toLocaleString()+'픽셀 복원':'원본 픽셀 마스크 추출'}</p><p>앞 → 뒤: {state.plan.parts.slice(state.index).map(x=>x.name).join(' → ')}</p><textarea aria-label="DDAY 보충 설명" value={brief} onChange={e=>setBrief(e.target.value)} maxLength={4000}/>
+ {state.phase==='fill'&&<button className="outline wide" onClick={undoCut}>현재 앞 파츠 분리 되돌리기 · 마스크 수정</button>}
  {state.phase==='cut'&&!c&&<><button onClick={()=>setShowPlan(v=>!v)}>남은 순서·위치 편집</button>{showPlan&&<><textarea aria-label="DDAY 순서 JSON" value={planText} onChange={e=>setPlanText(e.target.value)} rows={8}/><button onClick={replan}>남은 계획 적용</button></>}</>}
  {canFinal?<button className="primary wide" data-agent-target="dday-final" onClick={()=>decide(true,'final')}>마지막 남은 레이어 확정 · 전체 표시</button>:!c?<><button className="primary wide" data-agent-target="dday-generate" disabled={!canUse} onClick={generate}>{state.phase==='cut'?'ImageGen 누끼 후보 만들기':'ImageGen 가림 복원 후보 만들기'}</button>{state.phase==='fill'&&<button onClick={()=>decide(true,'empty')}>가림 뒤가 실제 빈 공간 · 투명 유지</button>}</>:<>
- <div className="chips"><button onClick={()=>setView('generated')}>ImageGen 실제 출력</button>{c.mode==='cut'?<><button onClick={()=>setView('cut')}>분리될 원본 픽셀</button><button onClick={()=>setView('remaining')}>분리 후 남은 그림</button><button onClick={()=>setView('mask')}>마스크 편집</button></>:<button onClick={()=>setView('restored')}>복원 적용 후보</button>}</div>
- {c.mode==='cut'&&<><p>선택 {c.selectedPixels.toLocaleString()}픽셀. 윤곽이 밀렸다면 마스크만 수정합니다. 확정 레이어는 움직이지 않습니다.</p><label className="row">알파 기준<input type="number" min={1} max={255} value={threshold} onChange={e=>setThreshold(Math.max(1,Math.min(255,Number(e.target.value)||1)))}/></label><label className="row">마스크 X 보정(px)<input type="number" min={-256} max={256} value={dx} onChange={e=>setDx(Math.max(-256,Math.min(256,Math.round(Number(e.target.value)||0))))}/></label><label className="row">마스크 Y 보정(px)<input type="number" min={-256} max={256} value={dy} onChange={e=>setDy(Math.max(-256,Math.min(256,Math.round(Number(e.target.value)||0))))}/></label>
- <label className="row">브러시 반경<input type="number" min={1} max={256} value={brush} onChange={e=>setBrush(Math.max(1,Math.min(256,Number(e.target.value)||1)))}/></label><div className="chips"><button className={add?'on':''} onClick={()=>{setAdd(true);setView('mask')}}>추가</button><button className={!add?'on':''} onClick={()=>{setAdd(false);setView('mask')}}>제외</button><button onClick={()=>setStrokes([])}>브러시 초기화</button></div><button onClick={adjust}>마스크 수정 미리보기 적용</button>{dirty&&<p>변경 사항을 미리보기에 적용해야 승인할 수 있습니다.</p>}</>}
- <button className="primary wide" data-agent-target="dday-approve" disabled={dirty||c.mode==='cut'&&!c.selectedPixels} onClick={()=>decide(true)}>{c.mode==='cut'?'원본 픽셀 분리 승인 · 레이어 숨김':'복원 승인 · 다음 파츠로'}</button><button onClick={()=>decide(false)}>후보 거절 · 다시 생성</button></>}
+ <div className="chips"><button onClick={()=>setView('raw')}>ImageGen 실제 출력</button><button onClick={()=>setView('generated')}>프레임 매핑 · 보정 전</button><button onClick={()=>setView('aligned')}>정합 보정 후보</button><button onClick={()=>setView('overlay')}>겹쳐 보기</button><button onClick={()=>setView('diff')}>차이 보기</button>{c.mode==='cut'?<><button onClick={()=>setView('cut')}>분리될 원본 픽셀</button><button onClick={()=>setView('remaining')}>분리 후 남은 그림</button><button onClick={()=>setView('mask')}>마스크 편집</button></>:<><button onClick={()=>setView('restored-before')}>보정 전 복원</button><button onClick={()=>setView('restored')}>복원 적용 후보</button></>}</div>
+ {reg&&<><p>CPU 정합: {reg.status==='confident'?'이동 제안 있음':reg.status==='identity'?'기준 위치와 일치':reg.status==='insufficient'?'기준 특징 부족':'신뢰도 불충분 · 수동 검수'} · 기준점 {reg.anchors}개 / {reg.cells}구역 · 오차 {reg.before.toFixed(3)} → {reg.after.toFixed(3)} (낮을수록 좋음)</p><p>제안 X {reg.dx}px / Y {reg.dy}px · 원본 위치는 움직이지 않음</p>{reg.status==='confident'&&<button className="primary wide" onClick={()=>adjust({dx:reg.dx,dy:reg.dy})}>수치 정합 제안 적용 · 미리보기</button>}</>}
+ {c.mode==='cut'&&<><p>선택 {c.selectedPixels.toLocaleString()}픽셀. 윤곽이 밀렸다면 마스크만 수정합니다. 확정 레이어는 움직이지 않습니다.</p><label className="row">알파 기준<input type="number" min={1} max={255} value={threshold} onChange={e=>setThreshold(Math.max(1,Math.min(255,Number(e.target.value)||1)))}/></label>
+ <label className="row">브러시 반경<input type="number" min={1} max={256} value={brush} onChange={e=>setBrush(Math.max(1,Math.min(256,Number(e.target.value)||1)))}/></label><div className="chips"><button className={add?'on':''} onClick={()=>{setAdd(true);setView('mask')}}>추가</button><button className={!add?'on':''} onClick={()=>{setAdd(false);setView('mask')}}>제외</button><button onClick={()=>setStrokes([])}>브러시 초기화</button></div></>}
+ <label className="row">{c.mode==='cut'?'마스크 X 보정(px)':'복원 X 보정(px)'}<input type="number" min={-256} max={256} value={dx} onChange={e=>setDx(Math.max(-256,Math.min(256,Math.round(Number(e.target.value)||0))))}/></label><label className="row">{c.mode==='cut'?'마스크 Y 보정(px)':'복원 Y 보정(px)'}<input type="number" min={-256} max={256} value={dy} onChange={e=>setDy(Math.max(-256,Math.min(256,Math.round(Number(e.target.value)||0))))}/></label><button onClick={()=>adjust()}>{c.mode==='cut'?'마스크 수정 미리보기 적용':'복원 위치 수정 미리보기 적용'}</button><button onClick={()=>adjust({dx:0,dy:0})}>보정 없음으로 초기화</button>{dirty&&<p>변경 사항을 미리보기에 적용해야 승인할 수 있습니다.</p>}
+ <button className="primary wide" data-agent-target="dday-approve" disabled={dirty||c.mode==='cut'&&!c.selectedPixels} onClick={()=>decide(true)}>{c.mode==='cut'?'원본 픽셀 분리 승인 · 레이어 숨김':'복원 승인 · 다음 파츠로'}</button><button onClick={()=>decide(false)}>후보 거절 · 저장된 후보 유지</button></>}
  </>}
+ {state.history.length>0&&<details open={!c}><summary>저장된 후보 {state.history.length}개 (재요청 없음)</summary>{state.history.map((r,i)=><div key={r.id}><p>후보 {i+1} · {r.active?'현재 검수':r.valid?'복구 가능':'프레임 오류 출력 보존'} {r.reason}</p><div className="chips"><button onClick={()=>setView('saved-'+r.id)}>실제 출력</button><a className="outline" href={url('saved-'+r.id,false)} download={'DDAY-candidate-'+(i+1)+'.png'}>PNG 저장</a>{!r.active&&r.valid&&<button onClick={()=>reuse(r.id)}>이 후보 다시 검수</button>}{!r.active&&<button onClick={()=>removeCandidate(r.id)}>후보 삭제</button>}</div></div>)}</details>}
  <button className="outline wide" onClick={()=>exportPsd()}>{state.phase==='done'?'완성 PSD 다운로드':'작업 PSD 사본 다운로드 (미완성)'}</button>{state.phase==='done'&&<button className="primary wide" data-agent-target="dday-attach" onClick={()=>exportPsd(true)}>완성 PSD 첨부 · 리깅으로</button>}<button onClick={()=>{setNewCopy(true);setShowPlan(false);setPlanText('')}}>새 PSD 작업 사본 만들기</button>
  </>}
  </fieldset>{error&&<p className="warn" role="alert">{error}</p>}{busy&&<button data-agent-cancel onClick={()=>controller.current?.abort()}>현재 요청 취소</button>}</section></div></div></div>

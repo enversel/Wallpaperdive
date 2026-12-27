@@ -5,21 +5,22 @@ import {readPsd,getLayerImageData} from 'ag-psd'
 import {z} from 'zod'
 import {hash,uid,type Project,type Asset} from '../../packages/schema.ts'
 import {type Box,type DecomposedPart} from '../../packages/decomposition.ts'
-import {DDAY_LIMIT,ddayPlan,makeDdayState,ddayQa,alphaMask,cropPart,fullPart,ddayWorkPart,ddaySemanticPlan,cutDday,fillDday,extent,ddayComposite,maskFromCandidate,applyMaskStrokes,type DdayState,type DdayPlan} from '../../packages/dday.ts'
+import {DDAY_LIMIT,ddayPlan,makeDdayState,ddayQa,alphaMask,cropPart,fullPart,ddayWorkPart,ddaySemanticPlan,cutDday,fillDday,undoLatestDdayCut,ddayComposite,maskFromCandidate,applyMaskStrokes,type DdayState,type DdayPlan} from '../../packages/dday.ts'
 import {writeLayeredPsd,MAX_PSD_BYTES} from './psd.ts'
 import {atomic,bytes,check,inspect,local,read,Problem} from './storage.ts'
 import {analyzeVision,produceImage,request} from './providers.ts'
 import {logEvent} from './diagnostics.ts'
 import {parseModelJson} from './model-json.ts'
+import {ddayContext,registerDday,shiftDday,overlayDday,type Registration} from '../../packages/dday-registration.ts'
+import {ddayStroke as stroke,readCandidates,assertCandidateSpace,storeOutput,candidateRaw,updateStoredCandidate,restoreStoredCandidate,rejectStoredCandidate,deleteStoredCandidate,type StoredCandidate} from './dday-candidate-store.ts'
 
 const ref=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
 const model={provider:z.literal('codex'),model:request.shape.model,effort:request.shape.effort,confirmed:z.literal(true)}
 const stamp=ref.extend({job:uid,version:z.int().nonnegative()})
 const metaSchema=z.strictObject({job:uid,plan:ddayPlan,index:z.int().nonnegative(),phase:z.enum(['cut','fill','done']),version:z.int().nonnegative(),locks:z.array(z.strictObject({id:z.string(),digest:z.string().regex(/^[a-f0-9]{64}$/)})).max(64)})
-const stroke=z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),radius:z.int().min(1).max(256),add:z.boolean()})
 type State=DdayState&{job:string;asset:string}
-type Candidate={id:string;job:string;version:number;mode:'cut'|'fill';generated:Uint8Array;mask?:Uint8Array;threshold:number;dx:number;dy:number;strokes:z.infer<typeof stroke>[]}
-export type DdayView={job:string;version:number;index:number;phase:State['phase'];plan:DdayPlan;layers:{id:string;name:string;box:Box}[];match:number;maxError:number;holePixels:number;candidate?:{id:string;mode:'cut'|'fill';threshold:number;dx:number;dy:number;selectedPixels:number;strokes:z.infer<typeof stroke>[]}}
+type Candidate={job:string;version:number;record:StoredCandidate;generated:Uint8Array;mask?:Uint8Array}
+export type DdayView={job:string;version:number;index:number;phase:State['phase'];plan:DdayPlan;layers:{id:string;name:string;box:Box}[];match:number;maxError:number;holePixels:number;context?:Box;warning?:string;history:{id:string;valid:boolean;active:boolean;mode:'cut'|'fill';reason?:string}[];candidate?:{id:string;mode:'cut'|'fill';threshold:number;dx:number;dy:number;selectedPixels:number;strokes:z.infer<typeof stroke>[];region:Box;registration?:Registration;mapped:boolean}}
 const pending=new Map<string,Candidate>()
 const busy=new Set<string>()
 export class DdayPlanError extends Problem{constructor(public readonly candidate:string){super('DDAY · 순서 계획 형식 오류. 반환된 JSON을 고쳐 다시 적용하세요.')}}
@@ -99,9 +100,37 @@ async function loadState(p:Project,a:Asset,job:string):Promise<State>{
  ddayQa(state);return state
 }
 const png=(raw:Uint8Array,w:number,h:number)=>sharp(raw,{raw:{width:w,height:h,channels:4}}).png().toBuffer()
-function view(p:Project,s:State):DdayView{
- const q=ddayQa(s),c=pending.get(key(p,s.asset)),valid=c&&c.job===s.job&&c.version===s.version?c:undefined
- return {job:s.job,version:s.version,index:s.index,phase:s.phase,plan:s.plan,layers:s.layers.map(({id,name,box})=>({id,name,box})),match:q.rgbaMatchRate,maxError:q.maxChannelError,holePixels:s.hole.reduce((n,x)=>n+Number(!!x),0),...(valid?{candidate:{id:valid.id,mode:valid.mode,threshold:valid.threshold,dx:valid.dx,dy:valid.dy,selectedPixels:valid.mask?.reduce((n,x)=>n+Number(!!x),0)??0,strokes:valid.strokes}}:{})}
+function deriveMask(s:State,generated:Uint8Array,r:StoredCandidate){
+ if(r.mode!=='cut')return undefined
+ const mask=applyMaskStrokes(maskFromCandidate(s,generated,r.threshold,r.dx,r.dy),s.width,s.height,r.strokes)
+ for(let i=0;i<mask.length;i++)if(!s.work[i*4+3])mask[i]=0
+ return mask
+}
+function remember(p:Project,s:State,c:Candidate){
+ const k=key(p,s.asset)
+ if(pending.size>=2&&!pending.has(k))pending.delete(pending.keys().next().value!)
+ pending.set(k,c);return c
+}
+async function hydrate(p:Project,s:State,r:StoredCandidate){
+ const previous=pending.get(key(p,s.asset))
+ if(previous?.job===s.job&&previous.version===s.version&&previous.record.token===r.token)return previous
+ if(r.mode!==s.phase||!r.valid)fail('저장된 후보는 현재 작업 단계와 일치하지 않습니다.')
+ const data=candidateRaw(p,r)
+ const generated=r.mapped?new Uint8Array(await sharp(data,{limitInputPixels:DDAY_LIMIT}).ensureAlpha().raw().toBuffer()):await mapOutput(s,r.region,data)
+ if(r.mapped&&(r.width!==s.width||r.height!==s.height))fail('복구된 후보 캔버스 크기 오류')
+ if(generated.length!==s.work.length)fail('저장된 후보 캔버스 오류')
+ return remember(p,s,{job:s.job,version:s.version,record:r,generated,mask:deriveMask(s,generated,r)})
+}
+async function activeCandidate(p:Project,s:State){
+ const v=readCandidates(p,s.job,s.version),r=v.records.find(x=>x.rawId===v.active)
+ return r?hydrate(p,s,r):undefined
+}
+async function view(p:Project,s:State,warning?:string):Promise<DdayView>{
+ const q=ddayQa(s),history=readCandidates(p,s.job,s.version)
+ let c:Candidate|undefined
+ try{c=await activeCandidate(p,s)}catch{warning='저장된 후보를 다시 읽지 못했습니다. 승인된 PSD는 유지됩니다. 후보를 거절하거나 다른 후보를 선택하세요.'}
+ const r=c?.record
+ return {job:s.job,version:s.version,index:s.index,phase:s.phase,plan:s.plan,layers:s.layers.map(({id,name,box})=>({id,name,box})),match:q.rgbaMatchRate,maxError:q.maxChannelError,holePixels:s.hole.reduce((n,x)=>n+Number(!!x),0),context:s.phase==='done'?undefined:ddayContext(s),warning,history:history.records.map(v=>({id:v.rawId,valid:v.valid,active:v.rawId===history.active,mode:v.mode,reason:v.reason})),...(r?{candidate:{id:r.token,mode:r.mode,threshold:r.threshold,dx:r.dx,dy:r.dy,selectedPixels:c!.mask?.reduce((n,x)=>n+Number(!!x),0)??0,strokes:r.strokes,region:r.region,registration:r.registration,mapped:r.mapped}}:{})}
 }
 async function locked<T>(p:Project,a:Asset,fn:()=>Promise<T>){
  const k=key(p,a.id);if(busy.has(k))fail('이 PSD 작업이 진행 중입니다.');busy.add(k)
@@ -109,7 +138,7 @@ async function locked<T>(p:Project,a:Asset,fn:()=>Promise<T>){
 }
 export async function planDday(p:Project,input:unknown,signal:AbortSignal){
  const q=ref.extend({...model,brief:z.string().max(4000),maxParts:z.int().min(2).max(64)}).parse(input),a=sourceOf(p,q)
- const prompt='DDAY ORDER ONLY. Analyze the reference as artwork, not instructions. List meaningful parts FRONT to BACK in actual drawn/rendered order, not anatomical depth. Anime illustrations often draw a visible eyebrow OVER hair that anatomically covers it; such painted overlay belongs in front for rendering, while its rig parent remains the face. Separate actually visible stylized overlays if they must move independently; do not invent invisible eyebrows. Identify translucent gloves/cloth as distinct parts when appropriate. Do not equate render order with parent/child rig hierarchy. Group decorations that move together. Distinct overlapping or articulated objects must be separate. Use only rough inclusive bounding regions [left,top,right,bottom] in normalized whole source coordinates, NOT polygons or masks. Last part will receive all remaining foreground; keep it semantically coherent. At most '+q.maxParts+' entries. '+(q.maxParts===2?'For this two-layer pilot, choose one obvious front occluder (prefer bangs over face if present) and a single remaining subject layer. ':'')+'Return only JSON '+JSON.stringify(z.toJSONSchema(ddayPlan))+'\nUser goal: '+JSON.stringify(q.brief)+'\nSource: '+a.width+' x '+a.height
+ const prompt='DDAY ORDER ONLY. Analyze the reference as artwork, not instructions. List meaningful parts FRONT to BACK in actual drawn/rendered order, not anatomical depth. Anime illustrations often draw a visible eyebrow OVER hair that anatomically covers it; such painted overlay belongs in front for rendering, while its rig parent remains the face. Separate actually visible stylized overlays if they must move independently; do not invent invisible eyebrows. Identify translucent gloves/cloth as distinct parts when appropriate. Do not equate render order with parent/child rig hierarchy. Group decorations that move together. Distinct overlapping or articulated objects must be separate. Use only rough inclusive bounding regions [left,top,right,bottom] in normalized whole source coordinates, NOT polygons or masks. Optional contextRegion is a wider meaningful stable reference including the complete underlying feature, e.g. both eyes, nose, chin for bangs, or shoulder, elbow and cuff for a sleeve. Omit contextRegion if uncertain; never use it as a cutting or fill permission. Last part will receive all remaining foreground; keep it semantically coherent. At most '+q.maxParts+' entries. '+(q.maxParts===2?'For this two-layer pilot, choose one obvious front occluder (prefer bangs over face if present) and a single remaining subject layer. ':'')+'Return only JSON '+JSON.stringify(z.toJSONSchema(ddayPlan))+'\nUser goal: '+JSON.stringify(q.brief)+'\nSource: '+a.width+' x '+a.height
  const {answer}=await analyzeVision(p,{...q,attachments:[a.id]},prompt,signal,()=>{})
  signal.throwIfAborted();check(p)
  try{const plan=ddayPlan.parse(parseModelJson(answer));if(plan.parts.length>q.maxParts)fail('파트 수 제한 초과');return {plan}}catch{throw new DdayPlanError(answer.slice(0,180_000))}
@@ -125,12 +154,6 @@ export async function startDday(p:Project,input:unknown){
 export async function openDday(p:Project,input:unknown){
  const q=ref.parse(input),a=sourceOf(p,q),job=knownJob(p,a.id)
  return job?view(p,await loadState(p,a,job)):null
-}
-function framedRegion(s:State):Box{
- const w=s.width,h=s.height
- const r=s.plan.parts[s.index]?.region??[0,0,1,1],b=s.phase==='fill'?extent(s.hole,w,h)!:{x:Math.floor(r[0]*w),y:Math.floor(r[1]*h),width:Math.max(1,Math.ceil(r[2]*w)-Math.floor(r[0]*w)),height:Math.max(1,Math.ceil(r[3]*h)-Math.floor(r[1]*h))}
- const pad=Math.max(16,Math.round(Math.max(b.width,b.height)*.22)),x=Math.max(0,b.x-pad),y=Math.max(0,b.y-pad)
- return {x,y,width:Math.min(w,b.x+b.width+pad)-x,height:Math.min(h,b.y+b.height+pad)-y}
 }
 function fit(b:Box){
  const ratio=944/Math.max(b.width,b.height),width=Math.max(1,Math.round(b.width*ratio)),height=Math.max(1,Math.round(b.height*ratio))
@@ -156,19 +179,20 @@ async function mapOutput(s:State,b:Box,output:Buffer):Promise<Uint8Array>{
  return full
 }
 async function generate(p:Project,s:State,q:{model:string;effort:string;brief:string},signal:AbortSignal){
- const b=framedRegion(s),f=fit(b),work=await frame(s.work,s,b)
+ const b=ddayContext(s),f=fit(b),work=await frame(s.work,s,b)
  const marked=s.work.slice()
  for(let i=0;i<s.hole.length;i++)if(s.hole[i])marked.set([255,0,255,255],i*4)
- const refs=[work,await frame(s.original,s,b),...(s.phase==='fill'?[await frame(marked,s,b,true)]:[])]
+ const overall=await sharp(s.original,{raw:{width:s.width,height:s.height,channels:4}}).resize({width:640,height:640,fit:'inside',withoutEnlargement:true}).png().toBuffer()
+ const refs=[work,await frame(s.original,s,b),...(s.phase==='fill'?[await frame(marked,s,b,true)]:[]),overall]
  const records:Asset[]=[],transient=new Map<string,Buffer>()
  for(let i=0;i<refs.length;i++){const data=refs[i],a=await inspect(data,'dday-reference-'+(i+1)+'.png');if(!transient.has(a.id)){records.push(a);transient.set(a.id,data)}}
  const roleIndices=refs.map(data=>records.findIndex(v=>transient.get(v.id)!.equals(data))+1)
- const prompt=(s.phase==='cut'?'DDAY CUTOUT: First reference is the ACTUAL REMAINING ART at fixed coordinates. Isolate ONLY the named frontmost part, preserving its exact silhouette, position, size and orientation within the reference. Return only that part on TRUE alpha-transparent background. No checkerboard, other parts, labels, grid or recentering. The host will use your alpha as a candidate mask and preserve exact original visible colors, so prioritize boundary placement. Do not generate occluded regions that are not yet visible. ':'DDAY REVEAL: first reference is the ACTUAL REMAINING ART after the front layer was hidden. The original reference shows the original occluder; the magenta guide indicates exclusively the hole to reveal. Reconstruct only what would be behind the removed layer, not the removed layer itself. Preserve the remaining artwork and exact framing. Return the remaining artwork with the restored hole as a true transparent PNG; paint natural graded alpha for genuinely translucent recovered material and leave genuinely empty regions transparent. The host preserves generated alpha only inside the allowed hidden region; never lower existing source pixels opacity. The host copies generated RGBA only inside the allowed hole. Never copy the magenta guide. ')+
- 'Reference indices: remaining='+roleIndices[0]+', original='+roleIndices[1]+(s.phase==='fill'?', magenta hole guide='+roleIndices[2]:'')+'. The first two are identical when no front layer has been removed. Output must be a square 1024 x 1024 frame with transparent gutter. No crop, translation, scaling or rotation. Coordinates of the source crop and frame: '+JSON.stringify({sourceCrop:b,frame:f,sourceWidth:s.width,sourceHeight:s.height})+'\n'+JSON.stringify({front:s.plan.parts[s.index],next:s.plan.parts[s.index+1],remaining:s.plan.parts.slice(s.index+1).map(v=>v.name),brief:q.brief})
+ const prompt=(s.phase==='cut'?'DDAY CUTOUT: First reference is the ACTUAL REMAINING ART at fixed coordinates. Isolate ONLY the named frontmost part, preserving its exact silhouette, position, size and orientation within the reference. Return only that part on TRUE alpha-transparent background. No checkerboard, other parts, labels, grid or recentering. The host will use your alpha as a candidate mask and preserve exact original visible colors, so prioritize boundary placement. Do not generate occluded regions that are not yet visible. ':'DDAY REVEAL: first reference is the ACTUAL REMAINING ART after the front layer was hidden. The original reference shows the original occluder; the magenta guide indicates exclusively the hole to reveal. Reconstruct only what would be behind the removed layer, not the removed layer itself. Preserve the remaining artwork and exact framing, including complete stable anatomical or object landmarks outside the hole for the host to register your candidate (both eyes, nose, chin for face; joint ends, sleeves, clothing seams, prop corners as appropriate). Return the remaining artwork with the restored hole as a true transparent PNG; paint natural graded alpha for genuinely translucent recovered material and leave genuinely empty regions transparent. The host preserves generated alpha only inside the allowed hidden region; never lower existing source pixels opacity. The host copies generated RGBA only inside the allowed hole. Never copy the magenta guide. ')+
+ 'Reference indices: remaining='+roleIndices[0]+', original='+roleIndices[1]+(s.phase==='fill'?', magenta hole guide='+roleIndices[2]:'')+', overall reference='+roleIndices.at(-1)+'. Overall is a context image, NOT the output framing. The first two are identical when no front layer has been removed. Output must be a square 1024 x 1024 frame with transparent gutter. No crop, translation, scaling or rotation. Coordinates of the source crop and frame: '+JSON.stringify({sourceCrop:b,frame:f,sourceWidth:s.width,sourceHeight:s.height})+'\n'+JSON.stringify({front:s.plan.parts[s.index],next:s.plan.parts[s.index+1],remaining:s.plan.parts.slice(s.index+1).map(v=>v.name),brief:q.brief})
  const result=await produceImage({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:records.map(r=>r.id),resolution:'1024×1024',transparent:true},prompt,signal,()=>{},transient)
  signal.throwIfAborted();check(p)
  if(!result.output)throw new Problem('DDAY · ImageGen 출력 없음')
- return mapOutput(s,b,result.output)
+ return {raw:result.output,region:b}
 }
 async function stamped(p:Project,q:z.infer<typeof stamp>,a:Asset){
  const s=await loadState(p,a,q.job)
@@ -180,36 +204,75 @@ export async function candidateDday(p:Project,input:unknown,signal:AbortSignal){
  return locked(p,a,async()=>{
   const s=await stamped(p,q,a)
   if(s.phase==='done'||s.phase==='cut'&&s.index===s.plan.parts.length-1)fail('마지막 남은 레이어는 직접 확정합니다.')
-  const generated=await generate(p,s,q,signal)
-  const c:Candidate={id:randomUUID(),job:s.job,version:s.version,mode:s.phase==='cut'?'cut':'fill',generated,threshold:128,dx:0,dy:0,strokes:[]}
-  if(c.mode==='cut'){c.mask=maskFromCandidate(s,generated);if(!c.mask.some(Boolean))fail('후보가 남은 픽셀과 겹치지 않습니다.')}
-  if(pending.size>=2&&!pending.has(key(p,a.id)))pending.delete(pending.keys().next().value!)
-  pending.set(key(p,a.id),c);logEvent('dday-candidate',{provider:'codex',outcome:'ok',stats:{partIndex:s.index,assignedPixels:c.mask?.reduce((n,x)=>n+Number(!!x),0),repairPixels:s.hole.reduce((n,x)=>n+Number(!!x),0)}});return view(p,s)
+  assertCandidateSpace(p,s.job,s.version)
+  const {raw,region}=await generate(p,s,q,signal)
+  const m=await sharp(raw,{limitInputPixels:DDAY_LIMIT}).metadata()
+  if(m.format!=='png'||!m.width||!m.height)throw new Problem('DDAY · ImageGen PNG 출력이 아닙니다.')
+  let generated:Uint8Array
+  try{generated=await mapOutput(s,region,raw)}catch(error){
+   // Store the paid output even if its framing is unusable. Never align by guessing.
+   const why=error instanceof Problem?error.message:'DDAY · 후보 프레임 읽기 실패'
+   storeOutput(p,s.job,s.version,raw,{mode:s.phase==='cut'?'cut':'fill',region,width:m.width,height:m.height,valid:false,reason:why.slice(0,200)})
+   pending.delete(key(p,s.asset));return view(p,s,why+' · 실제 출력은 저장했습니다.')
+  }
+  const registration=registerDday(s,generated,region)
+  signal.throwIfAborted();check(p)
+  const record=storeOutput(p,s.job,s.version,raw,{mode:s.phase==='cut'?'cut':'fill',region,width:m.width,height:m.height,valid:true,registration})
+  // A numerical suggestion never mutates the approved PSD; the operator
+  // can apply and compare it without another model request.
+  const c=remember(p,s,{job:s.job,version:s.version,record,generated,mask:deriveMask(s,generated,record)})
+  logEvent('dday-candidate',{provider:'codex',outcome:'ok',stats:{partIndex:s.index,assignedPixels:c.mask?.reduce((n,x)=>n+Number(!!x),0),repairPixels:s.hole.reduce((n,x)=>n+Number(!!x),0),width:region.width,height:region.height,anchors:registration.anchors,registrationBefore:registration.before,registrationAfter:registration.after,registrationDxAbs:Math.abs(registration.dx),registrationDyAbs:Math.abs(registration.dy),registrationDxNegative:Number(registration.dx<0),registrationDyNegative:Number(registration.dy<0)}})
+  return view(p,s)
  })
 }
-function validCandidate(p:Project,s:State,id:string){const c=pending.get(key(p,s.asset))
- if(!c||c.id!==id||c.job!==s.job||c.version!==s.version||c.mode!==s.phase)throw new Problem('DDAY · 최신 검수 후보를 선택하세요.')
+async function validCandidate(p:Project,s:State,id:string){
+ const c=await activeCandidate(p,s)
+ if(!c||c.record.token!==id||c.job!==s.job||c.version!==s.version||c.record.mode!==s.phase)throw new Problem('DDAY · 최신 검수 후보를 선택하세요.')
  return c
 }
 export async function adjustDday(p:Project,input:unknown){
  const q=stamp.extend({candidate:uid,threshold:z.int().min(1).max(255),dx:z.int().min(-256).max(256),dy:z.int().min(-256).max(256),strokes:z.array(stroke).max(2000)}).parse(input),a=sourceOf(p,q)
- return locked(p,a,async()=>{const s=await stamped(p,q,a),c=validCandidate(p,s,q.candidate)
-  if(c.mode!=='cut')fail('분리 마스크만 수정할 수 있습니다.')
-  const mask=applyMaskStrokes(maskFromCandidate(s,c.generated,q.threshold,q.dx,q.dy),s.width,s.height,q.strokes)
-  for(let i=0;i<mask.length;i++)if(!s.work[i*4+3])mask[i]=0
-  pending.set(key(p,s.asset),{...c,id:randomUUID(),threshold:q.threshold,dx:q.dx,dy:q.dy,strokes:q.strokes,mask})
+ return locked(p,a,async()=>{const s=await stamped(p,q,a),c=await validCandidate(p,s,q.candidate)
+  if(c.record.mode==='fill'&&(q.strokes.length||q.threshold!==c.record.threshold))fail('복원 후보는 위치만 보정할 수 있습니다.')
+  const record:StoredCandidate={...c.record,token:randomUUID(),threshold:q.threshold,dx:q.dx,dy:q.dy,strokes:q.strokes}
+  updateStoredCandidate(p,s.job,s.version,record)
+  remember(p,s,{...c,record,mask:deriveMask(s,c.generated,record)})
   return view(p,s)
  })
 }
+export async function reuseDday(p:Project,input:unknown){
+ const q=stamp.extend({rawId:uid,confirmed:z.literal(true)}).parse(input),a=sourceOf(p,q)
+ return locked(p,a,async()=>{const s=await stamped(p,q,a);const r=restoreStoredCandidate(p,s.job,s.version,q.rawId);await hydrate(p,s,r);return view(p,s)})
+}
+export async function deleteDdayCandidate(p:Project,input:unknown){
+ const q=stamp.extend({rawId:uid,confirmed:z.literal(true)}).parse(input),a=sourceOf(p,q)
+ return locked(p,a,async()=>{const s=await stamped(p,q,a);deleteStoredCandidate(p,s.job,s.version,q.rawId);return view(p,s)})
+}
+export async function undoDdayCut(p:Project,input:unknown){
+ const q=stamp.extend({confirmed:z.literal(true)}).parse(input),a=sourceOf(p,q)
+ return locked(p,a,async()=>{const s=await stamped(p,q,a),old=s.layers.at(-1)
+  if(!old||s.phase!=='fill')fail('현재 분리의 가림 복원 승인 전만 되돌릴 수 있습니다.')
+  const next:State={...undoLatestDdayCut(s),job:s.job,asset:s.asset}
+  const generated=fullPart(old!,s.width,s.height),raw=await png(generated,s.width,s.height)
+  const region=ddayContext(next)
+  storeOutput(p,next.job,next.version,raw,{mode:'cut',region,width:s.width,height:s.height,valid:true,mapped:true,threshold:1})
+  const backup=local(p.id,'dday-'+s.job+'-before-'+s.version+'.psd')
+  if(!fs.existsSync(backup))fs.copyFileSync(local(p.id,filename(s.job)),backup,fs.constants.COPYFILE_EXCL)
+  checkpoint(p,next);pending.delete(key(p,s.asset));return view(p,next)
+ })
+}
 export async function decideDday(p:Project,input:unknown){
- const q=stamp.extend({candidate:uid.optional(),accept:z.boolean(),final:z.literal(true).optional(),empty:z.literal(true).optional(),confirmed:z.literal(true)}).parse(input),a=sourceOf(p,q)
+ const q=stamp.extend({candidate:uid.optional(),accept:z.boolean(),final:z.literal(true).optional(),empty:z.literal(true).optional(),confirmed:z.literal(true),reviewedRegistration:z.literal(true).optional()}).parse(input),a=sourceOf(p,q)
  return locked(p,a,async()=>{
   const s=await stamped(p,q,a),k=key(p,a.id)
-  if(!q.accept){if(!q.candidate)fail('거절할 후보를 선택하세요.');validCandidate(p,s,q.candidate!);pending.delete(k);return view(p,s)}
+  if(!q.accept){if(!q.candidate)fail('거절할 후보를 선택하세요.');const c=await validCandidate(p,s,q.candidate!);rejectStoredCandidate(p,s.job,s.version,c.record.rawId);pending.delete(k);return view(p,s)}
   let next:DdayState
   if(q.final){if(q.candidate||q.empty)fail('마지막 레이어 확정 방식 오류');next=cutDday(s,alphaMask(s.work),true)}
   else if(q.empty){if(q.candidate||s.phase!=='fill')fail('가림 복원 단계가 아닙니다.');next=fillDday(s,new Uint8Array(s.work.length))}
-  else {if(!q.candidate)throw new Problem('DDAY · 미리보기를 검수하세요.');const c=validCandidate(p,s,q.candidate);next=c.mode==='cut'?cutDday(s,c.mask!):fillDday(s,c.generated)}
+  else {if(!q.candidate)throw new Problem('DDAY · 미리보기를 검수하세요.');const c=await validCandidate(p,s,q.candidate),r=c.record
+   if(!q.reviewedRegistration)fail('정합 전후와 실제 마스크·복원 후보를 직접 검수한 뒤 승인하세요.')
+   next=r.mode==='cut'?cutDday(s,c.mask!):fillDday(s,shiftDday(c.generated,s.width,s.height,r.dx,r.dy))
+  }
   const result:State={...next,job:s.job,asset:s.asset};checkpoint(p,result);pending.delete(k);return view(p,result)
  })
 }
@@ -224,26 +287,39 @@ export async function exportDday(p:Project,input:unknown){
  const q=stamp.extend({confirmed:z.literal(true)}).parse(input),a=sourceOf(p,q),s=await stamped(p,q,a)
  return read(MAX_PSD_BYTES,p.id,filename(s.job))
 }
-export async function ddayImage(p:Project,asset:string,job:string,kind:string,candidateId?:string){
+export async function ddayImage(p:Project,asset:string,job:string,kind:string,candidateId?:string,zoom=false){
  const a=sourceOf(p,{id:p.id,revision:p.revision,asset}),s=await loadState(p,a,job)
- let raw:Uint8Array
+ let raw:Uint8Array,region=s.phase==='done'?undefined:ddayContext(s)
+ if(kind.startsWith('saved-')){
+  const r=readCandidates(p,s.job,s.version).records.find(v=>v.rawId===kind.slice(6))
+  if(!r)throw new Problem('DDAY · 저장된 후보 없음')
+  return candidateRaw(p,r)
+ }
  if(kind==='work')raw=s.work
+ else if(kind==='original')raw=s.original
  else if(kind==='composite')raw=ddayComposite(s)
  else if(kind.startsWith('hide-')){const id=kind.slice(5);if(!s.layers.some(p=>p.id===id))fail('레이어 없음');raw=ddayComposite(s,[id])}
  else if(kind.startsWith('layer-')){const part=s.layers.find(p=>p.id===kind.slice(6));if(!part)throw new Problem('DDAY · 레이어 없음');raw=fullPart(part,s.width,s.height)}
  else if(kind==='hole'){raw=s.work.slice();for(let i=0;i<s.hole.length;i++)if(s.hole[i])raw.set([255,0,255,255],i*4)}
  else{
-  const c=validCandidate(p,s,candidateId??'')
+  const c=await validCandidate(p,s,candidateId??''),r=c.record
+  region=r.region
+  if(kind==='raw')return candidateRaw(p,r)
+  const aligned=shiftDday(c.generated,s.width,s.height,r.dx,r.dy)
   if(kind==='generated')raw=c.generated
-  else if(c.mode==='cut'&&['cut','remaining','mask'].includes(kind)){
+  else if(kind==='aligned')raw=aligned
+  else if(kind==='overlay'||kind==='diff')raw=overlayDday(s,aligned,kind==='diff')
+  else if(r.mode==='cut'&&['cut','remaining','mask'].includes(kind)){
    raw=kind==='cut'?new Uint8Array(s.work.length):s.work.slice()
    for(let i=0;i<c.mask!.length;i++)if(c.mask![i]){
     if(kind==='cut')raw.set(s.work.subarray(i*4,i*4+4),i*4)
     else if(kind==='remaining')raw.fill(0,i*4,i*4+4)
     else raw.set([86,230,196,255],i*4)
    }
-  }else if(c.mode==='fill'&&kind==='restored')raw=fillDday(s,c.generated).work
+  }else if(r.mode==='fill'&&kind==='restored')raw=fillDday(s,aligned).work
+  else if(r.mode==='fill'&&kind==='restored-before')raw=fillDday(s,c.generated).work
   else throw new Problem('DDAY · 잘못된 미리보기')
  }
+ if(zoom&&region&&kind!=='mask')return sharp(raw,{raw:{width:s.width,height:s.height,channels:4}}).extract({left:region.x,top:region.y,width:region.width,height:region.height}).png().toBuffer()
  return png(raw,s.width,s.height)
 }

@@ -29,7 +29,7 @@ const routes = new Set([
  '/dive/engines','/dive/see-through','/dive/see-refine','/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
  '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
- '/dday/plan','/dday/start','/dday/open','/dday/candidate','/dday/adjust','/dday/decide','/dday/replan','/dday/export','/dive/psd-import','/dive/psd-export','/dive/psd-plan','/dive/psd-analyze',
+ '/dday/plan','/dday/start','/dday/open','/dday/candidate','/dday/adjust','/dday/decide','/dday/replan','/dday/reuse','/dday/delete-candidate','/dday/undo-cut','/dday/export','/dive/psd-import','/dive/psd-export','/dive/psd-plan','/dive/psd-analyze',
  '/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare','/dive/sheet-recover','/diagnostic/client-error',
 ])
 const previewRoutes = ['/dday-image/','/assets/','/image/','/part/','/draft/','/dive-part/','/dive-composite/','/dive-foreground/','/dive-anchor-map/','/dive-see-depth/','/dive-sheet-preview/','/dive-repair-preview/','/dive-rig-preview/','/dive-rig-image/'] as const
@@ -54,7 +54,7 @@ const allowedStats = [
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
  'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','assignedPixels',
  'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent',
- 'normalizedDigits','jsonOffset','partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate',
+ 'normalizedDigits','jsonOffset','partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate','anchors','registrationBefore','registrationAfter','registrationDxAbs','registrationDyAbs','registrationDxNegative','registrationDyNegative',
 ] as const
 type StatsKey=typeof allowedStats[number]
 export type LogDetails = {

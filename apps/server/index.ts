@@ -14,7 +14,7 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
-import {DdayPlanError,planDday,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,exportDday,ddayImage} from './dday.ts'
+import {DdayPlanError,planDday,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,reuseDday,deleteDdayCandidate,undoDdayCut,exportDday,ddayImage} from './dday.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
@@ -88,7 +88,7 @@ const server = http.createServer(async (req, res) => {
         )
       if (h.cookie?.split('; ').includes('wd=' + assetToken)) {
         const dd=route.match(/^\/dday-image\/([a-z0-9-]+)\/([a-f0-9]{64}\.[a-z]+)\/([a-z0-9-]+)\/([a-z0-9_-]+)$/i)
-        if(dd)return binary(await ddayImage(load(uid.parse(dd[1])),dd[2],dd[3],dd[4],url.searchParams.get('candidate')??undefined),'image/png')
+        if(dd)return binary(await ddayImage(load(uid.parse(dd[1])),dd[2],dd[3],dd[4],url.searchParams.get('candidate')??undefined,url.searchParams.get('zoom')==='1'),'image/png')
         const m=route.match(/^\/dive-part\/([a-z0-9-]+)\/([a-z0-9-]+)\/([\w-]+)\/(image|mask|repairMask)$/i)
         if(m){const [,id,job,key,kind]=m;return binary(decompositionBytes(id,job,key,z.enum(['image','mask','repairMask']).parse(kind)),'image/png')}
         const ownership=route.match(/^\/dive-anchor-map\/([a-z0-9-]+)\/([a-z0-9-]+)$/i)
@@ -262,6 +262,9 @@ const server = http.createServer(async (req, res) => {
     if(route==='/dday/open')return send(await openDday(p,input))
     if(route==='/dday/start')return send(await startDday(p,input))
     if(route==='/dday/adjust')return send(await adjustDday(p,input))
+    if(route==='/dday/reuse')return send(await reuseDday(p,input))
+    if(route==='/dday/delete-candidate')return send(await deleteDdayCandidate(p,input))
+    if(route==='/dday/undo-cut')return send(await undoDdayCut(p,input))
     if(route==='/dday/decide')return send(await decideDday(p,input))
     if(route==='/dday/replan')return send(await replanDday(p,input))
     if (route === '/dive/psd-plan') return send(applyPsdMetadata(p,input))
