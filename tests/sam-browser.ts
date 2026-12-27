@@ -14,6 +14,7 @@ const plan={parts:[
  {id:'body',name:'Body',role:'torso',side:'center',parentId:null,zOrder:1,points:rectangle(.3,.2,.4,.6),pivot:[.5,.4]},
  {id:'arm',name:'Arm',role:'forearm',side:'left',parentId:'body',zOrder:2,points:rectangle(.15,.42,.7,.16),pivot:[.5,.5]}
 ]}
+const initialPlan={parts:[...plan.parts,{id:'hidden_trim',name:'Hidden trim',role:'accessory',side:'center',parentId:null,zOrder:0,points:rectangle(.47,.46,.06,.06),pivot:[.5,.5]},{id:'hidden_brow',name:'Hidden brow',role:'brow',side:'center',parentId:null,zOrder:3,points:rectangle(.35,.22,.06,.02),pivot:[.38,.23]}]}
 const order={parts:[
  {id:'body',zOrder:1,parentId:null,pivot:[.5,.4],occludedBy:['arm'],repairPoints:rectangle(.3,.42,.4,.16)},
  {id:'arm',zOrder:2,parentId:'body',pivot:[.5,.5]}
@@ -23,10 +24,13 @@ const source=join(dir,'source.png'),repair=join(dir,'repair.png');writeFileSync(
 writeFileSync(repair,await sharp({create:{width:100,height:100,channels:4,background:{r:151,g:85,b:68,alpha:1}}}).png().toBuffer())
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
-writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8')),prompt=m.message.content[0].text,images=m.message.content.filter(x=>x.type==='image');let answer;if(prompt.startsWith('You are Wallpaperdive’s in-app production planner')){if(images.length!==2)throw Error('planner needs source and current canvas');if(Buffer.from(images[0].source.data,'base64').readUInt32BE(16)!==100)throw Error('wrong selected source');answer={goal:'원본 위치 유지',answer:'',steps:[{op:'rig_character',label:'고정 좌표 리깅',layer:'selected',method:'sam',brief:'보이는 팔과 몸통 원위치 보존'}]}}else if(prompt.includes('ONLY visible source segmentation')){if(images.length!==1)throw Error('visible cut references');answer={plan:${JSON.stringify({parts:[plan.parts[0],{...plan.parts[1],zOrder:1}]})}}}else if(prompt.startsWith('You are Wallpaperdive’s SAM visual correction assistant')){if(images.length!==3)throw Error('expected original, actual map and foreground');const q=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));if(!['몸통의 빠진 부분을 추가해줘','가림 분석 전에 몸통 주변을 다시 확인해줘'].includes(q.request)||q.audit.unassignedPixels<1)throw Error('correction evidence missing');q.plan.parts.find(p=>p.id==='body').samPoints=q.request.startsWith('가림')?[[.35,.25,1],[.01,.01,0],[.02,.02,0]]:[[.35,.25,1],[.01,.01,0]];answer={answer:'몸통 누락 위치를 양성 힌트로 보완합니다.',correction:{kind:'sam_plan',plan:q.plan}}}else if(prompt.startsWith('You are a second-stage occlusion')){if(images.length!==2)throw Error('order must compare actual mask map');const png=Buffer.from(images[1].source.data,'base64');if(png.readUInt32BE(16)!==100||png.readUInt32BE(20)!==100)throw Error('mask coordinate mismatch');answer=${JSON.stringify(order)}}else throw Error('unexpected fixture request');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(answer)}));}`,{mode:0o755})
+writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8')),prompt=m.message.content[0].text,images=m.message.content.filter(x=>x.type==='image');let answer;if(prompt.startsWith('You are Wallpaperdive’s in-app production planner')){if(images.length!==2)throw Error('planner needs source and current canvas');if(Buffer.from(images[0].source.data,'base64').readUInt32BE(16)!==100)throw Error('wrong selected source');answer={goal:'원본 위치 유지',answer:'',steps:[{op:'rig_character',label:'고정 좌표 리깅',layer:'selected',method:'sam',brief:'보이는 팔과 몸통 원위치 보존'}]}}else if(prompt.includes('ONLY visible source segmentation')){if(images.length!==1)throw Error('visible cut references');answer={plan:${JSON.stringify({parts:[plan.parts[0],{...plan.parts[1],zOrder:1}]})}}}else if(prompt.startsWith('You are Wallpaperdive’s SAM visual correction assistant')){const q=JSON.parse(prompt.slice(prompt.lastIndexOf('\\n')+1));if(q.request==='가려진 장식을 제외해줘'){if(images.length!==2||q.audit||q.plan.parts.length!==4||!q.error.includes('hidden_trim: 앞쪽 파트와 완전히 겹침'))throw Error('initial hint evidence missing');answer={answer:'보이지 않는 장식만 제외합니다.',correction:{kind:'sam_plan',plan:{parts:q.plan.parts.filter(p=>p.id!=='hidden_trim')}}}}else if(q.request==='가려진 눈썹도 제외해줘'){if(images.length!==2||q.audit||q.plan.parts.length!==3||!q.error.includes('hidden_brow: 원본 유효 픽셀 없음')||q.plan.parts.some(p=>p.id==='hidden_trim'))throw Error('latest failed correction not retained');answer={answer:'보이지 않는 눈썹도 제외합니다.',correction:{kind:'sam_plan',plan:{parts:q.plan.parts.filter(p=>p.id!=='hidden_brow')}}}}else{if(images.length!==3||!['몸통의 빠진 부분을 추가해줘','가림 분석 전에 몸통 주변을 다시 확인해줘'].includes(q.request)||q.audit.unassignedPixels<1)throw Error('correction evidence missing');q.plan.parts.find(p=>p.id==='body').samPoints=q.request.startsWith('가림')?[[.35,.25,1],[.01,.01,0],[.02,.02,0]]:[[.35,.25,1],[.01,.01,0]];answer={answer:'몸통 누락 위치를 양성 힌트로 보완합니다.',correction:{kind:'sam_plan',plan:q.plan}}}}else if(prompt.startsWith('You are a second-stage occlusion')){if(images.length!==2)throw Error('order must compare actual mask map');const png=Buffer.from(images[1].source.data,'base64');if(png.readUInt32BE(16)!==100||png.readUInt32BE(20)!==100)throw Error('mask coordinate mismatch');answer=${JSON.stringify(order)}}else throw Error('unexpected fixture request');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(answer)}));}`,{mode:0o755})
 const mockCwd=join(dir,'app');mkdirSync(join(mockCwd,'scripts'),{recursive:true})
 cpSync(resolve('dist'),join(mockCwd,'dist'),{recursive:true});cpSync(resolve('samples'),join(mockCwd,'samples'),{recursive:true})
 const fixtureMasks=join(mockCwd,'masks');mkdirSync(fixtureMasks)
+const hidden=Buffer.alloc(100*100);for(let y=46;y<52;y++)for(let x=47;x<53;x++)hidden[y*100+x]=255
+writeFileSync(join(fixtureMasks,'hidden_trim.png'),await sharp(hidden,{raw:{width:100,height:100,channels:1}}).png().toBuffer())
+writeFileSync(join(fixtureMasks,'hidden_brow.png'),await sharp(Buffer.alloc(100*100),{raw:{width:100,height:100,channels:1}}).png().toBuffer())
 for(const id of ['body','arm']){
  const mask=Buffer.alloc(100*100)
  for(let y=0;y<100;y++)for(let x=0;x<100;x++)if(id==='body'?x>=30&&x<70&&y>=20&&y<80:x>=15&&x<85&&y>=42&&y<58)mask[y*100+x]=255
@@ -34,7 +38,7 @@ for(const id of ['body','arm']){
  writeFileSync(join(fixtureMasks,id+'.png'),await sharp(mask,{raw:{width:100,height:100,channels:1}}).png().toBuffer())
  if(id==='body'){mask[25*100+35]=255;writeFileSync(join(fixtureMasks,'body-fixed.png'),await sharp(mask,{raw:{width:100,height:100,channels:1}}).png().toBuffer())}
 }
-writeFileSync(join(mockCwd,'scripts','segmentation-engine.mjs'),`import fs from 'node:fs';import path from 'node:path';const [op,req,resp]=process.argv.slice(2);const id='efficientsam-ti';if(op==='list')console.log(JSON.stringify({engines:[{id,name:'Fixture SAM',requirements:'CPU',sourceUrl:'https://example.invalid',downloadBytes:0,installed:!fs.existsSync('not-installed')}],selected:id}));else if(op==='predict'){const input=JSON.parse(fs.readFileSync(req,'utf8'));if(input.engineId!==id||input.parts.length!==2||input.parts.some(p=>p.box.some(x=>x<0||x>99)))throw Error('invalid source coordinates');const parts=input.parts.map(p=>{const maskPath=path.join(path.dirname(resp),p.id+'.png');fs.copyFileSync(path.join('masks',p.id==='body'&&p.points.some(v=>v[0]===35&&v[1]===25&&v[2]===1)?'body-fixed.png':p.id+'.png'),maskPath);return {id:p.id,maskPath,score:.95}});fs.writeFileSync(resp,JSON.stringify({width:100,height:100,parts,engineId:id,provider:'cpu'}))}else throw Error('unsupported')`)
+writeFileSync(join(mockCwd,'scripts','segmentation-engine.mjs'),`import fs from 'node:fs';import path from 'node:path';const [op,req,resp]=process.argv.slice(2);const id='efficientsam-ti';if(op==='list')console.log(JSON.stringify({engines:[{id,name:'Fixture SAM',requirements:'CPU',sourceUrl:'https://example.invalid',downloadBytes:0,installed:!fs.existsSync('not-installed')}],selected:id}));else if(op==='predict'){const input=JSON.parse(fs.readFileSync(req,'utf8'));if(input.engineId!==id||![2,3,4].includes(input.parts.length)||input.parts.some(p=>p.box.some(x=>x<0||x>99)))throw Error('invalid source coordinates');const parts=input.parts.map(p=>{const maskPath=path.join(path.dirname(resp),p.id+'.png');fs.copyFileSync(path.join('masks',p.id==='body'&&p.points.some(v=>v[0]===35&&v[1]===25&&v[2]===1)?'body-fixed.png':p.id+'.png'),maskPath);return {id:p.id,maskPath,score:.95}});fs.writeFileSync(resp,JSON.stringify({width:100,height:100,parts,engineId:id,provider:'cpu'}))}else throw Error('unsupported')`)
 const require=createRequire(import.meta.url)
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
 const server=spawn(process.execPath,['--import',pathToFileURL(require.resolve('tsx')).href,resolve('apps/server/index.ts')],{cwd:mockCwd,env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects'),WALLPAPERDIVE_LOG:'normal'},stdio:['ignore','pipe','inherit']})
@@ -68,8 +72,21 @@ try{
   const editor=dialog.getByLabel('의미 계획 JSON'),rejected=JSON.parse(await editor.inputValue())
   assert.equal(rejected.parts.length,2);assert.equal(rejected.parts[1].id,'arm');assert.equal(rejected.parts[1].zOrder,1)
   assert(await dialog.locator('[data-agent-target="rig-split"]').isDisabled())
-  await editor.fill(JSON.stringify(plan).replace('0.3','0.৩'));await dialog.getByRole('button',{name:'JSON 계획 적용'}).click()
+  await editor.fill(JSON.stringify(initialPlan).replace('0.3','0.৩'));await dialog.getByRole('button',{name:'JSON 계획 적용'}).click()
   await gate('rig-split',/원본 위치 고정 분절 검수 승인/)
+  await dialog.getByRole('alert').filter({hasText:/hidden_trim: 앞쪽 파트와 완전히 겹침/}).waitFor()
+  await status.getByText(/막힘/).waitFor()
+  if(await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).count())await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click()
+  await agent.getByLabel('Dive 요청',{exact:true}).fill('가려진 장식을 제외해줘')
+  await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await agent.getByRole('button',{name:'수정안 승인'}).waitFor()
+  assert.equal(await state('anchor-cut').count(),0,'no SAM draft until correction approved')
+  await agent.getByRole('button',{name:'수정안 승인'}).click()
+  await agent.getByText(/승인한 새 위치 힌트를 유지합니다/).waitFor()
+  await dialog.getByRole('alert').filter({hasText:/hidden_brow: 원본 유효 픽셀 없음/}).waitFor()
+  await agent.getByLabel('Dive 요청',{exact:true}).fill('가려진 눈썹도 제외해줘')
+  await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await agent.getByRole('button',{name:'수정안 승인'}).click()
   await state('anchor-cut').waitFor()
   await dialog.getByText(/정지 원본 픽셀 일치 100.00%/).waitFor()
   await dialog.getByText(/실제 로컬 SAM: Fixture SAM/).waitFor()
@@ -111,7 +128,8 @@ try{
   await agent.getByLabel('Dive 요청',{exact:true}).fill('몸통의 빠진 부분을 추가해줘')
   await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
   await agent.getByRole('button',{name:'수정안 승인'}).click()
-  await agent.getByText(/수정 힌트로 SAM을 다시 실행했습니다/).waitFor()
+  await agent.getByText(/수정 힌트로 SAM을 다시 실행했습니다/).last().waitFor()
+  await page.waitForFunction(()=>document.querySelectorAll('.dive-agent-message').length>0 && Array.from(document.querySelectorAll('.dive-agent-message')).filter(e=>e.textContent?.includes('수정 힌트로 SAM을 다시 실행했습니다')).length>=2)
   await dialog.getByRole('button',{name:'고정 전경',exact:true}).click()
   const correctedUrl=await dialog.getByAltText('원본 좌표 고정 전경 미리보기').getAttribute('src')
   assert.notEqual(correctedUrl,foreground)

@@ -107,6 +107,7 @@ export async function predictSamMasks(rgba:Uint8Array,width:number,height:number
   if(parsed.width!==width||parsed.height!==height||parsed.engineId!==selected||byId.size!==plan.parts.length||parsed.parts.length!==plan.parts.length||plan.parts.some(p=>!byId.has(p.id)))throw new Problem('SAM 원본 좌표 또는 파트 ID 불일치')
   const n=width*height,owners=new Uint8Array(n),overlap=new Uint8Array(n)
   const labels=new Map(plan.parts.map((p,i)=>[p.id,i+1]))
+  const rawCounts=new Uint32Array(plan.parts.length+1)
   let overlapPixels=0
   let assignedPixels=0
   for(const p of plan.parts.slice().sort((a,b)=>a.zOrder-b.zOrder)){
@@ -121,6 +122,7 @@ export async function predictSamMasks(rgba:Uint8Array,width:number,height:number
    for(let i=0;i<n;i++){
     if(data[i]!==0&&data[i]!==255)throw new Problem('SAM 마스크가 이진 픽셀 형식이 아닙니다.')
     if(!data[i]||!rgba[i*4+3])continue
+    rawCounts[label]++
     if(owners[i]){if(!overlap[i]){overlap[i]=1;overlapPixels++}}
     else assignedPixels++
     owners[i]=label
@@ -130,7 +132,7 @@ export async function predictSamMasks(rgba:Uint8Array,width:number,height:number
   let nearOpaquePixels=0
   for(let i=0;i<n;i++)if(rgba[i*4+3]){counts[owners[i]]++;if(owners[i]&&rgba[i*4+3]>=250&&rgba[i*4+3]<255)nearOpaquePixels++}
   if(!assignedPixels)throw new Problem('SAM이 보이는 파트를 찾지 못했습니다. 위치 힌트를 조정해 다시 시도하세요.')
-  if(plan.parts.some((_,i)=>!counts[i+1]))throw new Problem('SAM 마스크가 비어 있거나 완전히 겹친 파트: '+plan.parts.filter((_,i)=>!counts[i+1]).map(p=>p.name).join(', ').slice(0,180)+'. 힌트를 수정하고 다시 실행하세요.')
+  if(plan.parts.some((_,i)=>!counts[i+1]))throw new Problem('SAM 마스크 배정 0픽셀: '+plan.parts.flatMap((p,i)=>counts[i+1]?[]:[p.name+' ('+p.id+': '+(rawCounts[i+1]?'앞쪽 파트와 완전히 겹침':'원본 유효 픽셀 없음')+')']).join(', ').slice(0,500)+'. 위치 힌트 또는 가려진 파트를 검토해 주세요.')
   const audit=samAudit.parse({engine:selected,engineName:engine.name,provider:parsed.provider,overlapPixels,unassignedPixels:counts[0],nearOpaquePixels,parts:plan.parts.map((p,i)=>({id:p.id,score:byId.get(p.id)!.score,pixels:counts[i+1]}))})
   return {raster:{ids:plan.parts.map(p=>p.id),owners,overlapPixels},audit}
  }catch(error){
