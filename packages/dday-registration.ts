@@ -19,6 +19,17 @@ export function ddayContext(s:DdayState):Box {
   const nx=Math.min(x,cx),ny=Math.min(y,cy),nr=Math.max(right,cr),nb=Math.max(bottomY,cb)
   if((nr-nx)*(nb-ny)<=Math.max((right-x)*(bottomY-y)*3,target.width*target.height*12)){x=nx;y=ny;right=nr;bottomY=nb}
  }
+ // The broad restoration should see the complete next feature if local,
+ // rather than only the current hole. Do not expand to a whole-character
+ // remainder in a two-layer pilot.
+ if(s.mode==='quality'&&s.phase==='fill'){
+  const next=t.revealTarget??s.plan.parts[s.index+1]
+  if(next){
+   const [a,c,d,e]=next.region,cx=Math.floor(a*w),cy=Math.floor(c*h),cr=Math.ceil(d*w),cb=Math.ceil(e*h)
+   const nx=Math.max(0,Math.min(x,cx-base)),ny=Math.max(0,Math.min(y,cy-base)),nr=Math.min(w,Math.max(right,cr+base)),nb=Math.min(h,Math.max(bottomY,cb+base))
+   if((nr-nx)*(nb-ny)<=(right-x)*(bottomY-y)*2.5){x=nx;y=ny;right=nr;bottomY=nb}
+  }
+ }
  return {x,y,width:right-x,height:bottomY-y}
 }
 export interface Registration {status:'confident'|'identity'|'uncertain'|'insufficient';dx:number;dy:number;anchors:number;cells:number;before:number;after:number;overlap:number;separation:number;support:number;radius:number}
