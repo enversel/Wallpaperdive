@@ -57,6 +57,7 @@ else if(args[0]==='app-server'){
    assert.equal(s.properties.parts.maxItems,64);assert.equal(s.additionalProperties,false)
    assert(!JSON.stringify(s).includes('prefixItems'))
    assert(text.includes('SMALLEST SUFFICIENT')&&text.includes('watch on wrist')&&text.includes('hanging cords')&&text.includes('NEVER a target'))
+   assert(text.includes('MANDATORY HEAD SEPARATION')&&text.includes('front_hair (bangs)')&&text.includes('side hair')&&text.includes('facial features, face skin (face), and back_hair')&&text.includes('Never merge any of these categories'))
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify(plan)}})
   }else{
    let data,b,f,kind,front
