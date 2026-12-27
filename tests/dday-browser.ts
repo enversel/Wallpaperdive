@@ -42,7 +42,15 @@ else if(args[0]==='app-server'){
  if(method==='turn/start'){
   reply({turn:{id:turnId}})
   const text=p.input[0].text
-  if(text.includes('DDAY SEMANTIC OWNERSHIP')){
+  if(text.startsWith('You are a motion director')){
+   const ctx=JSON.parse(text.slice(text.lastIndexOf('\\n')+1)),part=ctx.anatomy.find(v=>v.role==='front_hair'),a=ctx.animations[0],schema=p.outputSchema,op=schema.properties.ops.items
+   assert.equal(p.input.length,1);assert.equal(ctx.animations.length,1);assert.equal(a.name,'Idle')
+   assert(part&&part.bone&&part.tipBones.length===1);assert.equal(schema.additionalProperties,false);assert.equal(op.additionalProperties,false)
+   assert.deepEqual(op.properties.op.enum,['setKeys']);assert.deepEqual(op.properties.animation.enum,[a.id]);assert(op.properties.bone.enum.includes(part.tipBones[0]))
+   assert.equal(op.properties.keys.items.properties.time.maximum,a.duration);assert(op.properties.keys.items.properties.curve.enum.includes('easeInOut'));assert(!JSON.stringify(schema).includes('prefixItems'))
+   const answer=ctx.user.includes('형식 오류 시험')?'No valid JSON motion proposal was returned.':JSON.stringify({ops:[part.bone,...part.tipBones].map((id,i)=>{const b=ctx.bones.find(v=>v.id===id);return {op:'setKeys',bone:id,animation:a.id,property:'rotation',keys:[{time:0,value:b.rotation,curve:'easeInOut'},{time:a.duration*(i?.35:.25),value:b.rotation+5+i*4,curve:'easeInOut'},{time:a.duration*.75,value:b.rotation-5-i*4,curve:'easeInOut'},{time:a.duration,value:b.rotation,curve:'easeInOut'}]}})})
+   event('item/completed',{item:{type:'agentMessage',text:answer}})
+  }else if(text.includes('DDAY SEMANTIC OWNERSHIP')){
    fs.appendFileSync(require('node:path').join(${JSON.stringify(dir)},'requests.log'),'semantic\\n')
    const item={id:'semantic-image',type:'imageGeneration',status:'completed',result:'${semantic.toString('base64')}'}
    event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
@@ -54,7 +62,7 @@ else if(args[0]==='app-server'){
    const item={id:'image',type:'imageGeneration',status:'completed',result:fill?'${restored.toString('base64')}':'${cut.toString('base64')}'}
    event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
   }else{
-   const answer=text.includes('in-app production planner')?{goal:'DDAY PSD 제작',answer:'제자리 순차 분리',steps:[{op:'rig_character',label:'DDAY',layer:'selected',brief:'DDAY 두 파트 시험',method:'dday'}]}:${JSON.stringify(plan)}
+   const answer=text.includes('in-app production planner')?(text.includes('앞머리가 바람에')||text.includes('형식 오류 시험')?{goal:'Idle 모션 수정',answer:'앞머리만 부드럽게 흔들기',steps:[{op:'create_motion',label:'앞머리 흔들림',layer:'selected',name:'Idle',duration:6,brief:text.includes('형식 오류 시험')?'형식 오류 시험':'앞머리가 바람에 살랑이듯 흔들리게 해'}]}:{goal:'DDAY PSD 제작',answer:'제자리 순차 분리',steps:[{op:'rig_character',label:'DDAY',layer:'selected',brief:'DDAY 두 파트 시험',method:'dday'}]}):${JSON.stringify(plan)}
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify(answer)}})
   }
   event('turn/completed',{turn:{id:turnId,status:'completed'}})
@@ -165,6 +173,41 @@ try{
  await target('dday-attach').click();await dialog.getByText('PSD 레이어 첨부 완료',{exact:true}).waitFor()
  await target('rig-build').click();await target('rig-approve').waitFor();await target('rig-approve').click()
  await dialog.waitFor({state:'hidden'})
+ if(quality){
+  const agent=page.getByRole('complementary',{name:'Dive 플로팅 채팅'}),status=agent.getByRole('status')
+  const auth={Origin:origin,'X-WD':(await page.locator('meta[name=session]').getAttribute('content'))!}
+  const call=async(route:string,body:unknown={})=>{const res=await page.request.post(origin+'/'+route,{headers:auth,data:JSON.stringify(body)});const result=await res.json();if(!res.ok)throw Error(route+': '+result.error);return result}
+  const pid=(await call('list')).projects[0].id
+  const saved=async()=>(await call('open',{id:pid})).project.layers.find((l:any)=>l.boneRig)?.boneRig
+  let original=await saved()
+  for(let wait=0;!original&&wait<20;wait++){await page.waitForTimeout(100);original=await saved()}
+  assert(original)
+  const send=async(text:string)=>{
+   if(await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).count())await agent.getByRole('button',{name:'Dive 채팅 펼치기'}).click()
+   await agent.getByLabel('Dive 비전 계획 및 SAM 수정 이미지 전송').uncheck()
+   await agent.getByLabel('Dive 요청',{exact:true}).fill(text);await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+   await agent.getByText(/기존 Idle 애니메이션 수정 요청/).last().waitFor()
+   await page.locator('[data-agent-target="agent-approve"]').click()
+  }
+  await send('형식 오류 시험')
+  await status.getByText(/AI가 리깅 명령 JSON을 반환하지 않았습니다/).waitFor()
+  assert.deepEqual((await saved()).document,original.document,'malformed answer never mutates prior rig')
+  await send('Idle 모션 수정해줘. 앞머리가 바람에 살랑이듯 흔들려야 해')
+  await agent.getByAltText('수정 포즈').waitFor()
+  assert.notEqual(await agent.getByAltText('수정 포즈').getAttribute('src'),await agent.getByAltText('기존 포즈').getAttribute('src'))
+  await page.locator('[data-agent-target="agent-approve"]').click()
+  await status.getByText(/계획 실행 완료/).waitFor()
+  let edited=await saved()
+  for(let wait=0;JSON.stringify(edited.document)===JSON.stringify(original.document)&&wait<20;wait++){await page.waitForTimeout(100);edited=await saved()}
+  const ai=original.document.animations.find((a:any)=>a.name==='Idle'),bi=edited.document.animations.find((a:any)=>a.name==='Idle')
+  assert.equal(ai.duration,bi.duration);assert.notDeepEqual(ai.timelines,bi.timelines)
+  assert.deepEqual(original.document.skeleton,edited.document.skeleton)
+  assert.deepEqual(original.document.animations.filter((a:any)=>a.id!==ai.id),edited.document.animations.filter((a:any)=>a.id!==bi.id))
+  const hairIndex=original.parts.findIndex((p:any)=>p.role==='front_hair'),hairBone=original.document.skeleton.slots.find((v:any)=>v.id==='slot_part_'+hairIndex).bone
+  const related=[hairBone,...original.document.skeleton.bones.filter((b:any)=>b.parent===hairBone&&b.name.endsWith('_tip')).map((b:any)=>b.id)]
+  assert.deepEqual(ai.timelines.filter((t:any)=>!related.includes(t.id)),bi.timelines.filter((t:any)=>!related.includes(t.id)))
+  console.log('DDAY Idle: malformed reply rejected, constrained Codex schema, existing 6s hair main/tip easing, approved preview and unrelated tracks preserved')
+ }
  assert.deepEqual(errors,[])
  console.log('DDAY browser: '+(quality?'quality ownership':agentMode?'Dive agent':'manual')+' wider reference, original output, saved candidate reuse, scoped rollback, fill adjustment, same PSD, '+(quality?'protected pixels and regenerated face':'exact QA')+', final rig')
  }catch(e){console.error(await page.locator('body').innerText());throw e}

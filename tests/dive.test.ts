@@ -11,7 +11,7 @@ import {createRigClip} from '../packages/rig-clips.ts'
 
 const dir=fs.mkdtempSync(join(tmpdir(),'dive-test-'))
 process.env.WALLPAPERDIVE_HOME=dir
-const {applyRigProposal}=await import('../apps/server/rig-edit.ts')
+const {applyRigProposal,rigEditOutputSchema,parseRigEditAnswer}=await import('../apps/server/rig-edit.ts')
 test('AI rig edit broker applies real OpenBone keys, rejects invalid references/ranges and preserves source',async()=>{
  const f=await fixture(),rig:BoneRig={engine:'openbone',engineVersion:'0.6.0',width:120,height:120,assetIds:[...f.pngs.keys()],document:f.document as unknown as Record<string,unknown>,stateMachine:'Character',enabled:true,parts:f.parts.map(p=>({id:p.id,name:p.name,role:p.role,assetId:p.asset.id,box:p.box,restored:0}))}
  const tail=f.manifest.roles.find(x=>x.role==='tail')!,bone=f.document.skeleton.bones.find(x=>x.id===tail.bone)!,idle=f.document.animations.find(x=>x.name==='Idle')!
@@ -34,6 +34,26 @@ test('AI rig edit broker applies real OpenBone keys, rejects invalid references/
  assert.deepEqual(changed.animations.find(a=>a.id===idle.id),f.document.animations.find(a=>a.id===idle.id))
  assert.notDeepEqual(await renderRigPreview(custom.document,f.pngs,1,custom.id),await renderRigPreview(changed,f.pngs,1,custom.id))
 
+})
+test('rig edit structured schema constrains the selected clip and supports smooth native easing',async()=>{
+ const f=await fixture(),rig:BoneRig={engine:'openbone',engineVersion:'0.6.0',width:120,height:120,assetIds:[...f.pngs.keys()],document:f.document as unknown as Record<string,unknown>,stateMachine:'Character',enabled:true,parts:f.parts.map(p=>({id:p.id,name:p.name,role:p.role,assetId:p.asset.id,box:p.box,restored:0}))}
+ const idle=f.document.animations.find(a=>a.name==='Idle')!,h=f.manifest.roles.find(x=>x.role==='front_hair')!,hair=f.document.skeleton.bones.find(x=>x.id===h.bone)!
+ const schema=rigEditOutputSchema(f.document,idle.id)
+ const op=(schema.properties.ops as {items:any}).items
+ assert.deepEqual(op.properties.op.enum,['setKeys'])
+ assert.deepEqual(op.properties.animation.enum,[idle.id])
+ assert(op.properties.bone.enum.includes(hair.id));assert.equal(op.properties.keys.items.properties.time.maximum,idle.duration)
+ assert(op.properties.keys.items.properties.curve.enum.includes('easeInOut'))
+ assert(!JSON.stringify(schema).includes('prefixItems'))
+ const ops=[{op:'setKeys',animation:idle.id,bone:hair.id,property:'rotation',keys:[{time:0,value:hair.rotation,curve:'easeInOut'},{time:idle.duration/2,value:hair.rotation+5,curve:[.42,0,.58,1]},{time:idle.duration,value:hair.rotation,curve:'easeInOut'}]}]
+ const result=applyRigProposal(rig,parseRigEditAnswer(JSON.stringify({ops})),idle.id)
+ const changed=result.animations.find(a=>a.id===idle.id)!
+ assert.deepEqual(changed.timelines.find(t=>t.id===hair.id&&t.property==='rotation')!.keys[0].curve,[.42,0,.58,1])
+ assert.deepEqual(changed.timelines.filter(t=>t.id!==hair.id),idle.timelines.filter(t=>t.id!==hair.id))
+ assert.deepEqual(result.animations.filter(a=>a.id!==idle.id),f.document.animations.filter(a=>a.id!==idle.id))
+ assert.throws(()=>parseRigEditAnswer('I cannot generate a valid motion response.'),/기존 모션을 유지/)
+ assert.throws(()=>parseRigEditAnswer(JSON.stringify({ops:[{...ops[0],keys:[{time:0,value:0,curve:'unsupported'}]}]})),/keys.0.curve/)
+ assert.throws(()=>parseRigEditAnswer(JSON.stringify({ops:[{...ops[0],keys:[{time:0,value:0,curve:[2,0,.5,1]}]}]})),/curve/)
 })
 test('AI restoration staged result is retained before approval, applied only inside accepted mask with provider provenance; no-Codex save/export',async(t)=>{
  const old=process.env.WALLPAPERDIVE_HOME,oldKey=process.env.WALLPAPERDIVE_IMAGE_KEY,originalFetch=globalThis.fetch
