@@ -12,8 +12,17 @@ import {analyzeVision,produceImage,request} from './providers.ts'
 import {parseModelJson} from './model-json.ts'
 import {planDday} from './dday.ts'
 import {logEvent} from './diagnostics.ts'
-import {fitSimilarity,warpSimilarity,candidateLandmarksOnArt,type Alignment,type Landmark} from '../../packages/dday-sheet-alignment.ts'
+import {warpSimilarity,candidateLandmarksOnArt,type Alignment,type Landmark} from '../../packages/dday-sheet-alignment.ts'
 
+import {verifiedFit,support,edgeSupport,hitArtificialBorder,anchorVisibility,transformed,checkJoint,jointTolerance,silhouetteScore,GLOBAL_SILHOUETTE_MIN,LOCAL_SILHOUETTE_MIN,type SourceAnchors} from '../../packages/dday-quality.ts'
+
+const xySchema=z.strictObject({x:z.number().min(0).max(4096),y:z.number().min(0).max(4096)})
+const anchorSchema=xySchema.extend({id:z.string().min(1).max(64),label:z.string().min(1).max(120)})
+const fixedAnchorSchema=anchorSchema.extend({kind:z.enum(['feature','edge'])})
+const jointSchema=anchorSchema.extend({parts:z.tuple([z.string(),z.string()]),visible:z.boolean()})
+const fixedSchema=z.strictObject({parts:z.array(z.strictObject({id:z.string(),anchors:z.array(fixedAnchorSchema).max(6)})).max(63),joints:z.array(jointSchema).max(126)})
+const candidatePointSchema=xySchema.extend({id:z.string().max(64)})
+const qualitySchema=z.strictObject({fingerprint:z.string(),status:z.enum(['pass','blocked']),globalIoU:z.number(),blocked:z.array(z.strictObject({id:z.string(),reason:z.string().max(400)})).max(63),summary:z.string().max(400),repairIds:z.array(z.string()).max(63).optional()})
 const ref=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
 const provider={provider:z.literal('codex'),model:request.shape.model,effort:request.shape.effort,confirmed:z.literal(true)}
 const stamp=ref.extend({job:uid,version:z.int().nonnegative()})
@@ -25,8 +34,8 @@ const pointSchema=z.strictObject({sourceX:z.number(),sourceY:z.number(),candidat
 const alignmentSchema=z.strictObject({status:z.enum(['identity','adjusted','uncertain','regenerate']),reason:z.string().max(400),transform:transformSchema.optional()})
 const boxSchema=z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),width:z.int().positive(),height:z.int().positive()})
 const placementSchema=z.strictObject({id:z.string(),index:z.int().nonnegative(),nativeMax:z.int().positive(),crop:boxSchema,target:boxSchema,slot:boxSchema,frame:boxSchema})
-const rowSchema=z.strictObject({id:z.string(),placement:placementSchema.optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
-const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','generate','align','review','approved']),pipeline:z.literal('generated-v2').optional(),sourceWidth:z.int().positive().optional(),sourceHeight:z.int().positive().optional(),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
+const rowSchema=z.strictObject({id:z.string(),placement:placementSchema.optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),wholeRetryCount:z.int().min(0).max(1).optional(),jointPositions:z.array(candidatePointSchema).max(126).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
+const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','generate','align','review','approved']),pipeline:z.literal('generated-v2').optional(),qaVersion:z.literal(1).optional(),validationStage:z.enum(['anchors','generate','align','whole','done']).optional(),fixed:fixedSchema.optional(),quality:qualitySchema.optional(),sourceWidth:z.int().positive().optional(),sourceHeight:z.int().positive().optional(),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
 type Meta=z.infer<typeof metaSchema>
 type Selection={model:string;effort:string}
 const active=new Set<string>()
@@ -75,7 +84,10 @@ async function readRaster(p:Project,m:Meta,t:Tile,file:string,expected?:string){
  return new Uint8Array(data)
 }
 const tile=(m:Meta,a:Asset,i:number,slot=0)=>m.pipeline&&m.rows[i].placement?m.rows[i].placement!:tileFor(m.plan.parts[i],i,a.width,a.height,slot)
-function view(p:Project,m:Meta){return {...m,busy:active.has(key(p,m.asset)),cutDone:m.rows.filter(r=>m.pipeline?r.candidate:r.cut).length,restoreDone:m.rows.filter(r=>r.layer).length}}
+const validRow=(r:Meta['rows'][number])=>!!r.layer&&!!r.layerHash&&!!r.candidateHash&&!r.error&&r.reviewedHash===r.candidateHash&&(r.alignment?.status==='identity'||r.alignment?.status==='adjusted')
+const fingerprint=(m:Meta)=>digest(Buffer.from(JSON.stringify({fixed:m.fixed,rows:m.rows.map(r=>[r.id,r.layerHash,r.candidateHash,r.reviewedHash,r.alignment?.status,r.jointPositions])})))
+const qualityPass=(m:Meta)=>m.qaVersion===1&&!!m.fixed&&m.rows.every(validRow)&&m.quality?.status==='pass'&&m.quality.fingerprint===fingerprint(m)
+function view(p:Project,m:Meta){return {...m,canApprove:m.pipeline?qualityPass(m):m.rows.every(r=>r.layer&&!r.error),busy:active.has(key(p,m.asset)),cutDone:m.rows.filter(r=>m.pipeline?r.candidate:r.cut).length,restoreDone:m.rows.filter(r=>m.qaVersion?validRow(r):r.layer).length}}
 export type ParallelView=ReturnType<typeof view>
 async function locked<T>(p:Project,a:Asset,fn:()=>Promise<T>){const k=key(p,a.id);if(active.has(k))fail('이미 작업 중입니다.');active.add(k);try{return await fn()}finally{active.delete(k)}}
 function guard(p:Project,signal:AbortSignal){signal.throwIfAborted();check(p)}
@@ -102,8 +114,8 @@ async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:numbe
  const records:Asset[]=[],transient=new Map<string,Buffer>()
  for(const data of refs){const record=await inspect(data,'parallel-dday-reference.png');if(!transient.has(record.id)){records.push(record);transient.set(record.id,data)}}
  const references=refs.map(data=>records.findIndex(r=>transient.get(r.id)!.equals(data))+1)
- const prompt='PARALLEL DDAY '+stage.toUpperCase()+' SHEET. The host has constructed a fixed 1024x1024 '+(tiles.length===1?'single-slot frame':'2-by-2 atlas')+' of independent source crops. In each specified slot isolate ONLY its named part. Keep exact existing location, scale, orientation, aspect ratio, original shape and frame within each slot. Never move parts between slots, arrange freely, recenter, crop, resize, add labels, grid, or paint checkerboard. Output ONE square true-alpha transparent PNG with empty gutters and unused slots. '+(stage==='generate'?'Generate a CLEAN COMPLETE independent RGBA part for each slot, including its inferred hidden and occluded surfaces, consistent with the original pose and real anatomy. The visible portion must align in the native crop exactly while filling what is hidden. This is full artwork regeneration, NOT a visible-pixel cutout or a source-color mask. Draw the entire individual part with clean continuous edges and natural graded alpha, preserve markings, seams, style and original orientation. Do not copy neighboring objects, cut holes shaped like foreground graphics, or duplicate other parts. The target bounds are a positional hint, not a silhouette clipping mask; use the provided contextual crop and transparent space for hidden material. Follow fixed coordinates; no free rearrangement. If a priorCandidate reference is provided, preserve its good details and correct only the requested target defect while matching original position. ':stage==='cut'?'Extract only the VISIBLE pixels of each target as a clean isolated semantic RGBA cutout; do not invent occluded geometry or include neighboring parts. Preserve source colors and small details; clean skin/other material contamination from the boundary.':'Create a clean complete isolated RGBA layer for each requested part, restoring physically hidden geometry only where magenta indicates potential opaque foreground occlusion. Green indicates this part’s fixed visible pixels; third reference is those original visible pixels. The magenta area is an upper bound, not a requirement to fill every pixel. Do not draw other layers or the guide colors; maintain the original visible position while painting a coherent surface with graded alpha. Preserve original identity, and fine details. ')+
- '\nReferences (1-based): '+JSON.stringify({sourceSheet:references[0],guide:owner?references[1]:null,visible:owner?references[2]:null,priorCandidate:priorIndex>=0?references[priorIndex]:null,overall:references.at(-1)})+'\n'+JSON.stringify({stage,sourceWidth:a.width,sourceHeight:a.height,coordinateConvention:'native pixel coordinates; top-left origin; frame maps to crop, independent XY scale from known dimensions; no re-centering',tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index],pixelToSheet:{scaleX:t.frame.width/t.crop.width,scaleY:t.frame.height/t.crop.height,sourceX:t.crop.x,sourceY:t.crop.y,sheetX:t.frame.x,sheetY:t.frame.y}})),brief:m.brief,correction:reason})
+ const prompt='PARALLEL DDAY '+stage.toUpperCase()+' SHEET. The host has constructed a fixed 1024x1024 '+(tiles.length===1?'single-slot frame':'2-by-2 atlas')+' of independent source crops. In each specified slot isolate ONLY its named part. Keep exact existing location, scale, orientation, aspect ratio, original shape and frame within each slot. Never move parts between slots, arrange freely, recenter, crop, resize, add labels, grid, or paint checkerboard. Output ONE square true-alpha transparent PNG with empty gutters and unused slots. '+(stage==='generate'?'Generate a CLEAN COMPLETE independent RGBA part for each slot, including its inferred hidden and occluded surfaces, consistent with the original pose and real anatomy. The visible portion must align in the native crop exactly while filling what is hidden. This is full artwork regeneration, NOT a visible-pixel cutout or a source-color mask. Draw the entire individual part with clean continuous edges and natural graded alpha, preserve markings, seams, style and original orientation. Do not copy neighboring objects, cut holes shaped like foreground graphics, or duplicate other parts. The target bounds are a positional hint, not a silhouette clipping mask; use the provided contextual crop and transparent space for hidden material. Follow fixed coordinates; no free rearrangement. The supplied fixedAnchors and sharedJoints are locked source pixels: preserve each named feature center/edge and joint attachment in precisely those global pixels, including inferred joints. Do not draw guides or points. If a priorCandidate reference is provided, preserve its good details and correct only the requested target defect while matching original position. ':stage==='cut'?'Extract only the VISIBLE pixels of each target as a clean isolated semantic RGBA cutout; do not invent occluded geometry or include neighboring parts. Preserve source colors and small details; clean skin/other material contamination from the boundary.':'Create a clean complete isolated RGBA layer for each requested part, restoring physically hidden geometry only where magenta indicates potential opaque foreground occlusion. Green indicates this part’s fixed visible pixels; third reference is those original visible pixels. The magenta area is an upper bound, not a requirement to fill every pixel. Do not draw other layers or the guide colors; maintain the original visible position while painting a coherent surface with graded alpha. Preserve original identity, and fine details. ')+
+ '\nReferences (1-based): '+JSON.stringify({sourceSheet:references[0],guide:owner?references[1]:null,visible:owner?references[2]:null,priorCandidate:priorIndex>=0?references[priorIndex]:null,overall:references.at(-1)})+'\n'+JSON.stringify({stage,sourceWidth:a.width,sourceHeight:a.height,coordinateConvention:'native pixel coordinates; top-left origin; frame maps to crop, independent XY scale from known dimensions; no re-centering',tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index],fixedAnchors:m.fixed?.parts.find(p=>p.id===t.id)?.anchors,sharedJoints:m.fixed?.joints.filter(j=>j.parts.includes(t.id)),pixelToSheet:{scaleX:t.frame.width/t.crop.width,scaleY:t.frame.height/t.crop.height,sourceX:t.crop.x,sourceY:t.crop.y,sheetX:t.frame.x,sheetY:t.frame.y}})),brief:m.brief,correction:reason})
  const result=await produceImage({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:records.map(r=>r.id),resolution:'1024×1024',transparent:true},prompt,signal,()=>{},transient)
  guard(p,signal)
  if(!result.output)fail('ImageGen 출력 없음')
@@ -196,8 +208,42 @@ async function generateComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:
  await parallelGroups(indices,group=>run(group,true),signal)
  return {changed,errors}
 }
-type Review={id:string;verdict:'accept'|'adjust'|'regenerate';points:Landmark[];reason:string}
-const reviewSchema=z.strictObject({items:z.array(z.strictObject({id:z.string(),verdict:z.enum(['accept','adjust','regenerate']),points:z.array(pointSchema).max(6),reason:z.string().max(240)})).max(4)})
+type Review=z.infer<typeof reviewSchema>['items'][number]
+const reviewSchema=z.strictObject({items:z.array(z.strictObject({id:z.string(),verdict:z.enum(['accept','adjust','regenerate']),points:z.array(candidatePointSchema).max(6),joints:z.array(candidatePointSchema).max(126),reason:z.string().max(240)})).max(4)})
+const coord={type:'number',minimum:0,maximum:4096}
+const jsonPoint={type:'object',additionalProperties:false,required:['id','x','y'],properties:{id:{type:'string',maxLength:64},x:coord,y:coord}}
+const jsonAnchor={...jsonPoint,required:[...jsonPoint.required,'label'],properties:{...jsonPoint.properties,label:{type:'string',maxLength:120}}}
+const jsonFixedAnchor={...jsonAnchor,required:[...jsonAnchor.required,'kind'],properties:{...jsonAnchor.properties,kind:{type:'string',enum:['feature','edge']}}}
+async function fixedSource(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,signal:AbortSignal){
+ if(m.fixed)return
+ m.validationStage='anchors';saveMeta(p,m)
+ const ids=m.rows.map(r=>r.id)
+ const schema={type:'object',additionalProperties:false,required:['parts','joints'],properties:{
+  parts:{type:'array',minItems:ids.length,maxItems:ids.length,items:{type:'object',additionalProperties:false,required:['id','anchors'],properties:{id:{type:'string',enum:ids},anchors:{type:'array',maxItems:6,items:jsonFixedAnchor}}}},
+  joints:{type:'array',maxItems:126,items:{...jsonAnchor,required:[...jsonAnchor.required,'parts','visible'],properties:{...jsonAnchor.properties,parts:{type:'array',minItems:2,maxItems:2,items:{type:'string',enum:ids}},visible:{type:'boolean'}}}}}}
+ const prompt='PARALLEL DDAY SOURCE ANCHORS. Inspect ONLY original image (no candidate). Establish immutable native pixel x,y for each part: normally 3-6 spaced non-collinear clearly visible meaningful features, including contour extreme or both joint ends and lateral edge; for a thin small feature use distinct visible landmarks; never invent visible anchors in occluded areas, use [] if genuinely insufficient. Each anchor id unique within part, label gives semantic feature. Set kind=edge only for a visible actual boundary of this part (not an occlusion boundary), such as outer hair tip or shoulder silhouette. Include such natural edges when visible to verify width and shape; set kind=feature for other landmarks. Also identify shared anatomical attachment joints (elbow, wrist, knee, ankle, hair roots, neck etc.) between exactly two adjacent plan IDs; record each joint ONCE at original native x,y, visible:false if inferred under occlusion. Include all obvious adjacent limb joints. Both layers must overlap that joint after reconstruction. Never change canvas, target order, or plan. Exact source pixel coordinates, top-left origin. Output JSON only.\n'+JSON.stringify({sourceWidth:a.width,sourceHeight:a.height,parts:m.plan.parts.map((part,i)=>({...part,target:tile(m,a,i).target,crop:tile(m,a,i).crop}))})
+ const result=await analyzeVision(p,{...q,provider:'codex',revision:p.revision,attachments:[a.id]},prompt,signal,()=>{},undefined,schema)
+ guard(p,signal)
+ const fixed=fixedSchema.parse(parseModelJson(result.answer))
+ if(fixed.parts.length!==ids.length||new Set(fixed.parts.map(v=>v.id)).size!==ids.length||fixed.parts.some(v=>!ids.includes(v.id))||new Set(fixed.joints.map(v=>v.id)).size!==fixed.joints.length)fail('원본 기준점 ID 불일치')
+ const full={x:0,y:0,width:a.width,height:a.height}
+ for(const row of fixed.parts){
+  const t=tile(m,a,ids.indexOf(row.id))
+  if(new Set(row.anchors.map(x=>x.id)).size!==row.anchors.length)fail('중복 원본 기준점')
+  if(row.anchors.some(pt=>pt.x<t.crop.x||pt.y<t.crop.y||pt.x>=t.crop.x+t.crop.width||pt.y>=t.crop.y+t.crop.height||!support(src,full,pt,3)))fail('원본 기준점이 참조 전경을 벗어남')
+ }
+ for(const j of fixed.joints){
+  if(j.parts[0]===j.parts[1]||j.parts.some(id=>!ids.includes(id)))fail('공유 관절 ID 불일치')
+  if(j.parts.some(id=>{const c=tile(m,a,ids.indexOf(id)).crop;return j.x<c.x||j.y<c.y||j.x>=c.x+c.width||j.y>=c.y+c.height}))fail('공유 관절이 양쪽 참조 영역을 벗어남')
+  if(j.visible&&!support(src,full,j,3))fail('보이는 공유 관절이 원본 전경을 벗어남')
+ }
+ const pairs=[['upper_arm','forearm'],['forearm','hand'],['thigh','shin'],['shin','foot'],['shin','boot']]
+ for(const [r1,r2] of pairs)for(const side of ['left','right','center']){
+  const aa=m.plan.parts.filter(x=>x.role===r1&&x.side===side),bb=m.plan.parts.filter(x=>x.role===r2&&x.side===side)
+  if(aa.length===1&&bb.length===1&&!fixed.joints.some(j=>j.parts.includes(aa[0].id)&&j.parts.includes(bb[0].id)))fail('인접 팔다리의 공유 관절 기준점 누락')
+ }
+ m.fixed=fixed as SourceAnchors;m.version++;saveMeta(p,m)
+}
 function overlapPreview(original:Uint8Array,candidate:Uint8Array){
  const result=original.slice()
  for(let i=0;i<result.length;i+=4){const a=candidate[i+3]/510,b=original[i+3]/255*(1-a),total=a+b;if(!total)continue;for(let c=0;c<3;c++)result[i+c]=Math.round((candidate[i+c]*a+original[i+c]*b)/total);result[i+3]=Math.round(total*255)}
@@ -210,9 +256,8 @@ async function reviewTiles(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:numbe
  const records:Asset[]=[],transient=new Map<string,Buffer>()
  for(const data of refs){const record=await inspect(data,'parallel-dday-alignment.png');if(!transient.has(record.id)){records.push(record);transient.set(record.id,data)}}
  const references=refs.map(data=>records.findIndex(r=>transient.get(r.id)!.equals(data))+1)
- const coord={type:'number',minimum:0,maximum:4096}
- const schema={type:'object',additionalProperties:false,required:['items'],properties:{items:{type:'array',minItems:indices.length,maxItems:indices.length,items:{type:'object',additionalProperties:false,required:['id','verdict','points','reason'],properties:{id:{type:'string',enum:tiles.map(t=>t.id)},verdict:{type:'string',enum:['accept','adjust','regenerate']},points:{type:'array',maxItems:6,items:{type:'object',additionalProperties:false,required:['sourceX','sourceY','candidateX','candidateY'],properties:{sourceX:coord,sourceY:coord,candidateX:coord,candidateY:coord}}},reason:{type:'string',maxLength:240}}}}}}
- const prompt='PARALLEL DDAY LANDMARK REVIEW. Inspect EACH tile individually; compare actual source crop, fully generated isolated part and 50% overlay. The fourth reference shows the whole original on the left and tentative layered composite on the right for cross-part context only. Each candidate is already placed at the native coordinates shown; do NOT suggest free reassembly, source RGB clipping, masks or moving other parts. Compare pose, contour, proportion, orientation and attachment points (joint ends, hair roots, facial landmark, object corners). Report accept if geometry matches, adjust only for small translation / rotation / uniform scale, regenerate if missing parts, deformation, wrong pose, duplicate object, severe distortion or large mismatch. Supply 2-6 matching distinct semantically identical points spread across the target whenever reliably visible, including both ends of limb when possible. Do NOT invent correspondences for occluded areas; if not enough reliable anchor points, return empty points and explain. All coordinate pairs MUST be in native ORIGINAL GLOBAL pixels for BOTH source and candidate, after applying the given crop/frame mapping (not sheet coordinates and not normalized). For a point at sheet u,v: x=crop.x+(u-frame.x)*crop.width/frame.width; y=crop.y+(v-frame.y)*crop.height/frame.height. Never compare different slots. Return exactly one item per listed ID. Never modify pixels in this analysis. Output only JSON.\n'+JSON.stringify({sourceWidth:a.width,sourceHeight:a.height,referenceIndices:{source:references[0],candidate:references[1],overlay:references[2],overallOriginalLeftCandidateRight:references[3]},tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index]}))})
+ const schema={type:'object',additionalProperties:false,required:['items'],properties:{items:{type:'array',minItems:indices.length,maxItems:indices.length,items:{type:'object',additionalProperties:false,required:['id','verdict','points','joints','reason'],properties:{id:{type:'string',enum:tiles.map(t=>t.id)},verdict:{type:'string',enum:['accept','adjust','regenerate']},points:{type:'array',maxItems:6,items:jsonPoint},joints:{type:'array',maxItems:126,items:jsonPoint},reason:{type:'string',maxLength:240}}}}}}
+ const prompt='PARALLEL DDAY LANDMARK REVIEW. Inspect EACH tile individually; compare source crop, generated isolated part and 50% overlay. Fourth reference is whole original vs tentative composite. SOURCE ANCHORS ARE IMMUTABLE. For each fixed anchor return ONLY its id and corresponding candidate x,y, measured in native global ORIGINAL pixels. Do not echo or invent original coordinates. For each shared joint return its id and candidate joint x,y, even if inferred in hidden original; do not confuse nearby objects. Omit uncertain correspondences, never guess. Compare entire visible contour, width, length, scale, rotation, attached ends, overlaps, duplicates, cropped edges. Report regenerate if missing part, severe mismatch, different anatomy or contour, or uncertain; adjust for small coherent similarity transform only; accept only if matches. At least three independent, spread visible points are needed. For sheet u,v: x=crop.x+(u-frame.x)*crop.width/frame.width; y=crop.y+(v-frame.y)*crop.height/frame.height. Never compare slots. Exact listed IDs. Output only JSON.\n'+JSON.stringify({sourceWidth:a.width,sourceHeight:a.height,referenceIndices:{source:references[0],candidate:references[1],overlay:references[2],overallOriginalLeftCandidateRight:references[3]},tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index],fixedAnchors:m.fixed!.parts.find(p=>p.id===t.id)!.anchors,sharedJoints:m.fixed!.joints.filter(j=>j.parts.includes(t.id))}))})
  const result=await analyzeVision({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{...q,provider:'codex',revision:p.revision,attachments:records.map(r=>r.id)},prompt,signal,()=>{},transient,schema)
  guard(p,signal);const parsed=reviewSchema.parse(parseModelJson(result.answer)).items
  if(parsed.length!==indices.length||new Set(parsed.map(r=>r.id)).size!==indices.length||parsed.some(r=>!tiles.some(t=>t.id===r.id)))fail('정합 응답의 파츠 ID 불일치')
@@ -235,16 +280,26 @@ async function alignComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:num
   }
   for(const t of data.tiles){
    guard(p,signal);const r=m.rows[t.index],v=data.reviews.find(x=>x.id===t.id)!,raw=data.generated.get(t.index)!
-   let alignment:Alignment=v.verdict==='regenerate'?{status:'regenerate',reason:'Codex: '+v.reason}:fitSimilarity(v.points,t.crop,t.target)
-   if(v.points.length&& (!candidateLandmarksOnArt(raw,t.crop,v.points)||!candidateLandmarksOnArt(extractCrop(src,a.width,t.crop),t.crop,v.points.map(p=>({...p,candidateX:p.sourceX,candidateY:p.sourceY})))))alignment={status:'regenerate',reason:'연결점이 후보 또는 원본 전경에서 벗어남'}
-   if(v.verdict==='adjust'&&alignment.status==='uncertain')alignment={status:'regenerate',reason:'보정을 요구했으나 유효한 연결점 부족'}
+   const fixed=m.fixed!.parts.find(p=>p.id===t.id)!.anchors,joints=m.fixed!.joints.filter(j=>j.parts.includes(t.id))
+   const points:Landmark[]=v.points.flatMap(pt=>{const f=fixed.find(a=>a.id===pt.id);return f?[{sourceX:f.x,sourceY:f.y,candidateX:pt.x,candidateY:pt.y}]:[]})
+   const invalid=points.length!==v.points.length||new Set(v.points.map(p=>p.id)).size!==v.points.length||new Set(v.joints.map(p=>p.id)).size!==v.joints.length||v.joints.some(p=>!joints.some(j=>j.id===p.id))
+   let alignment:Alignment=v.verdict==='regenerate'?{status:'regenerate',reason:'Codex: '+v.reason}:invalid?{status:'regenerate',reason:'고정 기준점 ID 불일치'}:verifiedFit(points,t.crop,t.target)
+   if(points.length&& (!candidateLandmarksOnArt(raw,t.crop,points)||!candidateLandmarksOnArt(extractCrop(src,a.width,t.crop),t.crop,points.map(p=>({...p,candidateX:p.sourceX,candidateY:p.sourceY})))))alignment={status:'regenerate',reason:'연결점이 후보 또는 원본 전경에서 벗어남'}
+   if(alignment.status==='uncertain')alignment={status:'regenerate',reason:'유효한 독립 기준점 부족 · '+alignment.reason}
    let rgba=raw
    if(alignment.status==='adjusted'&&alignment.transform){const warped=warpSimilarity(raw,t.crop,alignment.transform);if(warped.clipped)alignment={status:'regenerate',reason:'보정하면 파츠가 고정 문맥 프레임 밖으로 잘림'};else rgba=warped.rgba}
-   // Identity and failed/unverified cases retain the original generated pixels.
+   const correctedJoints=v.joints.map(pt=>({...transformed(pt,alignment.transform),id:pt.id}))
+   if(alignment.status==='identity'||alignment.status==='adjusted'){
+    if(joints.some(j=>{const pt=correctedJoints.find(p=>p.id===j.id);return !pt||!checkJoint(pt,j,rgba,t.crop,t.target)}))alignment={status:'regenerate',reason:'공유 관절 위치 또는 연결부 알파 불일치'}
+    if(hitArtificialBorder(rgba,t.crop,a.width,a.height))alignment={status:'regenerate',reason:'완성 파츠가 인공 참조 프레임 경계에서 잘림'}
+    if(fixed.some(pt=>pt.kind==='edge'&&!edgeSupport(rgba,t.crop,pt,Math.max(3,Math.min(5,Math.max(t.target.width,t.target.height)*.02)))))alignment={status:'regenerate',reason:'원본 자연 윤곽 기준점과 후보 알파 경계 불일치'}
+    if(points.length!==fixed.length)alignment={status:'regenerate',reason:'고정 기준점 일부 미검증'}
+    if(points.some(pt=>!support(rgba,t.crop,{x:pt.sourceX,y:pt.sourceY},Math.max(2,Math.min(5,Math.max(t.target.width,t.target.height)*.02)))))alignment={status:'regenerate',reason:'보정 결과가 원본 기준점을 지지하지 않음'}
+   }
    if(alignment.status==='adjusted'){const saved=await writeRaster(p,m,t,rgba);r.layer=saved.file;r.layerHash=saved.hash}else{r.layer=r.candidate;r.layerHash=r.candidateHash}
-   r.reviewedHash=r.candidateHash;r.landmarks=v.points;r.alignment=alignment;r.warning=alignment.status==='identity'||alignment.status==='adjusted'?undefined:alignment.reason;delete r.error;guard(p,signal);saveMeta(p,m)
+   r.reviewedHash=r.candidateHash;r.landmarks=points;r.jointPositions=correctedJoints;r.alignment=alignment;r.warning=alignment.status==='identity'||alignment.status==='adjusted'?undefined:alignment.reason;delete r.error;guard(p,signal);saveMeta(p,m)
   }
-  logEvent('parallel-dday-align',{provider:'codex',outcome:'ok',stats:{parts:group.length,elapsedMs:Date.now()-started}})
+  const passed=group.filter(i=>validRow(m.rows[i])).length;logEvent('parallel-dday-align',{provider:'codex',outcome:passed===group.length?'ok':'warning',stats:{parts:group.length,outputCount:passed,warnings:group.length-passed,elapsedMs:Date.now()-started}})
  }
  await parallelGroups(indices,group=>run(group,true),signal)
 }
@@ -278,34 +333,127 @@ async function generatedQa(p:Project,a:Asset,m:Meta,src:Uint8Array){
  if(parts.length){const stats=measureDecomposition(src,a.width,a.height,parts);m.match=stats.rgbaMatchRate;m.silhouette=stats.silhouetteIoU}else{m.match=0;m.silhouette=0}
  return parts
 }
+async function localCompositeReview(p:Project,a:Asset,m:Meta,src:Uint8Array,combined:Uint8Array,q:Selection,signal:AbortSignal,indices:number[]){
+ const tiles=indices.map((i,j)=>reframeTile(tile(m,a,i),j,indices.length===1?1024:512))
+ const refs=[await sheet(tiles,t=>extractCrop(src,a.width,t.crop)),await sheet(tiles,t=>extractCrop(combined,a.width,t.crop))]
+ const records:Asset[]=[],transient=new Map<string,Buffer>()
+ for(const data of refs){const record=await inspect(data,'parallel-dday-final-detail.png');if(!transient.has(record.id)){records.push(record);transient.set(record.id,data)}}
+ const references=refs.map(data=>records.findIndex(r=>transient.get(r.id)!.equals(data))+1)
+ const schema={type:'object',additionalProperties:false,required:['items'],properties:{items:{type:'array',minItems:indices.length,maxItems:indices.length,items:{type:'object',additionalProperties:false,required:['id','pass','reason'],properties:{id:{type:'string',enum:tiles.map(t=>t.id)},pass:{type:'boolean'},reason:{type:'string',maxLength:240}}}}}}
+ const prompt='PARALLEL DDAY FINAL DETAIL REVIEW. Compare actual fully composited source and FINAL assembled crops, not isolated parts. For each tile review its named part at matching coordinates, visible shape/width/length, attached ends, overlap order, natural outline, hair covering eyes/face, cropping and seams. Compare visible only, do not require exact RGB. Fail if geometry differs significantly or is uncertain. Do not reject the named part for unrelated neighbor defects; for cross-part defects attribute only when the named part participates. Never modify pixels. Return one pass/reason per exact part ID.\n'+JSON.stringify({sourceWidth:a.width,sourceHeight:a.height,referenceIndices:{original:references[0],composite:references[1]},tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index],fixedAnchors:m.fixed!.parts.find(p=>p.id===t.id)!.anchors,sharedJoints:m.fixed!.joints.filter(j=>j.parts.includes(t.id))}))})
+ const result=await analyzeVision({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{...q,provider:'codex',revision:p.revision,attachments:records.map(r=>r.id)},prompt,signal,()=>{},transient,schema)
+ guard(p,signal)
+ const rows=z.strictObject({items:z.array(z.strictObject({id:z.string(),pass:z.boolean(),reason:z.string().max(240)})).max(4)}).parse(parseModelJson(result.answer)).items
+ if(rows.length!==tiles.length||new Set(rows.map(r=>r.id)).size!==tiles.length||rows.some(r=>!tiles.some(t=>t.id===r.id)))fail('최종 확대 검수 파츠 ID 오류')
+ return rows
+}
+async function wholeReview(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,signal:AbortSignal){
+ m.validationStage='whole';delete m.quality;saveMeta(p,m)
+ const parts=await generatedQa(p,a,m,src),combined=compositeParts(a.width,a.height,parts),global=silhouetteScore(src,combined,a.width,a.height)
+ const blocked=new Map<string,string>(),repairIds=new Set<string>()
+ const set=(id:string,reason:string)=>{blocked.set(id,(blocked.has(id)?blocked.get(id)+'; ':'')+reason)}
+ for(const [i,r] of m.rows.entries()){
+  if(!validRow(r))set(r.id,r.alignment?.reason??r.error??'완성 파츠 또는 정합 미검증')
+  const local=silhouetteScore(src,combined,a.width,a.height,tile(m,a,i).target)
+  if(local.union>=20&&local.iou<LOCAL_SILHOUETTE_MIN)set(r.id,'합성 영역 실루엣 '+(100*local.iou).toFixed(1)+'%')
+ }
+ // A known source-visible feature must not disappear under a different
+ // opaque layer even when the standalone shape passed its numerical fit.
+ for(const r of m.fixed!.parts){
+  if(!validRow(m.rows.find(v=>v.id===r.id)!))continue
+  for(const pt of r.anchors){
+   const visible=anchorVisibility(parts,r.id,pt,pt.kind==='edge'?3:2)
+   if(!visible.visible){
+    set(r.id,'원본에서 보이는 기준점이 합성에서 가려짐: '+pt.label)
+    if(visible.occluder){set(visible.occluder,'앞 레이어가 '+r.id+'의 원본 기준점을 가림');repairIds.add(visible.occluder)}
+   }
+  }
+ }
+ for(const j of m.fixed!.joints){
+  const rows=j.parts.map(id=>m.rows.find(r=>r.id===id)!),pts=rows.map(r=>r.jointPositions?.find(pt=>pt.id===j.id))
+  const radius=Math.min(...rows.map(r=>{const t=tile(m,a,m.rows.indexOf(r));return jointTolerance(Math.max(t.target.width,t.target.height))}))
+  if(!pts[0]||!pts[1]||Math.hypot(pts[0].x-pts[1].x,pts[0].y-pts[1].y)>radius)for(const id of j.parts)set(id,'공유 관절 두 레이어 간 거리 초과')
+ }
+ let verified=false,summary=''
+ try{
+  const refs=[await png(src,a.width,a.height),await png(combined,a.width,a.height)],records:Asset[]=[],transient=new Map<string,Buffer>()
+  for(const data of refs){const record=await inspect(data,'parallel-dday-final-review.png');if(!transient.has(record.id)){records.push(record);transient.set(record.id,data)}}
+  const referenceIndices=refs.map(data=>records.findIndex(r=>transient.get(r.id)!.equals(data))+1)
+  const schema={type:'object',additionalProperties:false,required:['pass','issues','summary'],properties:{pass:{type:'boolean'},issues:{type:'array',maxItems:m.rows.length,items:{type:'object',additionalProperties:false,required:['id','reason'],properties:{id:{type:'string',enum:m.rows.map(r=>r.id)},reason:{type:'string',maxLength:240}}}},summary:{type:'string',maxLength:240}}}
+  const prompt='PARALLEL DDAY FINAL COMPOSITE REVIEW. Independently inspect actual FINAL whole composite (native canvas, after all transforms), compare with original. Judge region by region and cross-layer visual stacking: face visibility, head/hair silhouette, body proportions, joint continuity and width, gaps and abrupt cuts, extra limbs, object omissions, size/pose/direction/placement and occlusion; no tolerance for significant geometry mismatch. Do not require exact generated RGB and do not compare unseen hidden art to unavailable original. Do not trust previous alignment result. Return pass:true ONLY if the entire composite faithfully matches source geometry and all joints and overlaps are coherent, and issues empty. For each failing region identify actual part ID(s) and a concrete correction; if cause cannot be isolated, pass:false and explain. Never modify image. Output JSON only.\n'+JSON.stringify({sourceWidth:a.width,sourceHeight:a.height,referenceIndices:{original:referenceIndices[0],composite:referenceIndices[1]},parts:m.plan.parts.map((part,i)=>({...part,target:tile(m,a,i).target})),joints:m.fixed!.joints,globalSilhouette:global.iou})
+  const result=await analyzeVision({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{...q,provider:'codex',revision:p.revision,attachments:records.map(r=>r.id)},prompt,signal,()=>{},transient,schema)
+  guard(p,signal)
+  const parsed=z.strictObject({pass:z.boolean(),issues:z.array(z.strictObject({id:z.string(),reason:z.string().max(240)})).max(63),summary:z.string().max(240)}).parse(parseModelJson(result.answer))
+  if(parsed.issues.some(x=>!m.rows.some(r=>r.id===x.id)))fail('전체 검수 파츠 ID 오류')
+  for(const issue of parsed.issues){set(issue.id,issue.reason);repairIds.add(issue.id)}
+  verified=parsed.pass&&parsed.issues.length===0;summary=parsed.summary
+ }catch(e){guard(p,signal);summary='전체 합성 검수 응답 실패 · 검증되지 않음'}
+ // Full-size composite catches global omissions; local crops catch small
+ // face/hand/limb defects that would disappear in a full-body thumbnail.
+ await parallelGroups(m.rows.flatMap((r,i)=>validRow(r)?[i]:[]),async group=>{
+  try{const rows=await localCompositeReview(p,a,m,src,combined,q,signal,group);for(const r of rows)if(!r.pass){set(r.id,r.reason||'최종 확대 검수 불합격');repairIds.add(r.id)}}
+  catch(e){guard(p,signal);for(const i of group)set(m.rows[i].id,'최종 확대 검수 응답 실패')}
+ },signal)
+ const passed=verified&&blocked.size===0&&global.iou>=GLOBAL_SILHOUETTE_MIN
+ m.quality={fingerprint:fingerprint(m),status:passed?'pass':'blocked',globalIoU:global.iou,blocked:[...blocked].map(([id,reason])=>({id,reason:reason.slice(0,400)})),summary:('전체 실루엣 '+(100*global.iou).toFixed(2)+'% · '+summary).slice(0,400),repairIds:[...repairIds]}
+ m.validationStage='done';saveMeta(p,m)
+ logEvent('parallel-dday-review',{outcome:passed?'ok':'warning',stats:{parts:m.rows.length,outputCount:m.rows.length-blocked.size,warnings:blocked.size,silhouetteIoU:global.iou}})
+}
+async function wholeRepair(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,signal:AbortSignal,allowed:number[]){
+ await wholeReview(p,a,m,src,q,signal)
+ if(m.quality?.status==='pass')return
+ // Only independently verified but globally failing parts are eligible for
+ // one additional automatic pass. Unverified parts exhausted local retry;
+ // preserve those drafts and report them rather than looping indefinitely.
+ const ids=new Map(m.quality!.blocked.map(i=>[i.id,i.reason]))
+ const targets=allowed.filter(i=>validRow(m.rows[i])&&!m.rows[i].wholeRetryCount&&m.quality?.repairIds?.includes(m.rows[i].id)&&ids.has(m.rows[i].id))
+ if(!targets.length)return
+ const previous=new Map(targets.map(i=>[i,{...m.rows[i]}]))
+ await parallelGroups(targets,async group=>{
+  for(const i of group){
+   guard(p,signal)
+   const old=previous.get(i)!;m.rows[i].wholeRetryCount=1;saveMeta(p,m)
+   const result=await generateComplete(p,a,m,src,[i],q,signal,'Fix ONLY this part geometry: final composite review: '+ids.get(old.id))
+   if(result.errors.has(i)){m.rows[i]={...old,wholeRetryCount:1,warning:'전체 검수 재생성 실패 · 이전 후보 유지'};saveMeta(p,m);continue}
+   await alignComplete(p,a,m,src,[i],q,signal)
+   if(!validRow(m.rows[i])){m.rows[i]={...old,wholeRetryCount:1,warning:'전체 검수 재생성 실패 · 이전 후보 유지'};saveMeta(p,m)}
+  }
+ },signal)
+ await wholeReview(p,a,m,src,q,signal)
+}
 async function completeGenerated(p:Project,a:Asset,m:Meta,q:Selection,signal:AbortSignal){
  const src=await source(p,a)
+ if(m.qaVersion!==1)fail('이전 정합 방식 작업입니다. 새 PSD 작업 사본을 만드세요.')
+ await fixedSource(p,a,m,src,q,signal)
+ if(m.phase==='review'&&!qualityPass(m)){await wholeReview(p,a,m,src,q,signal);m.version++;saveMeta(p,m);return view(p,m)}
  if(m.phase==='generate'){
+  m.validationStage='generate';saveMeta(p,m)
   const requested=m.rows.flatMap((r,i)=>r.candidate?[]:[i])
   const result=await generateComplete(p,a,m,src,requested,q,signal)
   for(const [i,error] of result.errors)m.rows[i].error=error
   m.phase='align';m.version++;saveMeta(p,m)
  }
  if(m.phase==='align'){
+  m.validationStage='align';saveMeta(p,m)
   const needed=m.rows.flatMap((r,i)=>r.candidate&&r.reviewedHash!==r.candidateHash?[i]:[])
   await alignComplete(p,a,m,src,needed,q,signal)
   await autoRetryAlignment(p,a,m,src,m.rows.map((_,i)=>i),q,signal)
-  guard(p,signal);await generatedQa(p,a,m,src);m.phase='review';m.version++;saveMeta(p,m)
-  logEvent('parallel-dday-review',{outcome:'ok',stats:{parts:m.rows.length,outputCount:m.rows.filter(r=>r.layer).length,warnings:m.rows.filter(r=>r.warning||r.error).length}})
+  guard(p,signal);await wholeRepair(p,a,m,src,q,signal,m.rows.map((_,i)=>i));m.phase='review';m.version++;saveMeta(p,m)
  }
  return view(p,m)
 }
 async function repairGenerated(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],q:Selection,signal:AbortSignal,reason:string){
+ if(m.qaVersion!==1||!m.fixed)fail('이전 정합 방식 작업입니다. 새 PSD 작업 사본을 만드세요.')
  const previous=new Map(indices.map(i=>[i,{...m.rows[i]}]))
- m.version++;m.repairIds=indices.map(i=>m.rows[i].id);saveMeta(p,m)
+ delete m.quality;m.version++;m.repairIds=indices.map(i=>m.rows[i].id);saveMeta(p,m)
  try{
   const result=await generateComplete(p,a,m,src,indices,q,signal,reason)
   for(const [i,error] of result.errors){const old=previous.get(i)!;m.rows[i]={...old,...(old.layer?{warning:'수정 요청 실패 · 이전 완성 파츠 유지: '+error}:{error})};saveMeta(p,m)}
-  for(const i of result.changed)m.rows[i].retryCount=0
+  for(const i of result.changed){m.rows[i].retryCount=0;m.rows[i].wholeRetryCount=0}
   await alignComplete(p,a,m,src,result.changed,q,signal)
   await autoRetryAlignment(p,a,m,src,result.changed,q,signal)
   for(const i of result.changed){const r=m.rows[i],old=previous.get(i)!;if((r.alignment?.status==='regenerate'||r.alignment?.status==='uncertain')&&old.layer){m.rows[i]={...old,warning:'수정 후보 정합 실패 · 이전 완성 파츠 유지: '+r.alignment.reason};saveMeta(p,m)}}
-  guard(p,signal);await generatedQa(p,a,m,src)
+  guard(p,signal);await wholeRepair(p,a,m,src,q,signal,indices.filter(i=>result.changed.includes(i)))
  }catch(e){for(const i of indices){const old=previous.get(i)!;if(m.rows[i].reviewedHash!==m.rows[i].candidateHash)m.rows[i]=old}throw e}
  finally{delete m.repairIds;m.version++;saveMeta(p,m)}
  return view(p,m)
@@ -377,7 +525,7 @@ export async function parallelStart(p:Project,input:unknown,signal:AbortSignal){
   const area=plan.parts.reduce((sum,t,i)=>{const b=tileFor(t,i,a.width,a.height,0).crop;return sum+b.width*b.height},0)
   if(area>MAX_CROPPED_PIXELS)fail('참조 영역 합계가 너무 큽니다. 범위를 줄이세요.')
   guard(p,signal)
-  const m:Meta={job:randomUUID(),asset:a.id,version:0,pipeline:'generated-v2',sourceWidth:a.width,sourceHeight:a.height,phase:'generate',plan,rows:plan.parts.map(t=>({id:t.id,visible:0,restored:0,hidden:0})),brief:q.brief,residual:0}
+  const m:Meta={job:randomUUID(),asset:a.id,version:0,pipeline:'generated-v2',qaVersion:1,sourceWidth:a.width,sourceHeight:a.height,phase:'generate',plan,rows:plan.parts.map(t=>({id:t.id,visible:0,restored:0,hidden:0})),brief:q.brief,residual:0}
   fs.mkdirSync(local(p.id,dirName(m.job)));saveMeta(p,m);atomic(JSON.stringify({job:m.job}),p.id,ptr(a.id))
   return complete(p,a,m,q,signal)
  })
@@ -431,8 +579,10 @@ export async function parallelApprove(p:Project,input:unknown){
  return locked(p,a,async()=>{
   const m=loadMeta(p,a.id,q.job);assertVersion(p,m,q.version);if(m.phase!=='review')fail('검수 완료 전 승인 불가')
   if(m.rows.some(r=>!r.layer||r.error))fail('복원 실패 파츠를 먼저 수정하세요.')
+   if(m.pipeline&&!qualityPass(m))fail('정합 또는 전체 합성 검증 미통과 · 문제 파츠를 수정하세요. 이전 버전은 새 PSD 작업 사본 필요')
   const src=await source(p,a),parts=m.pipeline==='generated-v2'?await generatedQa(p,a,m,src):await qa(p,a,m,src,readOwner(p,a,m))
-  const state={width:a.width,height:a.height,layers:parts} as DdayState
+  if(m.pipeline&&silhouetteScore(src,compositeParts(a.width,a.height,parts),a.width,a.height).iou<GLOBAL_SILHOUETTE_MIN)fail('전체 실루엣 검증 실패')
+   const state={width:a.width,height:a.height,layers:parts} as DdayState
   const data=writeLayeredPsd(a.width,a.height,a.id,ddaySemanticPlan(state),parts,true)
   writeBinary(p,m,'approved.psd',data);m.psdHash=digest(data);m.phase='approved';m.version++;saveMeta(p,m);return view(p,m)
  })
