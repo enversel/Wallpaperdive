@@ -91,3 +91,36 @@ export function uecoRaster(source:Uint8Array,w:number,p:UMask,zOrder:number,cand
  const {id,name,role,side}=p.layer,h=source.length/(w*4)
  return {part:{id,name,role,side,zOrder,parentId:null,pivot:[(b.x+b.width/2)/w,(b.y+b.height/2)/h],box:b,rgba,visibleMask,repairMask,visiblePixels:p.visibleCount,repairPixels:p.hiddenCount,repairRequestedPixels:p.hiddenCount,repairFilledPixels:filled},missing}
 }
+
+// Coverage and possible copied-occluder diagnostics are independent of ownership.
+// These checks never modify or remove candidate or source pixels.
+export type HiddenQuality={missing:number;weak:number;copyEdges:number;matchedEdges:number;copied:boolean;ready:boolean}
+export function hiddenQuality(source:Uint8Array,w:number,p:UMask,rgba?:Uint8Array):HiddenQuality{
+ const b=p.box,n=b.width*b.height
+ if(rgba&&rgba.length!==n*4)throw Error('저장 후보 크기 불일치')
+ let missing=0,weak=0,copyEdges=0,matchedEdges=0
+ const difference=(a:Uint8Array,i:number,c:Uint8Array,j:number)=>Math.max(Math.abs(a[i]-c[j]),Math.abs(a[i+1]-c[j+1]),Math.abs(a[i+2]-c[j+2]))
+ for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++){
+  const k=y*b.width+x;if(!p.hidden[k])continue
+  const alpha=rgba?.[k*4+3]??0
+  if(alpha<32){missing++;continue}
+  const interior=x>0&&x+1<b.width&&y>0&&y+1<b.height&&p.hidden[k-1]&&p.hidden[k+1]&&p.hidden[k-b.width]&&p.hidden[k+b.width]
+  if(interior&&alpha<224)weak++
+  if(!rgba||!interior||alpha<224)continue
+  const a=((b.y+y)*w+b.x+x)*4
+  if(source[a+3]<245)continue
+  for(const step of [1,b.width]){
+   const j=k+step,c=a+(step===1?4:w*4)
+   if(!p.hidden[j]||source[c+3]<245||rgba[j*4+3]<224||difference(source,a,source,c)<25)continue
+   copyEdges++
+   if(difference(rgba,k*4,source,a)<=20&&difference(rgba,j*4,source,c)<=20&&difference(rgba,k*4,rgba,j*4)>=15)matchedEdges++
+  }
+ }
+ // Texture/edge match with the *occluding* object, not generic same-color skin.
+ // Review threshold deliberately conservative; reject no pixels automatically.
+ const copied=copyEdges>=64&&matchedEdges/copyEdges>=.7
+ return {missing,weak,copyEdges,matchedEdges,copied,ready:missing===0&&weak===0&&!copied}
+}
+export function hiddenQualityMessage(q:HiddenQuality){
+ return [q.missing?'투명 또는 미복원 '+q.missing+'px':'',q.weak?'가림 내부 반투명 '+q.weak+'px':'',q.copied?'상위 레이어 그림 복제 의심 (일치 경계 '+q.matchedEdges+'/'+q.copyEdges+')':''].filter(Boolean).join(' · ')
+}

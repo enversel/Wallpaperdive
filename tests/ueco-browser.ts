@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {chromium} from 'playwright'
 import {mkdtempSync,rmSync,writeFileSync,readFileSync,existsSync} from 'node:fs'
 import {join} from 'node:path'
+import {createRequire} from 'node:module'
 import {tmpdir} from 'node:os'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
@@ -16,14 +17,15 @@ const w=128,h=128,raw=new Uint8Array(w*h*4)
 for(let y=40;y<100;y++)for(let x=40;x<100;x++)raw.set([40,90,170,255],(y*w+x)*4)
 for(let y=20;y<60;y++)for(let x=20;x<80;x++)raw.set([180,40,60,255],(y*w+x)*4)
 const source=join(dir,'source.png');writeFileSync(source,await sharp(raw,{raw:{width:w,height:h,channels:4}}).png().toBuffer())
+const faint=await sharp({create:{width:1024,height:1024,channels:4,background:{r:0,g:255,b:0,alpha:.4}}}).png().toBuffer()
 const candidate=await sharp({create:{width:1024,height:1024,channels:4,background:'#00ff00'}}).png().toBuffer()
-installCli(dir,`const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert/strict'),send=x=>console.log(JSON.stringify(x))
+installCli(dir,`const args=process.argv.slice(2),fs=require('node:fs'),assert=require('node:assert/strict'),sharp=require(${JSON.stringify(createRequire(import.meta.url).resolve('sharp'))}),send=x=>console.log(JSON.stringify(x))
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
 else if(args[0]==='login')console.error('Logged in using ChatGPT')
 else if(args[0]==='app-server'){
  const threadId='223f23f1-970a-4c1f-af0f-827f021289ad',turnId='turn-ueco'
- require('readline').createInterface({input:process.stdin}).on('line',line=>{
+ require('readline').createInterface({input:process.stdin}).on('line',async line=>{
  const {id,method,params:p}=JSON.parse(line),reply=result=>send({id,result}),event=(method,x)=>send({method,params:{threadId,turnId,...x}})
  if(method==='initialize')reply({})
  if(method==='model/list')reply({data:[{model:'test-model',isDefault:true,defaultReasoningEffort:'ultra',supportedReasoningEfforts:[{reasoningEffort:'ultra'}]}]})
@@ -34,9 +36,11 @@ else if(args[0]==='app-server'){
  if(method==='turn/start'){
   reply({turn:{id:turnId}});const text=p.input[0].text
   if(text.startsWith('UECO MASKED INPAINT')){
-   fs.appendFileSync(${JSON.stringify(join(dir,'requests.log'))},'restore\\n')
-   assert(text.includes('USER hidden region')&&text.includes('nativeCrop'))
-   const item={id:'sheet',type:'imageGeneration',status:'completed',result:'${candidate.toString('base64')}'}
+   const log=${JSON.stringify(join(dir,'requests.log'))},previous=fs.existsSync(log)?fs.readFileSync(log,'utf8'):'';fs.appendFileSync(log,'restore\\n')
+   assert(text.includes('USER hidden region')&&text.includes('nativeCrop')&&text.includes('occluding object is already removed'));const refs=p.input.filter(v=>v.type==='localImage');assert.equal(refs.length,2)
+   // Actual attached pixels: the red occluding rectangle is absent from both references.
+   for(const ref of refs){const pixels=await sharp(fs.readFileSync(ref.path)).ensureAlpha().raw().toBuffer();let red=0,blue=0;for(let j=0;j<pixels.length;j+=4)if(pixels[j+3]){if(pixels[j]===180&&pixels[j+1]===40&&pixels[j+2]===60)red++;if(pixels[j]===40&&pixels[j+1]===90&&pixels[j+2]===170)blue++}assert.equal(red,0);assert(blue>0)}
+   const item={id:'sheet',type:'imageGeneration',status:'completed',result:previous?'${candidate.toString('base64')}':'${faint.toString('base64')}'}
    event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
   }else if(text.includes('Infer rigging roles')){
    fs.appendFileSync(${JSON.stringify(join(dir,'requests.log'))},'joints\\n')
@@ -96,6 +100,13 @@ try{
   await dialog.getByText(/원본 배정 5200\/5200px/).waitFor().catch(async e=>{console.error(await dialog.innerText());throw e})
   assert(!existsSync(join(dir,'requests.log')))
   await dialog.getByRole('button',{name:'이대로 복원 시작'}).click()
+  await dialog.getByText(/가림 내부 반투명/).first().waitFor({timeout:90000})
+  assert.equal(await dialog.getByRole('button',{name:'이대로 복원 시작'}).count(),0)
+  assert.equal(await dialog.getByRole('button',{name:'PSD 승인 · 리깅 첨부'}).count(),0)
+  await dialog.getByRole('button',{name:'미완료 파츠 다시 복원'}).click()
+  await dialog.getByRole('button',{name:'PSD 승인 · 리깅 첨부'}).waitFor({timeout:90000})
+  await dialog.getByLabel('옆머리1 재복원 선택').check();await dialog.getByRole('button',{name:'선택 파츠 다시 복원 (1)'}).click()
+  await page.waitForFunction(()=>!document.querySelector('.ueco-workshop[data-agent-job="busy"]'))
   await dialog.getByRole('button',{name:'PSD 승인 · 리깅 첨부'}).waitFor({timeout:90000})
   const event=page.waitForEvent('download');await dialog.getByRole('button',{name:'PSD 승인 · 리깅 첨부'}).click()
   const psd=join(dir,'result.psd');await (await event).saveAs(psd)
@@ -105,8 +116,8 @@ try{
   await dialog.getByText('PSD 레이어 첨부 완료',{exact:true}).waitFor()
   await dialog.getByRole('button',{name:'AI 관절·부모 추론'}).click()
   await dialog.getByRole('button',{name:'관절 계획 승인'}).click()
-  assert.equal(readFileSync(join(dir,'requests.log'),'utf8').trim(),'restore\njoints')
+  assert.equal(readFileSync(join(dir,'requests.log'),'utf8').trim(),'restore\nrestore\nrestore\njoints')
   assert.deepEqual(errors,[])
-  console.log('UECO browser: manual lasso, auto intersection, brush erase/paint, WPDL download/resume, one mock hidden-only sheet, exact source composite, PSD import and AI joint submission')
+  console.log('UECO browser: manual lasso, auto intersection, brush erase/paint, WPDL download/resume, initial faint candidate blocked, failed and completed part retries, hidden-only sheet, exact source composite, PSD import and AI joint submission')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

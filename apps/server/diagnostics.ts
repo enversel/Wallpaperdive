@@ -15,7 +15,7 @@ import { root, resolveStorageRoot, Problem } from './storage.ts'
  */
 export type LogLevel = 'off'|'errors'|'normal'|'debug'
 const phases = [
- 'ueco-mask','ueco-image','server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
+ 'ueco-mask','ueco-image','ueco-hidden-review','server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {newWpdl,wpdlSchema,makeUecoPlan,autoHiddenMask,brushMask,uecoRaster,type ULayer} from '../packages/ueco.ts'
+import {newWpdl,wpdlSchema,makeUecoPlan,autoHiddenMask,brushMask,uecoRaster,hiddenQuality,type ULayer} from '../packages/ueco.ts'
 import {compositeParts} from '../packages/decomposition.ts'
 import {writeLayeredPsd,readLayeredPsd} from '../apps/server/psd.ts'
 import {ddaySemanticPlan,type DdayState} from '../packages/dday.ts'
@@ -37,4 +37,20 @@ test('UECO near-opaque visible byte copy, invalid brush and explicit omitted bac
  const v=uecoRaster(src,w,p.parts[0],2).part
  assert(v.rgba.some((val,j)=>j%4===3&&val===253))
  d.layers[0].points=[];d.layers[0].closed=false;const q=makeUecoPlan(d,src);assert(q.unassigned>0);assert(q.empty.length)
+})
+
+test('UECO distinguishes alpha holes, nearly transparent interiors and textured original occluder imitation',()=>{
+ const w=80,h=80,d=newWpdl(asset,w,h);d.layers=d.layers.slice(0,2)
+ Object.assign(d.layers[0],{points:rect(2,2,58,58),closed:true});Object.assign(d.layers[1],{points:rect(10,10,72,72),closed:true})
+ const src=new Uint8Array(w*h*4)
+ for(let y=10;y<72;y++)for(let x=10;x<72;x++)src.set([30,60,90,255],(y*w+x)*4)
+ for(let y=2;y<58;y++)for(let x=2;x<58;x++)src.set((x%2)?[240,180,40,255]:[50,30,90,255],(y*w+x)*4)
+ const p=makeUecoPlan(d,src).parts[1],b=p.box
+ const copy=new Uint8Array(b.width*b.height*4),good=copy.slice(),faint=copy.slice()
+ for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++){let j=(y*b.width+x)*4,k=((b.y+y)*w+b.x+x)*4;copy.set(src.subarray(k,k+4),j);good.set([0,255,0,253],j);faint.set([0,255,0,100],j)}
+ assert(hiddenQuality(src,w,p,copy).copied)
+ assert.equal(hiddenQuality(src,w,p,copy).ready,false)
+ assert(hiddenQuality(src,w,p,faint).weak>0)
+ assert.equal(hiddenQuality(src,w,p,undefined).missing,p.hiddenCount)
+ assert.equal(hiddenQuality(src,w,p,good).ready,true)
 })
