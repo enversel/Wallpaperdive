@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {WandSparkles,X} from 'lucide-react'
 import {type Asset} from '../../packages/schema'
-import {DDAY_MAX_PARTS,ddayPlan} from '../../packages/dday'
+import {DDAY_MAX_PARTS,ddayPlan,ddayPlanErrorDetail} from '../../packages/dday'
 import type {SegmentationEngines} from '../server/sam'
 import type {DdayView} from '../server/dday'
 import {post,locationOf,type Studio} from './studio'
@@ -46,7 +46,7 @@ export function DdayWorkshop({s,a,initialBrief,agent,back,close,attach,samdayMod
   if(!canUse||!confirm('원본 이미지를 Codex에 전송해 앞뒤 순서와 대략적인 위치만 추론합니다. 계정 사용량이 발생할 수 있습니다.'))return
   void run('Codex · 레이어 순서 추론',async(ref,signal)=>{const v=await json('plan',{...ref,asset:a.id,provider:'codex',model,effort,confirmed:true,brief,maxParts,...(samdayMode?{samday:true,sourceFirst:true}:{})},signal);setPlanText(JSON.stringify(v.plan,null,2));setShowPlan(true)})
  }
- function parsed(){try{return ddayPlan.parse(JSON.parse(planText))}catch{fail('파트 순서 JSON을 확인하세요. 고유 ID, 이름, 역할, 방향, [왼쪽,위,오른쪽,아래] 범위가 필요합니다.');return undefined}}
+ function parsed(){try{return ddayPlan.parse(JSON.parse(planText))}catch(e){fail('파트 순서 JSON을 확인하세요. '+ddayPlanErrorDetail(e));return undefined}}
  function start(){const plan=parsed();if(!plan)return
   if(!confirm('이 순서대로 새 PSD 작업 사본을 만들까요? 기존 승인 파일과 원본은 그대로 보존됩니다.'))return
   void run('고정 캔버스 PSD 저장',async(ref,signal)=>{const v:DdayView=await json('start',{...ref,asset:a.id,plan,mode,confirmed:true,newCopy:newCopy||undefined,...(samdayMode?{samday:{engine,budget,redrawVisible:redraw}}:{})},signal);update(v);setNewCopy(false);setShowPlan(false);setView('work');if(v.samday?.foregroundReview)setZoom(false);else if(samdayMode&&autoStart)await automatic(ref,signal,v)})

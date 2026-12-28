@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {makeDdayState,cutDday,fillDday,ddayQa,ddayComposite,alphaMask,maskFromCandidate,applyMaskStrokes,ddayPlan,qualityOwnership,connectedReveal,undoLatestDdayCut} from '../packages/dday.ts'
+import {makeDdayState,cutDday,fillDday,ddayQa,ddayComposite,alphaMask,maskFromCandidate,applyMaskStrokes,ddayPlan,ddayPlanErrorDetail,qualityOwnership,connectedReveal,undoLatestDdayCut} from '../packages/dday.ts'
 import {writeLayeredPsd,readLayeredPsd} from '../apps/server/psd.ts'
 import {ddaySemanticPlan,ddayWorkPart} from '../packages/dday.ts'
 import {readPsd,getLayerImageData} from 'ag-psd'
@@ -105,4 +105,19 @@ test('quality semantic mask refuses disconnected automatic islands',()=>{
  hole[18]=255;mask[18]=255;mask[19]=255;mask[27]=255;mask[61]=255
  const connected=connectedReveal(mask,hole,8,8)
  assert.deepEqual([...connected.entries()].filter(([,v])=>v).map(([i])=>i),[18,19,27])
+})
+
+
+test('DDAY accepts actual structured nullable hints and long semantic descriptions without changing coordinates',()=>{
+ const description='가려진 면을 복원한다. '.repeat(20)
+ assert(description.length>240)
+ const tail={id:'tail',name:'Tail',role:'tail',side:'right',region:[.1,.2,.8,.9],samPoints:[[.3,.4,1],[.7,.5,0]],description,excludes:'chair',contextRegion:null,revealTarget:null,visibleRegion:null,visibleArea:null,hiddenFraction:null,needsRestore:false}
+ const other={id:'chair',name:'Chair',role:'other',side:'center',region:[.2,.3,.9,1],contextRegion:null,revealTarget:null}
+ const plan=ddayPlan.parse({parts:[tail,other]})
+ assert.equal(plan.parts[0].description,description);assert.deepEqual(plan.parts[0].region,tail.region);assert.deepEqual(plan.parts[0].samPoints,tail.samPoints)
+ assert.equal(plan.parts[0].contextRegion,undefined);assert.equal(plan.parts[1].revealTarget,undefined)
+ const error=ddayPlan.safeParse({parts:[tail,{...other,region:[.9,.3,.2,1]}]})
+ assert(!error.success);assert.match(ddayPlanErrorDetail(error.error),/파트 2번.*region/)
+ assert(!ddayPlan.safeParse({parts:[tail,{...other,description:'x'.repeat(1001)}]}).success)
+ assert(!ddayPlan.safeParse({parts:[tail,{...other,id:'tail'}]}).success)
 })

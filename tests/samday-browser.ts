@@ -24,7 +24,9 @@ const region=[.3,.2,.7,.8],plan={parts:[
  {id:'collar',name:'Collar',role:'accessory',side:'center',region:[.18,.55,.28,.65],samPoints:[[.23,.6,1],[.5,.6,0]],needsRestore:false},
  {id:'face',name:'Face',role:'face',side:'center',region,samPoints:[[.5,.6,1]],needsRestore:false,occludedBy:['hair']}
 ]}
-for(const p of plan.parts)(p as any).visibleRegion=p.region
+for(const p of plan.parts)Object.assign(p,{visibleRegion:p.region,contextRegion:null,description:'Retain the source texture and the original coordinates. '.repeat(6)})
+Object.assign(plan.parts[1],{revealTarget:null})
+Object.assign(plan.parts[2],{revealTarget:null,hiddenFraction:null})
 const restored=await sharp(await png(face.replace('#975544','#ffc0a0')+collar.replace('#00aa55','#ff00ff')+'<rect x="25" y="22" width="5" height="5" fill="#334455"/>')).resize(944,944,{fit:'fill',kernel:'nearest'}).extend({left:40,right:40,top:40,bottom:40,background:'#00000000'}).png().toBuffer()
 installCli(dir,`const fs=require('node:fs'),assert=require('node:assert'),send=x=>console.log(JSON.stringify(x)),args=process.argv.slice(2)
 if(args[0]==='--version')console.log('codex-cli 0.180.0')

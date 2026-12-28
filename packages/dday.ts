@@ -2,6 +2,7 @@ import {z} from 'zod'
 import {compositeParts,decompositionRoles,measureDecomposition,semanticPlan,type Box,type SemanticPlan,type DecomposedPart} from './decomposition.ts'
 
 export const DDAY_MAX_PARTS=64
+export const DDAY_METADATA_MAX_LENGTH=1000
 const unit=z.number().min(0).max(1)
 const samHint=z.tuple([unit,unit,z.union([z.literal(0),z.literal(1)])])
 const fractionRange=z.tuple([unit,unit]).refine(([a,b])=>a<=b,'Invalid fraction range')
@@ -12,7 +13,7 @@ export const ddayTarget=z.strictObject({
  region:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid region'),
  // ECO: full region is separate from what the source actually shows.
  visibleRegion:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid visible region').optional(),
- samPoints:z.array(samHint).max(16).optional(),needsRestore:z.boolean().optional(),description:z.string().max(240).optional(),excludes:z.string().max(240).optional(),
+ samPoints:z.array(samHint).max(16).optional(),needsRestore:z.boolean().optional(),description:z.string().max(DDAY_METADATA_MAX_LENGTH).optional(),excludes:z.string().max(DDAY_METADATA_MAX_LENGTH).optional(),
  occludedBy:z.array(z.string()).max(63).optional(),
  visibleArea:fractionRange.optional(),hiddenFraction:fractionRange.optional(),
  revealTarget:z.strictObject({name:z.string().trim().min(1).max(80),samPoints:z.array(samHint).max(16).optional(),region:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid reveal region')}).optional(),
@@ -20,7 +21,28 @@ export const ddayTarget=z.strictObject({
 })
 export const ddayMode=z.enum(['strict','quality'])
 export type DdayMode=z.infer<typeof ddayMode>
-export const ddayPlan=z.strictObject({parts:z.array(ddayTarget).min(2).max(DDAY_MAX_PARTS)}).refine(v=>new Set(v.parts.map(p=>p.id)).size===v.parts.length,'Duplicate layer ID')
+// Structured model output uses null for missing optional hints. Accept the same
+// representation for model responses, manually pasted plans and saved plans.
+export const ddayPlan=z.preprocess(value=>{
+ if(!value||typeof value!=='object'||Array.isArray(value))return value
+ const plan=value as Record<string,unknown>
+ if(!Array.isArray(plan.parts))return value
+ return {...plan,parts:plan.parts.map(v=>{
+  if(!v||typeof v!=='object'||Array.isArray(v))return v
+  const part={...v as Record<string,unknown>}
+  for(const key of ['contextRegion','revealTarget','visibleRegion','visibleArea','hiddenFraction'])if(part[key]===null)delete part[key]
+  return part
+ })}
+},z.strictObject({parts:z.array(ddayTarget).min(2).max(DDAY_MAX_PARTS)}).refine(v=>new Set(v.parts.map(p=>p.id)).size===v.parts.length,'Duplicate layer ID'))
+/** Expose the exact field rather than asking users to guess which of dozens of
+ * parts was rejected. Do not include arbitrary model text in error messages. */
+export function ddayPlanErrorDetail(error:unknown){
+ if(!(error instanceof z.ZodError))return 'JSON 구문 오류'
+ const issue=error.issues[0]
+ if(!issue)return 'JSON 형식 오류'
+ const field=issue.path[0]==='parts'&&typeof issue.path[1]==='number'?'파트 '+(issue.path[1]+1)+'번 / '+issue.path.slice(2).join('.'):'파트 목록'
+ return field+' · '+issue.message
+}
 export type DdayPlan=z.infer<typeof ddayPlan>
 export type DdayTarget=z.infer<typeof ddayTarget>
 export const DDAY_LIMIT=12_000_000

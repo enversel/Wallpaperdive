@@ -1,7 +1,7 @@
 import {useEffect,useRef,useState} from 'react'
 import {WandSparkles,X} from 'lucide-react'
 import {type Asset} from '../../packages/schema'
-import {ddayPlan} from '../../packages/dday'
+import {ddayPlan,ddayPlanErrorDetail} from '../../packages/dday'
 import type {ParallelView} from '../server/parallel-dday'
 import {post,locationOf,type Studio} from './studio'
 import {Icon} from './controls'
@@ -38,7 +38,7 @@ export function ParallelDdayWorkshop({s,a,initialBrief,agent,back,close,attach}:
   if(!canUse)return
   if(approval&&(!foregroundReview||foregroundReview.hash!==approval||foregroundReview.brief!==brief||!confirm('자동 배경 제거 검수 경고를 확인했습니다. 이 후보의 잔여 배경 또는 누락을 감수하고 현재 전경을 기준으로 계속할까요?')))return
   let plan:ReturnType<typeof ddayPlan.parse>|undefined
-  if(showPlan){try{plan=ddayPlan.parse(JSON.parse(planText))}catch{fail('순서 JSON을 확인하세요.');return}}
+  if(showPlan){try{plan=ddayPlan.parse(JSON.parse(planText))}catch(e){fail('순서 JSON을 확인하세요. '+ddayPlanErrorDetail(e));return}}
   if(!confirm('Codex에 원본과 좌표를 보내 배경이 있으면 먼저 자동 제거하고 완성 파츠를 여러 개씩 생성하고 연결점 정합을 자동 처리합니다. '+(strategy==='source-first'?'ECO 원본 가시부 · 의미 소유권 · 숨은 면 복원. 최초 이미지 최대 '+initialCap+'시트, 자동 추가 2시트'+(!a.transparent?', 배경 최대 2회':'')+'. 비전 최대 '+(a.transparent?'5':'7')+'회.':strategy==='economy'?'CPU 정합 우선 · 자동 추가 복원 최대 2시트 · 불확실 비전 정합 최대 2시트.':'기존 정밀 모드 · 추가 개별 생성 및 검수 호출이 많을 수 있습니다.')+' 계정 사용량이 발생하며 마지막 검수 전에는 중간 승인을 기다리지 않습니다. 시작할까요?'))return
   oldJob.current=newCopy?state?.job??null:null;void run(a.transparent?'병렬 완성 파츠 생성 · 연결점 정합 진행 중':'자동 배경 제거 · 완성 파츠 생성 및 정합 진행 중',async(ref,signal)=>{setState(await json('start',{...ref,asset:a.id,...provider,brief,maxParts,plan,strategy,initialCap,newCopy:newCopy||undefined,foregroundApproval:approval},signal));setNewCopy(false);setForegroundReview(undefined)})
  }
