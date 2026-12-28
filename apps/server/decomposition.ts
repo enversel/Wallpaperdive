@@ -5,7 +5,7 @@ import {MAX_SEMANTIC_PARTS,SAM_MAX_TOTAL_PIXELS} from '../../packages/rig-limits
 import {logEvent} from './diagnostics.ts'
 import {visibleOnly,mergeAnchoredOcclusion,anchoredVisibleInput} from '../../packages/anchored.ts'
 import {expired,refresh,retainUntilIdle} from './draft-lifetime.ts'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { z } from 'zod'
 import { hash, uid, type Asset, type Project } from '../../packages/schema.ts'
@@ -64,7 +64,7 @@ export interface DecompositionView {
   parts: DecompositionPartView[]
   qa: DecompositionQA
   assembly?: {sheet: Asset; ignoredPixels: number; plan: AssemblyPlan}
-  psd?:{imported:true}
+  psd?:{imported:true;reference?:'foreground'|'unavailable'}
   anchored?:{phase:'cut'|'occlusion';visiblePlan:SemanticPlan;includeBase:boolean;recoverySaved?:boolean;sam?:SamAudit;peel?:true;peelId?:string;peelSaved?:number}
 }
 type Draft = {
@@ -468,13 +468,29 @@ export async function importDecompositionPsd(p:Project,input:unknown,data:Buffer
  preparing=true
  try{
   const result=readLayeredPsd(data,source.width,source.height,source.id)
-  const rgba=await decode(bytes(p.id,source.id),source)
+  // The PSD never supplies a filesystem path. Only resolve approved local
+  // records bound to this project, original asset and foreground digest.
+  let reference:NonNullable<DecompositionView['psd']>['reference']
+  let dataForQa=bytes(p.id,source.id)
+  if(result.foregroundHash){
+   const key='foreground-'+source.id+'-'+result.foregroundHash+'.json'
+   const record=fs.existsSync(local(p.id,key))?z.strictObject({job:uid,file:z.string().regex(/^[a-f0-9-]{36}\.png$/)}).parse(JSON.parse(read(1024,p.id,key).toString())):undefined
+   if(record&&fs.existsSync(local(p.id,'parallel-dday-'+record.job,record.file))){
+    dataForQa=read(32*1024**2,p.id,'parallel-dday-'+record.job,record.file)
+    if(createHash('sha256').update(dataForQa).digest('hex')!==result.foregroundHash)throw new Problem('승인 전경 해시 불일치')
+    reference='foreground'
+   }else{
+    reference='unavailable'
+    result.warnings.push('승인 전경을 찾지 못해 전경 대비 원본 일치율을 측정할 수 없습니다.')
+   }
+  }
+  const rgba=await decode(dataForQa,source)
   const chunks:Chunk[]=[]
   for(const raw of result.parts)chunks.push(await encodeChunk(raw,source))
   const qa=measureDecomposition(rgba,source.width,source.height,result.parts,0,result.warnings)
   const composite=await rgbaPng(compositeParts(source.width,source.height,result.parts),source.width,source.height)
   check(p)
-  const job=randomUUID(),draft:Draft={project:p.id,revision:p.revision,source,plan:result.plan,rgba,chunks,psd:{imported:true},qa,composite,initialWarnings:result.warnings,busy:false,expires:Date.now()+TTL}
+  const job=randomUUID(),draft:Draft={project:p.id,revision:p.revision,source,plan:result.plan,rgba,chunks,psd:{imported:true,reference},qa,composite,initialWarnings:result.warnings,busy:false,expires:Date.now()+TTL}
   retain(job,draft)
   return publicView(job,draft)
  }finally{preparing=false}

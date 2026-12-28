@@ -55,7 +55,7 @@ const knownErrorCodes = new Set([
 const allowedStats = [
  'width','height','bytes','inputBytes','outputBytes','sourceWidth','sourceHeight','sheetWidth','sheetHeight',
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
- 'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','sourceEligible','sourceEdges','matches','inliers','assignedPixels',
+ 'usedDirectML','overlapPixels','unassignedPixels','insidePixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','sourceEligible','sourceEdges','matches','inliers','assignedPixels',
  'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent','imageCallsUsed','imageCallsCap','maskClosed','samScore','coverage',
  'normalizedDigits','jsonOffset','partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate','anchors','registrationBefore','registrationAfter','registrationDxAbs','registrationDyAbs','registrationDxNegative','registrationDyNegative',
 ] as const

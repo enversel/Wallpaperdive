@@ -39,7 +39,8 @@ export async function inspectMotion(before:OpenBoneDocument,after:OpenBoneDocume
  const clip=after.animations.find(a=>a.id===clipId)!,duration=clip.duration
  // Include evenly spaced motion and the most informative plan phases or discrete switches.
  const uniform=Array.from({length:9},(_,i)=>duration*i/8)
- const important=[...extras.phases.map(p=>p.time),...extras.swaps.flatMap(s=>s.keys.map(k=>k.time)),...extras.drawOrder.map(k=>k.time)]
+ const switches=[...extras.swaps.flatMap(s=>s.keys.map(k=>k.time)),...extras.drawOrder.map(k=>k.time)]
+ const important=[...switches.flatMap(t=>[t,t-1/30]),...extras.phases.map(p=>p.time),...extras.ik.flatMap(c=>c.targets.map(t=>t.time))]
  const extra=[...new Set(important.filter(x=>x>0&&x<duration&&!uniform.some(t=>Math.abs(t-x)<.01)))].slice(0,6)
  const times=[...uniform,...extra].sort((a,b)=>a-b)
  const [a,b]=await Promise.all([frames(before,pngs,clipId,times),frames(after,pngs,clipId,times)])

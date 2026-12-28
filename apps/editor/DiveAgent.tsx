@@ -8,7 +8,7 @@ import {getSamIntervention} from './sam-intervention'
 import {semanticPlan} from '../../packages/decomposition'
 import {getAssemblyIntervention} from './assembly-intervention'
 import {project,type Project,type Layer} from '../../packages/schema'
-import {createRigClip,playableClips} from '../../packages/rig-clips'
+import {createRigClip,playableClips,motionDestination} from '../../packages/rig-clips'
 import {validateRigDocument} from '../../packages/openbone-runtime'
 import {post,providerNames,type Studio} from './studio'
 import './dive-agent.css'
@@ -153,6 +153,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
  const queue=useRef<string[]>([]),intervening=useRef(false)
  const [queued,setQueued]=useState(0),[correcting,setCorrecting]=useState(false),[correctionReview,setCorrectionReview]=useState<InterventionReview>()
  const correctionDecision=useRef<((yes:boolean)=>void)|null>(null)
+ const actionIds=useRef(new Map<string,string>())
  const runInfo=useRef<{goal:string;step?:AgentStep}>({goal:''})
  const paused=()=>queue.current.length>0||intervening.current
  function enqueue(prompt:string){
@@ -488,19 +489,18 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   if(!r)throw Error('승인된 OpenBone 캐릭터 레이어가 필요합니다.')
   if(!x.activeProvider?.ready||x.activeProvider.capabilities.text!=='ready')throw Error('대화 AI 연결이 필요합니다.')
   await navigate(2,signal,l.id)
-  const existing=validateRigDocument(r.document,r.assetIds).animations.find(v=>v.name.toLowerCase()===step.name.toLowerCase())
+  const {existing,name}=motionDestination(validateRigDocument(r.document,r.assetIds),step.name,step.duration)
   const reviewed=latest.current.data.current
   const visual=motionOptions.current.motionVisual&&x.activeProvider?.capabilities.imageInput==='ready'
   const hybrid=motionOptions.current.motionHybrid&&(x.imageProvider==='codex'||x.imageProvider==='api')&&x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'?{provider:x.imageProvider,model:x.imageModel,effort:x.imageEffort}:undefined
-  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 '+(existing?'기존 '+existing.name+' 애니메이션 수정 요청':'새 애니메이션 제작 요청')+'을 보냅니다. '+(visual?'렌더 검수 시트 전송. ':'')+(hybrid?'필요한 경우 '+hybrid.provider+'로 파츠 이미지 생성·참조 전송. ':'')+(!visual&&!hybrid?'이미지 파일은 보내지 않습니다. ':'')+'계정 사용량 또는 API 비용이 발생할 수 있습니다. 진행할까요?'})
-  // Built-in Idle/Hover and named existing clips already exist. Reuse their
-  // animation ID instead of attempting a duplicate; only target its keys.
+  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 '+(existing?'기존 '+existing.name+' 애니메이션 수정 요청':'새 애니메이션 제작 요청 ('+name+' · '+step.duration+'초)')+'을 보냅니다. '+(visual?'렌더 검수 시트 전송. ':'')+(hybrid?'필요한 경우 '+hybrid.provider+'로 파츠 이미지 생성·참조 전송. ':'')+(!visual&&!hybrid?'이미지 파일은 보내지 않습니다. ':'')+'계정 사용량 또는 API 비용이 발생할 수 있습니다. 진행할까요?'})
+  // Reuse compatible clips. Keep the approved original when duration differs.
   // New one-shot clips are staged and rolled back on refusal/error.
   x=latest.current;l=getLayer(l.id);r=l.boneRig;if(!r||x.data.current!==reviewed)throw Error('리깅이 변경되었습니다.')
   const base=x.data.current
   let targetId=existing?.id
   if(!targetId){
-   const created=createRigClip(r.document,r.assetIds,step.name,step.duration)
+   const created=createRigClip(r.document,r.assetIds,name,step.duration)
    targetId=created.id;updateLayer(l,{boneRig:{...r,document:created.document as unknown as Record<string,unknown>}})
   }
   const staging=x.data.current
@@ -508,10 +508,11 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    const response=await json('dive/rig-edit',{...(await x.flush()),layer:l.id,provider:x.provider,model:x.model,effort:x.effort,animation:targetId,prompt:step.brief,confirmed:true,visual,hybrid},signal)
    validateRigDocument(response.document,response.assetIds??r.assetIds)
    if(latest.current.data.current!==staging)throw Error('프로젝트가 바뀌어 제안이 적용되지 않았습니다.')
-   await humanGate(signal,'agent-approve',{text:step.name+' 애니메이션 제안을 승인할까요? 같은 시각의 기존/변경 포즈 및 전체 렌더 시트를 검토해 주세요. '+[...(response.qa?.warnings??[]),...(response.qa?.visual?.findings??[])].join(' · '),images:{before:response.original,after:response.preview,time:response.time,beforeSheet:response.beforeSheet,afterSheet:response.afterSheet}})
+   await humanGate(signal,'agent-approve',{text:name+' 애니메이션 제안을 승인할까요? (길이 '+(existing?.duration??step.duration)+'초) 같은 시각의 기존/변경 포즈 및 전체 렌더 시트를 검토해 주세요. '+[...(response.qa?.warnings??[]),...(response.qa?.visual?.findings??[])].join(' · '),images:{before:response.original,after:response.preview,time:response.time,beforeSheet:response.beforeSheet,afterSheet:response.afterSheet}})
    if(latest.current.data.current!==staging)throw Error('검토 중 프로젝트가 변경되었습니다.')
    const now=getLayer(l.id)
    commit({...staging,assets:[...new Map([...staging.assets,...(response.assets??[])].map(a=>[a.id,a])).values()],layers:staging.layers.map(v=>v.id===now.id?{...v,boneRig:{...now.boneRig!,assetIds:response.assetIds??now.boneRig!.assetIds,document:response.document}}:v)})
+   actionIds.current.set(l.id+'/'+step.name.toLowerCase(),targetId)
   }catch(e){
    if(!existing&&latest.current.data.current===staging){commit(base);await latest.current.flush().catch(()=>{})}
    throw e
@@ -540,7 +541,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    case 'assign_click':{
     const l=getLayer(step.layer),r=l.boneRig;if(!r)throw Error('먼저 캐릭터를 리깅해 주세요.')
     await navigate(3,signal,l.id)
-    const clips=playableClips(validateRigDocument(r.document,r.assetIds)),clip=clips.find(v=>v.id===step.animation||v.name===step.animation)
+    const clips=playableClips(validateRigDocument(r.document,r.assetIds))
+    const action=actionIds.current.get(l.id+'/'+step.animation.toLowerCase())
+    const clip=action?clips.find(v=>v.id===action):clips.find(v=>v.id===step.animation||v.name===step.animation)
     const eligible=r.parts.filter(v=>v.role!=='base'),exact=eligible.find(v=>v.id===step.part),names=eligible.filter(v=>v.name===step.part)
     const candidates=exact?[exact]:names.length?names:eligible.filter(v=>v.role===step.part)
     const whole=step.part==='whole_character'||step.part==='CharacterRoot'
@@ -574,6 +577,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    return
   }
   const c=new AbortController();controller.current=c
+  actionIds.current.clear()
   const prev=question.current;question.current='';runInfo.current={goal:prompt}
   append({role:'user',text:prompt});setInput('');setPlan(undefined);setHighlight(undefined)
   progress('planning','목표 이해 및 실행 계획 작성 중…',0,0)

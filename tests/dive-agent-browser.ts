@@ -20,6 +20,8 @@ const source=join(dir,'dive-character.png');writeFileSync(source,png)
 
 // Non-Codex CLI only. Tiny fixture implements the tested official adapter protocol;
 // no real subscription, external model, API key or external upload is used.
+const longReact=process.argv.includes('--long-react')
+const action=longReact?'React':'인사',duration=longReact?2.5:1.5
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
 writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const instruction=m.message.content[0].text;let result=${JSON.stringify(plan)};if(instruction.startsWith('You are Wallpaperdive')){
@@ -30,7 +32,7 @@ writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst a
  else if(u==='blue'){if(!ctx.previous.includes('어떤 색'))throw Error('previous question missing');steps.push({op:'set_effects',label:'파란 효과',patch:{tint:'#123456'}})}
  else if(u==='unsafe')steps.push({op:'shell',label:'bad',command:'something'});
  else if(u==='effects')steps.push({op:'set_effects',label:'눈 효과',patch:{weather:'snow',count:24}},{op:'set_layer',label:'캐릭터 위치',layer:'selected',patch:{pose:{x:.44,scale:.73}}});
- else steps.push({op:'rig_character',label:'리깅',layer:'selected',method:'outline',brief:'머리와 꼬리를 움직이세요'},{op:'create_motion',label:'인사 애니메이션',layer:'selected',name:'인사',duration:1.5,brief:'꼬리로 인사하고 기본 자세로 돌아오세요'},{op:'assign_click',label:'꼬리에 인사 연결',layer:'selected',animation:'인사',part:'tail',name:'꼬리 클릭'},{op:'set_effects',label:'별빛 효과',patch:{weather:'stars',count:17}});
+ else steps.push({op:'rig_character',label:'리깅',layer:'selected',method:'outline',brief:'머리와 꼬리를 움직이세요'},{op:'create_motion',label:'인사 애니메이션',layer:'selected',name:${JSON.stringify(action)},duration:${duration},brief:'꼬리로 인사하고 기본 자세로 돌아오세요'},{op:'assign_click',label:'꼬리에 인사 연결',layer:'selected',animation:${JSON.stringify(action)},part:'tail',name:'꼬리 클릭'},{op:'set_effects',label:'별빛 효과',patch:{weather:'stars',count:17}});
  result={goal,answer,steps};
  }else if(instruction.startsWith('You are a motion director')){const ctx=JSON.parse(instruction.slice(instruction.lastIndexOf('\\n')+1)),b=ctx.bones.find(x=>x.slots.some(s=>s.startsWith('tail')))||ctx.bones[1],a=ctx.animations[0];result={ops:[{op:'setKeys',bone:b.id,animation:a.id,property:'rotation',keys:[{time:0,value:b.rotation},{time:a.duration/2,value:b.rotation+12},{time:a.duration,value:b.rotation}]}]}}else if(!m.message.content.some(x=>x.type==='image'))throw Error('selected image missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(result)}));}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
@@ -126,12 +128,14 @@ try{
  // frame or periodic DOM poll can observe it. Regression for lost fast clicks.
  await page.evaluate(`(()=>{const approve=()=>{const el=document.querySelector('[data-agent-target="agent-approve"]');if(!el||!el.closest('.dive-agent-confirm')?.textContent?.includes('새 애니메이션 제작 요청'))return false;el.click();return true};if(!approve()){const observer=new MutationObserver(()=>{if(approve())observer.disconnect()});observer.observe(document.body,{childList:true,subtree:true})}})()`)
  await agent.getByAltText('수정 포즈').waitFor({timeout:30_000}).catch(async e=>{throw Error('모션 미리보기 대기 실패: '+await agentStatus.innerText()+' · '+String(e))})
- await gate('agent-approve',/인사 애니메이션 제안을 승인/)
+ await gate('agent-approve',longReact?/React · 2[.]5s 애니메이션 제안을 승인/:/인사 애니메이션 제안을 승인/)
  await agentStatus.getByText(/계획 실행 완료/).waitFor()
  p=await saved()
  const rig=p.layers.find((l:any)=>l.boneRig);assert(rig);assert.equal(p.effects.weather,'stars');assert.equal(p.effects.count,17)
- const animation=rig.boneRig.document.animations.find((x:any)=>x.name==='인사')
+ const animation=rig.boneRig.document.animations.find((x:any)=>x.name===(longReact?'React · 2.5s':'인사'))
  assert(animation&&animation.timelines.length>0)
+ assert.equal(animation.duration,duration)
+ if(longReact)assert.equal(rig.boneRig.document.animations.find((x:any)=>x.name==='React').duration,.65)
  assert.deepEqual(rig.rigClickRegions.map((x:any)=>[x.name,x.animation]),[['꼬리 클릭',animation.id]])
  assert.equal(errors.length,0,errors.join('\n'))
  console.log('Dive floating agent: mouse/touch drag, collapse, viewport and reload persistence, provider-neutral planning, validated effects/layer edits, malicious plan refusal, question follow-up, cancellation before approval, outline rig and animation with real gates, and assigned click region passed.')

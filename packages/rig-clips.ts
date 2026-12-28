@@ -13,6 +13,21 @@ export function playableClips(d:OpenBoneDocument){
   return isCustomClip(a)&&m.inputs.some(i=>i.name===clipTrigger(a.id)&&i.type==='trigger')
  })
 }
+// A long action named React used to be silently truncated to the built-in
+// click duration. Keep loop/state edits in place, fork conflicting one-shots.
+export function motionDestination(doc:OpenBoneDocument,name:string,duration:number){
+ const title=name.trim(),find=(s:string)=>doc.animations.find(a=>a.name.toLowerCase()===s.toLowerCase())
+ const existing=find(title)
+ if(!existing||Math.abs(existing.duration-duration)<.0001||['Idle','Hover','Recover'].includes(existing.name)){
+  return {name:existing?.name??title,existing}
+ }
+ for(let n=1;n<=doc.animations.length+1;n++){
+  const suffix=' · '+duration+'s'+(n>1?' '+n:'')
+  const next=title.slice(0,80-suffix.length)+suffix
+  if(!find(next))return {name:next,existing:undefined}
+ }
+ throw Error('새 애니메이션 이름을 만들 수 없습니다.')
+}
 export function createRigClip(document:unknown,assets:readonly string[],name:string,duration:number,id='wd_action_'+crypto.randomUUID()){
  const d=validateRigDocument(document,assets),title=name.trim()
  if(!title||title.length>80||d.animations.some(a=>a.name.toLowerCase()===title.toLowerCase())||!Number.isFinite(duration)||duration<.2||duration>12||

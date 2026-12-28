@@ -11,7 +11,7 @@ export type SheetGroup={indices:number[];layout:Layout}
 export type SeedTier='strong'|'weak'|'unconfirmed'
 export type SourcePart={tile:Tile;rgba?:Uint8Array;aligned:boolean;semantic:boolean;visibleBox:Box;fullBox:Box;visibleArea?:[number,number];hiddenFraction?:[number,number];occludedBy?:number[];anchors:XY[];localOriginal?:boolean}
 export type SeedEvidence={tier:SeedTier;projected:number;inside:number;anchorHits:number;anchorCount:number;boundaryHits?:number;boundarySamples?:number;reason:string}
-export type SourceMetrics={visible:number;uncertain:number;hidden:number;potentialHidden:number;preserved:number;rejectedHidden:number;outside:number;ratio:number;exposureGap:number;partial:number;issues:string[]}
+export type SourceMetrics={visible:number;locked:number;suppressed:number;uncertain:number;hidden:number;potentialHidden:number;preserved:number;rejectedHidden:number;outside:number;ratio:number;exposureGap:number;partial:number;issues:string[]}
 export const inBox=(x:number,y:number,b:Box,pad=0)=>x>=b.x-pad&&y>=b.y-pad&&x<b.x+b.width+pad&&y<b.y+b.height+pad
 const padding=(b:Box,f=.02)=>Math.max(2,Math.round(Math.max(b.width,b.height)*f))
 function at(p:SourcePart,x:number,y:number){const b=p.tile.crop;return p.rgba&&inBox(x,y,b)?p.rgba[((y-b.y)*b.width+x-b.x)*4+3]:0}
@@ -124,18 +124,31 @@ export function seedEvidence(p:SourcePart,top:Uint8Array,source:Uint8Array,w:num
  * a rectangular fill. Unverified source ownership is explicitly unassigned.
  * A weak semantic hint must NEVER become a destructive source cut. */
 type Projection={top:Uint8Array;overlap:Uint8Array;unknown:Uint8Array}
-function project(w:number,h:number,parts:SourcePart[]):Projection{
+function project(w:number,h:number,parts:SourcePart[],eeco=false):Projection{
+ const partsById=new Map(parts.map(p=>[ordinal(p),p]))
  const top=new Uint8Array(w*h),overlap=new Uint8Array(w*h),unknown=new Uint8Array(w*h)
  for(const p of [...parts].sort((a,b)=>a.tile.index-b.tile.index)){
   const id=ordinal(p),b=p.tile.crop
   if(!p.rgba){const v=p.visibleBox;for(let y=v.y;y<v.y+v.height;y++)for(let x=v.x;x<v.x+v.width;x++){const j=y*w+x;if(!unknown[j])unknown[j]=id}continue}
-  for(let y=b.y;y<b.y+b.height;y++)for(let x=b.x;x<b.x+b.width;x++){const j=y*w+x;if(!at(p,x,y))continue;if(!top[j])top[j]=id;else overlap[j]=1}
+  for(let y=b.y;y<b.y+b.height;y++)for(let x=b.x;x<b.x+b.width;x++){const j=y*w+x;if(!at(p,x,y))continue;if(!top[j])top[j]=id
+   else{
+    overlap[j]=1
+    // Tiny alpha fringes must not occlude a supported layer in the evidence map.
+    if(eeco&&at(p,x,y)>=32&&at(partsById.get(top[j])!,x,y)<32)top[j]=id
+   }}
  }
  return {top,overlap,unknown}
 }
-export function assignSourceOwnership(source:Uint8Array,w:number,h:number,parts:SourcePart[],previous?:Uint8Array,selected?:Set<number>){
+function opaqueInterior(source:Uint8Array,w:number,h:number,x:number,y:number){
+ if(x<1||y<1||x>=w-1||y>=h-1)return false
+ for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++)
+  if(source[((y+dy)*w+x+dx)*4+3]<250)return false
+ return true
+}
+export function assignSourceOwnership(source:Uint8Array,w:number,h:number,parts:SourcePart[],previous?:Uint8Array,selected?:Set<number>,evidence?:Uint8Array){
  if(source.length!==w*h*4)throw Error('ECO source size')
- const n=w*h,{top,overlap,unknown}=project(w,h,parts),owner=new Uint8Array(n),uncertain=new Uint8Array(n),closed=new Uint8Array(n)
+ const n=w*h,{top,overlap,unknown}=project(w,h,parts,!!evidence),owner=new Uint8Array(n),uncertain=new Uint8Array(n),closed=new Uint8Array(n)
+ if(evidence&&evidence.length!==n)throw Error('EECO source evidence size')
  const sorted=[...parts].sort((a,b)=>a.tile.index-b.tile.index),partById=new Map(sorted.map(p=>[ordinal(p),p]))
  // Seed the strictly projected alpha, not the full bounding box.
  const seeds=new Map(sorted.map(p=>[ordinal(p),seedEvidence(p,top,source,w,h)]))
@@ -151,7 +164,7 @@ export function assignSourceOwnership(source:Uint8Array,w:number,h:number,parts:
    if(seen[k]||top[j]===id||at(p,b.x+x,b.y+y))continue
    let head=0,tail=1,enclosed=true;queue[0]=k;seen[k]=1
    while(head<tail){const i=queue[head++],xx=i%bw,yy=Math.floor(i/bw),g=(b.y+yy)*w+b.x+xx,label=top[g]
-    if(xx===0||yy===0||xx===bw-1||yy===bh-1||source[g*4+3]!==255||!inBox(b.x+xx,b.y+yy,p.visibleBox)||label>0&&label<id||unknown[g]>0&&unknown[g]<id)enclosed=false
+    if(xx===0||yy===0||xx===bw-1||yy===bh-1||(source[g*4+3]!==255&&(!evidence||!opaqueInterior(source,w,h,b.x+xx,b.y+yy)))||!inBox(b.x+xx,b.y+yy,p.visibleBox)||label>0&&label<id||unknown[g]>0&&unknown[g]<id)enclosed=false
     for(const d of [-1,1,-bw,bw]){const z=i+d;if(z<0||z>=seen.length||d===-1&&xx===0||d===1&&xx===bw-1||seen[z])continue
      const nz=(b.y+Math.floor(z/bw))*w+b.x+z%bw;if(top[nz]===id||at(p,b.x+z%bw,b.y+Math.floor(z/bw)))continue;seen[z]=1;queue[tail++]=z}
    }
@@ -168,6 +181,15 @@ export function assignSourceOwnership(source:Uint8Array,w:number,h:number,parts:
   // A targeted repair must not repaint other layers' confirmed source pixels.
   if(selected&&old>0&&old<255&&!selected.has(old-1)){owner[j]=old;assigned++;continue}
   const id=top[j],p=partById.get(id),x=j%w,y=Math.floor(j/w),ca=p?at(p,x,y):0
+  const lock=evidence?.[j]??0
+  if(lock){
+   const layer=partById.get(lock)
+   // Missing art must still block approval. A repair can only write selected layers.
+   if(layer?.rgba&&(!selected||selected.has(lock-1))&&inBox(x,y,layer.tile.crop)){
+    owner[j]=lock;assigned++
+   }else{owner[j]=255;unassigned++;uncertain[j]=1;uncertainCount++}
+   continue
+  }
   const alphaSafe=sa===ca&&(!overlap[j]||sa===255)||sa>=245&&ca>=245||!overlap[j]&&ca>0&&Math.abs(sa-ca)<=32
   const trusted=!!p&&seeds.get(id)?.tier==='strong'&&(!selected||selected.has(id-1))&&(!unknown[j]||unknown[j]>=id)&&inBox(x,y,p.visibleBox,padding(p.visibleBox))&&(alphaSafe||closed[j]===id)
   if(trusted){owner[j]=id;assigned++}
@@ -178,22 +200,28 @@ export function assignSourceOwnership(source:Uint8Array,w:number,h:number,parts:
 /** Preserve complete candidate RGBA in the PSD draft; only confirmed visible
  * original pixels replace the generated material. Hidden/outside uncertainty
  * is a warning, NOT a clipping operation. */
-export function assembleSourceParts(source:Uint8Array,w:number,h:number,parts:SourcePart[],owner:Uint8Array,uncertain:Uint8Array){
- const result=new Map<number,{rgba:Uint8Array;metrics:SourceMetrics}>(),projection=project(w,h,parts)
+export function assembleSourceParts(source:Uint8Array,w:number,h:number,parts:SourcePart[],owner:Uint8Array,uncertain:Uint8Array,evidence?:Uint8Array){
+ const result=new Map<number,{rgba:Uint8Array;metrics:SourceMetrics}>(),projection=project(w,h,parts,!!evidence)
  for(const p of parts){if(!p.rgba)continue
-  const b=p.tile.crop,id=ordinal(p),out=p.rgba.slice(),m:SourceMetrics={visible:0,uncertain:0,hidden:0,potentialHidden:0,preserved:0,rejectedHidden:0,outside:0,ratio:0,exposureGap:0,partial:0,issues:[]}
+  const b=p.tile.crop,id=ordinal(p),out=p.rgba.slice(),m:SourceMetrics={visible:0,locked:0,suppressed:0,uncertain:0,hidden:0,potentialHidden:0,preserved:0,rejectedHidden:0,outside:0,ratio:0,exposureGap:0,partial:0,issues:[]}
   const pad=Math.max(3,Math.round(Math.max(p.fullBox.width,p.fullBox.height)*.05)),issue=(s:string)=>{if(!m.issues.includes(s))m.issues.push(s)}
   let shape=0
   for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++){const i=y*b.width+x,j=(b.y+y)*w+b.x+x,q=j*4,k=i*4,o=owner[j],top=projection.top[j],ca=p.rgba[k+3],sa=source[q+3]
    if(ca>=32)shape++
-   if(o===id&&sa&&!uncertain[j]){out.set(source.subarray(q,q+4),k);m.visible++;if(sa<255)m.partial++;continue}
+   if(o===id&&sa&&!uncertain[j]){out.set(source.subarray(q,q+4),k);m.visible++;if(evidence?.[j]===id)m.locked++;if(sa<255)m.partial++;continue}
    if(!ca)continue
+   // Only the derived layer may be corrected. Keep raw/aligned artwork
+   // intact, including the occluded surface behind a confirmed owner.
+   if(evidence&&o>id&&o<255&&(evidence[j]===o||ca<32)){
+    out.fill(0,k,k+4);m.suppressed++;continue
+   }
    m.preserved++
    if(ca<32)continue
    if(top===id&&sa&&o!==id)m.uncertain++
-   if(top>0&&top<id&&sa){
+   const cover=evidence&&o>0&&o<255?o:top
+   if(cover>0&&cover<id&&sa){
     m.potentialHidden++
-    if(o===top&&sa===255&&inBox(b.x+x,b.y+y,p.fullBox,pad)&&(p.occludedBy===undefined||p.occludedBy.includes(top-1))){m.hidden++}
+    if(o===cover&&(sa===255||!!evidence&&opaqueInterior(source,w,h,b.x+x,b.y+y))&&inBox(b.x+x,b.y+y,p.fullBox,pad)&&(p.occludedBy===undefined||p.occludedBy.includes(cover-1))){m.hidden++}
     else{m.rejectedHidden++;issue('hidden-support-uncertain');if(sa<255)issue('partial-overlap-uncertain')}
    }else if(!sa){m.outside++;m.rejectedHidden++}
   }
@@ -201,6 +229,7 @@ export function assembleSourceParts(source:Uint8Array,w:number,h:number,parts:So
   if(m.rejectedHidden>Math.max(8,Math.round(shape*.005)))issue('hidden-outside-support')
   if(m.outside>Math.max(4,Math.round(shape*.002)))issue('outside-source-silhouette')
   if(p.hiddenFraction&&m.ratio>p.hiddenFraction[1]+.15)issue('hidden-area-excess')
+  if(m.suppressed>Math.max(8,shape*.02))issue('front-overlap-corrected')
   if(m.uncertain||!m.visible&&!p.localOriginal)issue('ownership-uncertain')
   // Inspect the actual retained alpha under adjacent occluders; a weak
   // ownership label never removes these pixels or masks a missing seam.
@@ -214,7 +243,7 @@ export function assembleSourceParts(source:Uint8Array,w:number,h:number,parts:So
 }
 /** Compare opaque interiors separately from partially transparent pixels. */
 export function sourceQuality(source:Uint8Array,restacked:Uint8Array){
- let opaque=0,exact=0,partial=0,partialExact=0,partialError=0
- for(let i=0;i<source.length;i+=4){const a=source[i+3],b=restacked[i+3];if(a===255){opaque++;if(source[i]===restacked[i]&&source[i+1]===restacked[i+1]&&source[i+2]===restacked[i+2]&&b===255)exact++}else if(a>0||b>0){partial++;let error=Math.abs(a-b);for(let k=0;k<3;k++)error=Math.max(error,Math.abs(source[i+k]*a-restacked[i+k]*b)/255);partialError=Math.max(partialError,error);if(error===0)partialExact++}}
- return {opaque,exact,partial,partialExact,partialError,opaqueMatch:opaque?exact/opaque:1}
+ let opaque=0,exact=0,partial=0,partialExact=0,partialError=0,near=0,nearExact=0
+ for(let i=0;i<source.length;i+=4){const a=source[i+3],b=restacked[i+3];if(a===255){opaque++;if(source[i]===restacked[i]&&source[i+1]===restacked[i+1]&&source[i+2]===restacked[i+2]&&b===255)exact++}else if(a>0||b>0){partial++;if(a>=250)near++;let error=Math.abs(a-b);for(let k=0;k<3;k++)error=Math.max(error,Math.abs(source[i+k]*a-restacked[i+k]*b)/255);partialError=Math.max(partialError,error);if(error===0){partialExact++;if(a>=250)nearExact++}}}
+ return {opaque,exact,partial,partialExact,partialError,near,nearExact,opaqueMatch:opaque?exact/opaque:null}
 }

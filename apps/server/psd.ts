@@ -1,3 +1,5 @@
+import {sleeveSeam} from '../../packages/eeco.ts'
+import {createHash} from 'node:crypto'
 import {readPsd,writePsdBuffer,getLayerImageData,initializeCanvas,type Layer as PsdLayer,type Psd} from 'ag-psd'
 import {MAX_CROPPED_PIXELS,MAX_SOURCE_PIXELS,compositeParts,semanticPlan,type DecomposedPart,type SemanticPart,type SemanticPlan} from '../../packages/decomposition.ts'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
@@ -8,9 +10,10 @@ initializeCanvas((w,h)=>createCanvas(w,h) as unknown as HTMLCanvasElement, (w,h)
 export const MAX_PSD_BYTES=64*1024**2
 const XMP_START='<wd:layerPlan>',XMP_END='</wd:layerPlan>'
 const marker=(id:string)=>'[WD:'+id+'] '
-type PsdManifest={version:1;complete:boolean;source:string;parts:SemanticPart[]}
+const rasterHash=(p:Pick<DecomposedPart,'box'|'rgba'>)=>createHash('sha256').update(JSON.stringify(p.box)).update(p.rgba).digest('hex')
+type PsdManifest={foregroundHash?:string;rigHashes?:Record<string,string>;version:1;complete:boolean;source:string;parts:SemanticPart[]}
 function fail(message:string):never{throw new Problem('PSD · '+message)}
-export function writeLayeredPsd(w:number,h:number,source:string,plan:SemanticPlan,parts:DecomposedPart[],complete=true,checkpoint?:{hiddenIds:string[];metadata:unknown}):Buffer{
+export function writeLayeredPsd(w:number,h:number,source:string,plan:SemanticPlan,parts:DecomposedPart[],complete=true,checkpoint?:{hiddenIds:string[];metadata:unknown},foregroundHash?:string):Buffer{
  if(w<2||h<2||w>4096||h>4096||w*h>MAX_SOURCE_PIXELS||!parts.length||parts.length>MAX_SEMANTIC_PARTS+(checkpoint&&!complete?2:0))fail('캔버스 또는 파트 개수 제한')
  const sorted=parts.slice().sort((a,b)=>a.zOrder-b.zOrder)
  let area=0
@@ -20,7 +23,8 @@ export function writeLayeredPsd(w:number,h:number,source:string,plan:SemanticPla
   area+=b.width*b.height;if(area>MAX_CROPPED_PIXELS)fail('레이어 픽셀 합계 제한')
   return {name:marker(p.id)+p.name,left:b.x,top:b.y,right:b.x+b.width,bottom:b.y+b.height,blendMode:'normal',opacity:1,hidden:checkpoint?.hiddenIds.includes(p.id)||undefined,imageData:{width:b.width,height:b.height,data:new Uint8ClampedArray(p.rgba)}}
  })
- const manifest={version:1,complete,source,parts:plan.parts,...(checkpoint?{dday:checkpoint.metadata}:{})}
+ const rigHashes=complete&&plan.parts.some(p=>p.joint)?Object.fromEntries(parts.map(p=>[p.id,rasterHash(p)])):undefined
+ const manifest={version:1,complete,source,foregroundHash,rigHashes,parts:plan.parts,...(checkpoint?{dday:checkpoint.metadata}:{})}
  const encoded=Buffer.from(JSON.stringify(manifest)).toString('base64')
  if(encoded.length>500_000)fail('메타데이터 크기 제한')
  const document:Psd={width:w,height:h,bitsPerChannel:8,colorMode:3,children,
@@ -40,6 +44,7 @@ function manifestOf(psd:Psd,source:string):PsdManifest|undefined{
   if(raw.version!==1||typeof raw.complete!=='boolean'||typeof raw.source!=='string')fail('레이어 메타데이터 형식 오류')
   if(!raw.complete)fail('작업 중인 PSD입니다. 모든 파트를 복원한 최종 PSD를 첨부하세요.')
   if(raw.source!==source)fail('PSD 원본 이미지가 선택한 캐릭터와 다릅니다.')
+  if(raw.foregroundHash!==undefined&&(typeof raw.foregroundHash!=='string'||!/^[a-f0-9]{64}$/.test(raw.foregroundHash)))fail('전경 해시 오류')
   return {...raw,parts:semanticPlan.parse({parts:raw.parts}).parts}
  }catch(e){if(e instanceof Problem)throw e;fail('레이어 메타데이터를 읽지 못했습니다.')}
 }
@@ -101,10 +106,20 @@ export function readLayeredPsd(data:Buffer,w:number,h:number,source:string){
   parts.push({id,name,role,side,parentId:q.parentId,zOrder,pivot,joint:q.joint,box,rgba,visibleMask,repairMask:new Uint8Array(visibleMask.length),visiblePixels,repairPixels:0,repairFilledPixels:0,repairRequestedPixels:0})
   planned.push(q)
  }
- for(const q of planned)if(q.parentId&&!used.has(q.parentId))q.parentId=null
+ const changed=new Set(parts.filter(p=>meta?.rigHashes&&meta.rigHashes[p.id]!==rasterHash(p)).map(p=>p.id))
+ for(const q of planned){
+  if(changed.has(q.id)||q.parentId&&(!used.has(q.parentId)||changed.has(q.parentId))){
+   const p=parts.find(p=>p.id===q.id)!,b=p.box
+   q.parentId=null;delete q.joint;delete p.joint
+   p.pivot=q.pivot=[(b.x+b.width/2)/w,(b.y+b.height/2)/h]
+   warnings.push(q.id+' · 레이어 변경으로 관절 재검토 필요')
+  }
+ }
  for(const part of parts)part.parentId=planned.find(q=>q.id===part.id)!.parentId
  if(!parts.length)fail('레이어가 모두 비어 있습니다.')
  if(!meta)warnings.push('외부 PSD: 레이어 이름으로 부위를 추정했습니다. 복원 품질과 관절은 직접 검수하세요.')
+ const seam=sleeveSeam(parts)
+ if(seam)warnings.push(seam.message)
  const plan=semanticPlan.parse({parts:planned})
- return {plan,parts,warnings}
+ return {plan,parts,warnings,foregroundHash:meta?.foregroundHash}
 }

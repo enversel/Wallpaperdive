@@ -100,7 +100,7 @@ async function localOutput(dir:string,file:string,max:number){
  if(path.relative(expected,realpathSync.native(resolved))!=='')throw new Problem('SAM 출력 파일 검증 실패 · 실제 경로 불일치')
  return fs.readFile(resolved)
 }
-export async function predictSamMasks(rgba:Uint8Array,width:number,height:number,plan:SemanticPlan,selected:string,signal:AbortSignal):Promise<{raster:RasterOwnership;audit:SamAudit}>{
+export async function predictSamMasks(rgba:Uint8Array,width:number,height:number,plan:SemanticPlan,selected:string,signal:AbortSignal,inspectMask?:(index:number,mask:Uint8Array,score:number)=>void):Promise<{raster:RasterOwnership;audit:SamAudit}>{
  if(width*height*plan.parts.length>SAM_MAX_TOTAL_PIXELS)throw new Problem('SAM 분절 영역 합계가 너무 큽니다. 원본 크기 또는 파트 수를 줄여 주세요.')
  const engine=(await listSegmentationEngines(signal)).engines.find(v=>v.id===selected)
  if(!engine?.installed||engine.kind==='see-through')throw new Problem('선택한 SAM 분절 엔진이 설치되지 않았습니다. 실행기에서 설치 후 다시 시도하세요.')
@@ -136,12 +136,13 @@ export async function predictSamMasks(rgba:Uint8Array,width:number,height:number
     else assignedPixels++
     owners[i]=label
    }
+   inspectMask?.(label-1,data,byId.get(p.id)!.score)
   }
   const counts=new Uint32Array(plan.parts.length+1)
   let nearOpaquePixels=0
   for(let i=0;i<n;i++)if(rgba[i*4+3]){counts[owners[i]]++;if(owners[i]&&rgba[i*4+3]>=250&&rgba[i*4+3]<255)nearOpaquePixels++}
   if(!assignedPixels)throw new Problem('SAM이 보이는 파트를 찾지 못했습니다. 위치 힌트를 조정해 다시 시도하세요.')
-  if(plan.parts.some((_,i)=>!counts[i+1]))throw new Problem('SAM 마스크 배정 0픽셀: '+plan.parts.flatMap((p,i)=>counts[i+1]?[]:[p.name+' ('+p.id+': '+(rawCounts[i+1]?'앞쪽 파트와 완전히 겹침':'원본 유효 픽셀 없음')+')']).join(', ').slice(0,500)+'. 위치 힌트 또는 가려진 파트를 검토해 주세요.')
+  if(!inspectMask&&plan.parts.some((_,i)=>!counts[i+1]))throw new Problem('SAM 마스크 배정 0픽셀: '+plan.parts.flatMap((p,i)=>counts[i+1]?[]:[p.name+' ('+p.id+': '+(rawCounts[i+1]?'앞쪽 파트와 완전히 겹침':'원본 유효 픽셀 없음')+')']).join(', ').slice(0,500)+'. 위치 힌트 또는 가려진 파트를 검토해 주세요.')
   const audit=samAudit.parse({engine:selected,engineName:engine.name,provider:parsed.provider,overlapPixels,unassignedPixels:counts[0],nearOpaquePixels,parts:plan.parts.map((p,i)=>({id:p.id,score:byId.get(p.id)!.score,pixels:counts[i+1]}))})
   return {raster:{ids:plan.parts.map(p=>p.id),owners,overlapPixels},audit}
  }catch(error){

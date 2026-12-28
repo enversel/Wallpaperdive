@@ -40,7 +40,31 @@ export interface RigManifest {
 function hashPng(b:Buffer){return createHash('sha256').update(b).digest('hex')+'.png'}
 const flex=new Set(['hair','front_hair','back_hair','tail','skirt','cloth','sleeve'])
 const roleName=(p:RigPartInput)=>p.role.replaceAll('_',' ')+(p.side==='center'?'':' '+p.side)
-const hasEye=(role:string)=>role==='eye'
+// For a single texture containing both eyes, shrink perpendicular to the
+// eye line. A single eye, a fringe, or a tiny speck must not define the axis.
+export function eyeLine(alpha:Uint8Array,w:number,h:number){
+ const sums=new Float64Array(w),ys=new Float64Array(w)
+ for(let j=0;j<w*h;j++)if(alpha[j]>=128){
+  sums[j%w]+=alpha[j];ys[j%w]+=alpha[j]*(Math.floor(j/w)+.5)
+ }
+ let prev=-1,gap=0,cut=0,left=w,right=-1
+ for(let x=0;x<w;x++)if(sums[x]){
+  if(prev>=0&&x-prev-1>gap){gap=x-prev-1;cut=x}
+  left=Math.min(left,x);right=x;prev=x
+ }
+ if(gap<Math.max(2,(right-left)*.12))return
+ const groups=[{n:0,x:0,y:0},{n:0,x:0,y:0}]
+ for(let x=0;x<w;x++){
+  const g=groups[Number(x>=cut)]
+  g.n+=sums[x];g.x+=sums[x]*(x+.5);g.y+=ys[x]
+ }
+ const [a,b]=groups
+ if(Math.min(a.n,b.n)<Math.max(4*255,Math.max(a.n,b.n)*.25))return
+ for(const g of groups){g.x/=g.n;g.y/=g.n}
+ const angle=Math.atan2(a.y-b.y,b.x-a.x)*180/Math.PI
+ if(Math.abs(angle)>50)return
+ return {angle,x:(a.x+b.x)/2,y:(a.y+b.y)/2}
+}
 function graphOrder<T extends {id:string;parentId:string|null}>(parts:T[]){
  const by=new Map(parts.map(p=>[p.id,p]))
  if(by.size!==parts.length)throw Error('중복 파츠')
@@ -139,11 +163,13 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
  for(const p of ordered){
   const v=by.get(p.id)!
   const proposed=nativePlan.bones.find(b=>b.slot===v.slot)
-  const pivot=p.joint??p.pivot
+  const axis=p.role==='eye'?eyeLine(v.alpha,p.box.width,p.box.height):undefined
+  const centered=Math.abs(p.pivot[0]*width-p.box.x-p.box.width/2)<.001&&Math.abs(p.pivot[1]*height-p.box.y-p.box.height/2)<.001
+  const pivot=p.joint??(axis&&centered?[(p.box.x+axis.x)/width,(p.box.y+axis.y)/height]:p.pivot)
   const x=pivot[0]*width-width/2,y=height/2-pivot[1]*height
   const centerX=p.box.x+p.box.width/2-width/2,centerY=height/2-p.box.y-p.box.height/2
   const length=Math.max(1,Math.min(8192,Math.hypot(centerX-x,centerY-y)*1.8||Math.max(p.box.width,p.box.height)/2))
-  const rotation=hasEye(p.role)||p.role==='base'||p.role==='torso'||p.role==='chest'?0:
+  const rotation=p.role==='eye'?(axis?.angle??0):p.role==='base'||p.role==='torso'||p.role==='chest'?0:
    (Math.hypot(centerX-x,centerY-y)>1?Math.atan2(centerY-y,centerX-x)*180/Math.PI:proposed?.rotation??0)
   const bone=partBone.get(p.id)!
   const parent=p.parentId===null?root:partBone.get(p.parentId)??root

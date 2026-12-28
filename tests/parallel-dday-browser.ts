@@ -13,7 +13,8 @@ import {installCli} from './fakeCodex'
 
 const dir=mkdtempSync(join(tmpdir(),'Parallel DDAY ')),port=process.env.WD_PARALLEL_DDAY_TEST_PORT||'47879',origin='http://127.0.0.1:'+port
 const size=128,ecoLarge=process.argv.includes('--eco-large'),ecoEmptyRecovery=process.argv.includes('--eco-empty-recovery'),canvasW=ecoLarge?828:size,canvasH=ecoLarge?1472:size
-const eco=process.argv.includes('--eco'),economy=process.argv.includes('--economy'),quota=process.argv.includes('--quota'),ecoBudget=process.argv.includes('--eco-budget'),ecoMissing=process.argv.includes('--eco-plan-missing'),ecoSemantic=process.argv.includes('--eco-semantic'),ecoSourceAnchor=process.argv.includes('--eco-source-anchor-warning'),ecoCandidateRecovery=process.argv.includes('--eco-candidate-recovery')
+const eeco=process.argv.includes('--eeco')
+const eco=eeco||process.argv.includes('--eco'),economy=process.argv.includes('--economy'),quota=process.argv.includes('--quota'),ecoBudget=process.argv.includes('--eco-budget'),ecoMissing=process.argv.includes('--eco-plan-missing'),ecoSemantic=process.argv.includes('--eco-semantic'),ecoSourceAnchor=process.argv.includes('--eco-source-anchor-warning'),ecoCandidateRecovery=process.argv.includes('--eco-candidate-recovery')
 const defs=[
  {id:'ribbon',name:'Loose ribbon',role:'cloth',box:[50,12,26,25],color:'#9651aa',reveal:'hair'},
  {id:'hair',name:'Long hair',role:'front_hair',box:[24,20,80,30],color:'#44396a',reveal:'face'},
@@ -176,6 +177,8 @@ try{
     await agent.getByLabel('Dive 요청',{exact:true}).fill('병렬 DDAY 6개 파츠 제작')
     await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
    }else{await target('psd-create').click();await target('dday-entry').click()}
+   if(eeco)assert.equal(await dialog.getByLabel('DDAY 제작 전략').inputValue(),'eeco')
+   else if(eco)await dialog.getByLabel('DDAY 제작 전략').selectOption('source-first')
    if(economy)await dialog.getByLabel('DDAY 제작 전략').selectOption('economy');else if(!eco)await dialog.getByLabel('DDAY 제작 전략').selectOption('legacy');if(ecoBudget)await dialog.getByLabel('ECO 최초 시트 예산').fill('1')
    await target('dday-plan').click()
    if(ecoBudget||ecoMissing){
@@ -230,6 +233,12 @@ try{
     const files=()=>readdirSync(join(dir,'projects'),{recursive:true}).map(String),metaPath=join(dir,'projects',files().find(x=>/parallel-dday-[\da-f-]+\.json$/.test(x)&&!/[a-f0-9]{64}\.json$/.test(x))!)
     const m=JSON.parse(readFileSync(metaPath,'utf8'));assert.equal(m.pipeline,'source-first-v3');assert(m.eco);assert(m.eco.initialUsed<=m.eco.initialCap&&m.eco.repairUsed<=2&&m.eco.visionUsed<=5);if(quota)assert.equal(m.eco.initialUsed,3,'failed quota attempt counts and successful prior sheet is reused')
     assert(m.ownerFile&&m.ownerHash&&m.ecoAssemblyVersion===2);assert(m.eco.opaqueMatch>=.75,JSON.stringify(m.eco));assert(m.eco.assigned>0);assert(m.rows.every((r:any)=>r.layer&&r.aligned&&r.ecoMetrics))
+    if(eeco){
+     assert(m.eeco.evidence.locked>0)
+     assert(m.rows.some((r:any)=>r.ecoMetrics.locked>0))
+     await dialog.getByRole('button',{name:/생성 전 원본 지도 보기/}).click()
+     await dialog.getByRole('button',{name:'크게 보기 닫기'}).click()
+    }else assert(!m.eeco)
     const face=m.rows.find((r:any)=>r.id==='face'),b=face.placement.crop
     const layer=await sharp(readFileSync(join(dir,'projects',files().find(f=>f.endsWith(face.layer))!))).ensureAlpha().raw().toBuffer()
     const pixel=(x:number,y:number)=>Array.from(layer.subarray(((y-b.y)*b.width+x-b.x)*4,((y-b.y)*b.width+x-b.x)*4+4))
@@ -252,7 +261,12 @@ try{
      await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
      const rebuilt=JSON.parse(readFileSync(metaPath,'utf8'));assert.equal(rebuilt.ecoAssemblyVersion,2);assert.equal(readFileSync(join(dir,'requests.log'),'utf8'),requests)
      assert.equal(rebuilt.eco.initialUsed,prior.eco.initialUsed);assert.equal(rebuilt.eco.visionUsed,prior.eco.visionUsed);assert(rebuilt.quality.summary.includes('AI 검수 미실행'))
-     for(const r of rebuilt.rows.filter((x:any)=>!x.localOriginal&&x.alignment.status==='uncertain')){assert.equal(r.candidateHash,prior.rows.find((x:any)=>x.id===r.id).candidateHash);assert.equal(r.layerHash,r.alignedHash);assert.equal(r.ecoMetrics.visible,0);assert(r.ecoMetrics.preserved>0)}
+     for(const r of rebuilt.rows){
+      assert.equal(r.candidateHash,prior.rows.find((x:any)=>x.id===r.id).candidateHash)
+      if(r.localOriginal||r.alignment.status!=='uncertain')continue
+      assert.equal(r.ecoMetrics.visible,eeco?r.ecoMetrics.locked:0)
+      if(!r.ecoMetrics.visible&&!r.ecoMetrics.suppressed){assert.equal(r.layerHash,r.alignedHash);assert(r.ecoMetrics.preserved>0)}
+     }
      // Simulate the previous version rejecting a saved sheet's bodice.
      const missing=rebuilt.rows.find((r:any)=>r.id==='body'),record=rebuilt.sheets.find((s:any)=>s.tiles.some((t:any)=>t.id==='body'))
      assert(record);for(const key of ['candidate','candidateHash','aligned','alignedHash','layer','layerHash','reviewedHash','alignment','ecoMetrics'])delete missing[key];missing.error='fixture gutter rejection'
@@ -265,6 +279,16 @@ try{
      await dialog.getByRole('button',{name:'선택 시트에서 파츠 회수'}).click()
      await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
      const recovered=JSON.parse(readFileSync(metaPath,'utf8'));assert(recovered.rows.find((r:any)=>r.id==='body').candidate);assert(recovered.rows.every((r:any)=>r.layer));assert.equal(readFileSync(join(dir,'requests.log'),'utf8'),requests)
+     if(!eeco){
+      await dialog.getByRole('button',{name:/저장 후보로 EECO 전환/}).click()
+      await dialog.getByRole('button',{name:/생성 전 원본 지도 보기/}).waitFor()
+      const upgraded=JSON.parse(readFileSync(metaPath,'utf8'))
+      assert(upgraded.eeco.evidence.locked>0)
+      assert.deepEqual(upgraded.rows.map((r:any)=>r.candidateHash),recovered.rows.map((r:any)=>r.candidateHash))
+      for(const k of ['initialUsed','repairUsed','visionUsed','manualImages','manualVision'])assert.equal(upgraded.eco[k],recovered.eco[k])
+      assert.equal(readFileSync(join(dir,'requests.log'),'utf8'),requests)
+      assert.equal(upgraded.quality.status,'blocked')
+     }
      console.log('ECO old checkpoint zero-provider candidate reassembly and stored sheet recovery passed')
     }
     if(!quota&&!ecoSemantic&&!ecoSourceAnchor&&!ecoEmptyRecovery&&!ecoCandidateRecovery){
@@ -280,6 +304,7 @@ try{
     assert(await target('dday-approve').isEnabled());await target('dday-approve').click();await target('dday-attach').waitFor({timeout:30000})
     const psd=readPsd(readFileSync(join(dir,'projects',files().find(f=>f.endsWith('approved.psd'))!)),{useImageData:true,useRawData:true});assert.equal(psd.children?.length,defs.length)
     await target('dday-attach').click();await dialog.getByText('PSD 레이어 첨부 완료',{exact:true}).waitFor()
+    if(opaqueMode)assert((await dialog.innerText()).includes('승인 전경 RGBA'))
     await target('rig-build').click();await target('rig-approve').waitFor();await target('rig-approve').click();await dialog.waitFor({state:'hidden'})
     console.log('ECO candidate-first: verified interior source reuse, intact hidden generated pixels, bounded requests, inspection, PSD roundtrip and native rig pass')
    }else if(economy){
