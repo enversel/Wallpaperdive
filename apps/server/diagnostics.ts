@@ -17,7 +17,7 @@ const phases = [
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
- 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-review','rig-prepare','motion-plan','motion-review','motion-variant','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
+ 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-cpu-align','parallel-dday-plan','parallel-dday-source-anchors','parallel-dday-sheet-prepare','parallel-dday-bake','parallel-dday-original-reuse','parallel-dday-source-surface','parallel-dday-review','rig-prepare','motion-plan','motion-review','motion-variant','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
 export type LogPhase = typeof phases[number]
@@ -53,7 +53,7 @@ const knownErrorCodes = new Set([
 const allowedStats = [
  'width','height','bytes','inputBytes','outputBytes','sourceWidth','sourceHeight','sheetWidth','sheetHeight',
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
- 'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','assignedPixels',
+ 'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','sourceEligible','sourceEdges','matches','inliers','assignedPixels',
  'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent',
  'normalizedDigits','jsonOffset','partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate','anchors','registrationBefore','registrationAfter','registrationDxAbs','registrationDyAbs','registrationDxNegative','registrationDyNegative',
 ] as const
@@ -204,7 +204,7 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
    const error=safeError(detail.error)
    const failure=!!error||outcome==='error'||outcome==='cancelled'||safePhase==='server-error'||safePhase==='request-error'||safePhase==='provider-error'||safePhase==='cancelled'
    if(level==='errors'&&!failure)return
-   if(state&&level==='normal'&&state.method!=='POST'&&!failure)return
+   if(state&&level==='normal'&&!failure&&(state.method!=='POST'||state.route==='/parallel-dday/open'&&['request-start','request-end'].includes(safePhase)))return
    const provider=safeChoice(detail.provider,providers),stats=safeStats(detail.stats),reason=safeChoice(detail.reason,reasons),field=safeChoice(detail.field,planFields)
    append({
     ts:new Date().toISOString(),

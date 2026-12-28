@@ -13,9 +13,10 @@ import {parseModelJson} from './model-json.ts'
 import {planDday} from './dday.ts'
 import {foregroundFrame,foregroundAlphaStats,applyForegroundAlpha,refineForegroundEdges} from '../../packages/dday-foreground.ts'
 import {registerDday,shiftDday} from '../../packages/dday-registration.ts'
-import {logEvent} from './diagnostics.ts'
+import {logEvent,type LogPhase} from './diagnostics.ts'
 import {warpSimilarity,candidateLandmarksOnArt,type Alignment,type Landmark} from '../../packages/dday-sheet-alignment.ts'
 
+import {registerFeatures,preserveSourceSurfaces,isolatedOriginal,AUTO_REPAIR_SHEETS,FALLBACK_REVIEW_SHEETS,type Surface} from '../../packages/dday-economy.ts'
 import {verifiedFit,support,edgeSupport,hitArtificialBorder,anchorVisibility,transformed,checkJoint,jointTolerance,silhouetteScore,GLOBAL_SILHOUETTE_MIN,LOCAL_SILHOUETTE_MIN,type SourceAnchors} from '../../packages/dday-quality.ts'
 
 const xySchema=z.strictObject({x:z.number().min(0).max(4096),y:z.number().min(0).max(4096)})
@@ -36,13 +37,13 @@ const pointSchema=z.strictObject({sourceX:z.number(),sourceY:z.number(),candidat
 const alignmentSchema=z.strictObject({status:z.enum(['identity','adjusted','uncertain','regenerate']),reason:z.string().max(400),transform:transformSchema.optional()})
 const boxSchema=z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),width:z.int().positive(),height:z.int().positive()})
 const placementSchema=z.strictObject({id:z.string(),index:z.int().nonnegative(),nativeMax:z.int().positive(),crop:boxSchema,target:boxSchema,slot:boxSchema,frame:boxSchema})
-const rowSchema=z.strictObject({id:z.string(),placement:placementSchema.optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),wholeRetryCount:z.int().min(0).max(1).optional(),jointPositions:z.array(candidatePointSchema).max(126).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
+const rowSchema=z.strictObject({id:z.string(),placement:placementSchema.optional(),localOriginal:z.boolean().optional(),cpu:z.strictObject({matches:z.int().nonnegative(),inliers:z.int().nonnegative(),status:z.string().max(40)}).optional(),sourcePixels:z.int().nonnegative().optional(),sourceEligible:z.int().nonnegative().optional(),sourceEdges:z.int().nonnegative().optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),wholeRetryCount:z.int().min(0).max(1).optional(),jointPositions:z.array(candidatePointSchema).max(126).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
 const foregroundSchema=z.strictObject({file:fileId,hash:checksum,dx:z.int(),dy:z.int(),registration:z.enum(['identity','confident','uncertain','insufficient']),reviewMode:z.enum(['verified','user-override']).optional(),warning:z.string().max(400).optional()})
 const foregroundCacheSchema=foregroundSchema.extend({key:checksum,review:z.enum(['pass','warn']).optional()})
 export class ForegroundReviewError extends Problem{
  constructor(public foregroundReview:{hash:string;reason:string;preview:string;brief:string}){super('병렬 DDAY · 자동 배경 제거 검수 경고: '+foregroundReview.reason+' · 원본 보존, 후보를 직접 검토하세요.')}
 }
-const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','generate','align','review','approved']),pipeline:z.literal('generated-v2').optional(),qaVersion:z.literal(1).optional(),validationStage:z.enum(['anchors','generate','align','whole','done']).optional(),foreground:foregroundSchema.optional(),fixed:fixedSchema.optional(),quality:qualitySchema.optional(),sourceWidth:z.int().positive().optional(),sourceHeight:z.int().positive().optional(),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),approvalMode:z.enum(['verified','user-override']).optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
+const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','generate','align','review','approved']),pipeline:z.literal('generated-v2').optional(),qaVersion:z.literal(1).optional(),economy:z.strictObject({autoSheets:z.int().min(0).max(AUTO_REPAIR_SHEETS),fallbackSheets:z.int().min(0).max(FALLBACK_REVIEW_SHEETS),paused:z.boolean().optional()}).optional(),validationStage:z.enum(['anchors','generate','align','whole','done']).optional(),foreground:foregroundSchema.optional(),fixed:fixedSchema.optional(),quality:qualitySchema.optional(),sourceWidth:z.int().positive().optional(),sourceHeight:z.int().positive().optional(),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),approvalMode:z.enum(['verified','user-override']).optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
 type Meta=z.infer<typeof metaSchema>
 type Selection={model:string;effort:string}
 const active=new Set<string>()
@@ -117,7 +118,13 @@ async function sheet(tiles:Tile[],rawFor:(t:Tile)=>Uint8Array){
  }
  return png(output,SHEET_SIZE,SHEET_SIZE)
 }
+async function timedStage<T>(phase:LogPhase,parts:number,fn:()=>Promise<T>,provider:'codex'|'manual'='codex'){
+ const start=Date.now();logEvent(phase,{outcome:'start',provider,stats:{parts}})
+ try{const value=await fn();logEvent(phase,{outcome:'ok',provider,stats:{parts,elapsedMs:Date.now()-start}});return value}
+ catch(e){logEvent(phase,{outcome:'error',provider,error:e,stats:{parts,elapsedMs:Date.now()-start}});throw e}
+}
 async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],stage:'cut'|'restore'|'generate',q:Selection,signal:AbortSignal,owner?:Uint8Array,reason=''){
+ const prepareStarted=Date.now()
  const tiles=indices.map((i,j)=>reframeTile(tile(m,a,i),j,indices.length===1?1024:512)),refs=[await sheet(tiles,t=>extractCrop(src,a.width,t.crop))]
  if(owner){refs.push(await sheet(tiles,t=>tileGuide(src,a.width,t,owner).guide));refs.push(await sheet(tiles,t=>tileGuide(src,a.width,t,owner).visible))}
  let priorIndex=-1
@@ -131,8 +138,9 @@ async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:numbe
  for(const data of refs){const record=await inspect(data,'parallel-dday-reference.png');if(!transient.has(record.id)){records.push(record);transient.set(record.id,data)}}
  const references=refs.map(data=>records.findIndex(r=>transient.get(r.id)!.equals(data))+1)
  const prompt='PARALLEL DDAY '+stage.toUpperCase()+' SHEET. The host has constructed a fixed 1024x1024 '+(tiles.length===1?'single-slot frame':'2-by-2 atlas')+' of independent source crops. In each specified slot isolate ONLY its named part. Keep exact existing location, scale, orientation, aspect ratio, original shape and frame within each slot. Never move parts between slots, arrange freely, recenter, crop, resize, add labels, grid, or paint checkerboard. Output ONE square true-alpha transparent PNG with empty gutters and unused slots. '+(stage==='generate'?'Generate a CLEAN COMPLETE independent RGBA part for each slot, including its inferred hidden and occluded surfaces, consistent with the original pose and real anatomy. The visible portion must align in the native crop exactly while filling what is hidden. This is full artwork regeneration, NOT a visible-pixel cutout or a source-color mask. Draw the entire individual part with clean continuous edges and natural graded alpha, preserve markings, seams, style and original orientation. Do not copy neighboring objects, cut holes shaped like foreground graphics, or duplicate other parts. The target bounds are a positional hint, not a silhouette clipping mask; use the provided contextual crop and transparent space for hidden material. Follow fixed coordinates; no free rearrangement. The supplied fixedAnchors and sharedJoints are locked source pixels: preserve each named feature center/edge and joint attachment in precisely those global pixels, including inferred joints. Do not draw guides or points. If a priorCandidate reference is provided, preserve its good details and correct only the requested target defect while matching original position. ':stage==='cut'?'Extract only the VISIBLE pixels of each target as a clean isolated semantic RGBA cutout; do not invent occluded geometry or include neighboring parts. Preserve source colors and small details; clean skin/other material contamination from the boundary.':'Create a clean complete isolated RGBA layer for each requested part, restoring physically hidden geometry only where magenta indicates potential opaque foreground occlusion. Green indicates this part’s fixed visible pixels; third reference is those original visible pixels. The magenta area is an upper bound, not a requirement to fill every pixel. Do not draw other layers or the guide colors; maintain the original visible position while painting a coherent surface with graded alpha. Preserve original identity, and fine details. ')+
- '\nReferences (1-based): '+JSON.stringify({sourceSheet:references[0],guide:owner?references[1]:null,visible:owner?references[2]:null,priorCandidate:priorIndex>=0?references[priorIndex]:null,overall:references.at(-1)})+'\n'+JSON.stringify({stage,sourceWidth:a.width,sourceHeight:a.height,coordinateConvention:'native pixel coordinates; top-left origin; frame maps to crop, independent XY scale from known dimensions; no re-centering',tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index],fixedAnchors:m.fixed?.parts.find(p=>p.id===t.id)?.anchors,sharedJoints:m.fixed?.joints.filter(j=>j.parts.includes(t.id)),pixelToSheet:{scaleX:t.frame.width/t.crop.width,scaleY:t.frame.height/t.crop.height,sourceX:t.crop.x,sourceY:t.crop.y,sheetX:t.frame.x,sheetY:t.frame.y}})),brief:m.brief,correction:reason})
- const result=await produceImage({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:records.map(r=>r.id),resolution:'1024×1024',transparent:true},prompt,signal,()=>{},transient)
+ (m.economy&&stage==='generate'?' Restore occluded surfaces; keep the source-visible material, markings, and outlines as close to original as possible for CPU source-surface grafting. Do not redesign the visible original. ':'')+'\nReferences (1-based): '+JSON.stringify({sourceSheet:references[0],guide:owner?references[1]:null,visible:owner?references[2]:null,priorCandidate:priorIndex>=0?references[priorIndex]:null,overall:references.at(-1)})+'\n'+JSON.stringify({stage,sourceWidth:a.width,sourceHeight:a.height,coordinateConvention:'native pixel coordinates; top-left origin; frame maps to crop, independent XY scale from known dimensions; no re-centering',tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index],fixedAnchors:m.fixed?.parts.find(p=>p.id===t.id)?.anchors,sharedJoints:m.fixed?.joints.filter(j=>j.parts.includes(t.id)),pixelToSheet:{scaleX:t.frame.width/t.crop.width,scaleY:t.frame.height/t.crop.height,sourceX:t.crop.x,sourceY:t.crop.y,sheetX:t.frame.x,sheetY:t.frame.y}})),brief:m.brief,correction:reason})
+ logEvent('parallel-dday-sheet-prepare',{outcome:'ok',stats:{parts:indices.length,elapsedMs:Date.now()-prepareStarted}})
+ const result=await timedStage('parallel-dday-bake',indices.length,()=>produceImage({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:records.map(r=>r.id),resolution:'1024×1024',transparent:true},prompt,signal,()=>{},transient))
  guard(p,signal)
  if(!result.output)fail('ImageGen 출력 없음')
  const raw=result.output!;if(raw.length>32*1024**2)fail('시트 출력 파일 크기 제한');writeBinary(p,m,'sheet-'+randomUUID()+'.png',raw);const meta=await sharp(raw,{limitInputPixels:DDAY_LIMIT}).metadata()
@@ -193,16 +201,21 @@ async function processGroups(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:num
  await parallelGroups(indices,group=>batch(group,true),signal)
 }
 /** New pipeline: the decoded RGBA candidate IS artwork, not a mask. */
+function usageLimited(e:unknown){return /usage.?limit|quota|rate.?limit|429|사용량 한도|사용 한도|한도 초과/i.test(e instanceof Error?e.message:String(e))}
+function pauseEconomy(p:Project,m:Meta,e:unknown){if(m.economy&&usageLimited(e)){m.economy.paused=true;saveMeta(p,m);return true}return false}
+function assertEconomyAvailable(m:Meta){if(m.economy?.paused)fail('계정 사용량 한도 도달 · 완료된 파츠를 보존했습니다. 한도 회복 후 미완료 파츠를 이어서 진행하세요.')}
 async function generateComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],q:Selection,signal:AbortSignal,reason=''){
  const errors=new Map<number,string>(),changed:number[]=[]
  async function run(group:number[],retry:boolean){
+  if(m.economy?.paused)return
   let data:Awaited<ReturnType<typeof invokeSheet>>
   const started=Date.now();logEvent('parallel-dday-generate',{provider:'codex',outcome:'start',stats:{parts:group.length}})
   try{data=await invokeSheet(p,a,m,src,group,'generate',q,signal,undefined,reason)}catch(e){
    guard(p,signal)
    const message=e instanceof Problem?e.message:'완성 파츠 시트 생성 실패'
    logEvent('parallel-dday-generate',{provider:'codex',outcome:'error',error:e,stats:{parts:group.length,elapsedMs:Date.now()-started}})
-   if(retry&&group.length>1&&/투명 PNG|정사각형/.test(message)){for(const i of group)await run([i],false);return}
+   if(pauseEconomy(p,m,e)){for(const i of group)errors.set(i,message);return}
+   if(!m.economy&&retry&&group.length>1&&/투명 PNG|정사각형/.test(message)){for(const i of group)await run([i],false);return}
    for(const i of group)errors.set(i,message);return
   }
   const failed:number[]=[]
@@ -215,11 +228,11 @@ async function generateComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:
     const count=alphaMask(raw,16).reduce((n,v)=>n+Number(!!v),0)
     if(count>t.crop.width*t.crop.height*.96)fail('생성 파츠의 실제 투명 여백 부족')
     const saved=await writeRaster(p,m,t,raw),r=m.rows[t.index]
-    guard(p,signal);r.candidate=saved.file;r.candidateHash=saved.hash;r.placement=t;r.visible=count;delete r.error;delete r.warning;changed.push(t.index);saveMeta(p,m)
+    guard(p,signal);r.candidate=saved.file;r.candidateHash=saved.hash;r.placement=t;r.visible=count;delete r.localOriginal;delete r.cpu;delete r.sourcePixels;delete r.sourceEligible;delete r.sourceEdges;delete r.error;delete r.warning;changed.push(t.index);saveMeta(p,m)
    }catch(e){guard(p,signal);errors.set(t.index,e instanceof Problem?e.message:'완성 파츠 프레임 오류');failed.push(t.index)}
   }
   logEvent('parallel-dday-generate',{provider:'codex',outcome:failed.length?'warning':'ok',stats:{parts:group.length,outputCount:group.length-failed.length,elapsedMs:Date.now()-started}})
-  if(retry&&group.length>1)for(const i of failed){guard(p,signal);errors.delete(i);await run([i],false)}
+  if(!m.economy&&retry&&group.length>1)for(const i of failed){guard(p,signal);errors.delete(i);await run([i],false)}
  }
  await parallelGroups(indices,group=>run(group,true),signal)
  return {changed,errors}
@@ -281,17 +294,52 @@ async function reviewTiles(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:numbe
  if(parsed.length!==indices.length||new Set(parsed.map(r=>r.id)).size!==indices.length||parsed.some(r=>!tiles.some(t=>t.id===r.id)))fail('정합 응답의 파츠 ID 불일치')
  return {tiles,generated,reviews:parsed as Review[]}
 }
+async function cpuAlign(p:Project,a:Asset,m:Meta,src:Uint8Array,i:number):Promise<boolean>{
+ const t=tile(m,a,i),r=m.rows[i]
+ if(!r.candidate||!r.candidateHash)return false
+ const raw=await readRaster(p,m,t,r.candidate,r.candidateHash),reference=extractCrop(src,a.width,t.crop),started=Date.now()
+ const fit=registerFeatures(reference,raw,t)
+ r.cpu={matches:fit.matches,inliers:fit.inliers,status:fit.alignment.status}
+ const report=(ok:boolean)=>{logEvent('parallel-dday-cpu-align',{outcome:ok?'ok':'warning',stats:{parts:1,outputCount:Number(ok),matches:fit.matches,inliers:fit.inliers,elapsedMs:Date.now()-started}});saveMeta(p,m);return ok}
+ const alignment=fit.alignment
+ if(alignment.status!=='identity'&&alignment.status!=='adjusted')return report(false)
+ let rgba:Uint8Array=raw
+ if(alignment.status==='adjusted'&&alignment.transform){const warped=warpSimilarity(raw,t.crop,alignment.transform);if(warped.clipped)return report(false);rgba=warped.rgba}
+ const anchors=m.fixed!.parts.find(p=>p.id===r.id)!.anchors,joints=m.fixed!.joints.filter(j=>j.parts.includes(r.id))
+ if(hitArtificialBorder(rgba,t.crop,a.width,a.height)||anchors.some(pt=>!support(rgba,t.crop,pt,3)||pt.kind==='edge'&&!edgeSupport(rgba,t.crop,pt,Math.max(3,Math.min(5,Math.max(t.target.width,t.target.height)*.02))))||joints.some(j=>!checkJoint(j,j,rgba,t.crop,t.target)))return report(false)
+ // Verify declared anchors geometrically after the independent feature fit;
+ // the fixed joints are not model-invented candidate points.
+ if(alignment.status==='adjusted'){const saved=await writeRaster(p,m,t,rgba);r.layer=saved.file;r.layerHash=saved.hash}else{r.layer=r.candidate;r.layerHash=r.candidateHash}
+ r.reviewedHash=r.candidateHash;r.landmarks=fit.points.slice(0,6);r.jointPositions=joints.map(j=>({id:j.id,x:j.x,y:j.y}));r.alignment=alignment;delete r.warning;delete r.error
+ return report(true)
+}
+function uncertainRow(p:Project,m:Meta,i:number,reason:string){
+ const r=m.rows[i];if(!r.candidate)return
+ r.layer=r.candidate;r.layerHash=r.candidateHash;r.reviewedHash=r.candidateHash;r.landmarks=[];r.jointPositions=[];r.alignment={status:'uncertain',reason};r.warning=reason;delete r.error;saveMeta(p,m)
+}
 async function alignComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],q:Selection,signal:AbortSignal){
  if(!indices.length)return
+ if(m.economy){
+  const ambiguous:number[]=[]
+  for(const i of indices){guard(p,signal);if(m.economy.paused)return;if(!await cpuAlign(p,a,m,src,i))ambiguous.push(i)}
+  indices=ambiguous
+  if(!indices.length)return
+ }
  const combined=compositeParts(a.width,a.height,await generatedParts(p,a,m))
  const thumb=async(raw:Uint8Array)=>sharp(raw,{raw:{width:a.width,height:a.height,channels:4}}).resize(512,512,{fit:'contain',background:'#00000000'}).png().toBuffer()
  const overview=await sharp({create:{width:1024,height:512,channels:4,background:'#00000000'}}).composite([{input:await thumb(src),left:0,top:0},{input:await thumb(combined),left:512,top:0}]).png().toBuffer()
  async function run(group:number[],retry:boolean){
+  if(m.economy){
+   if(m.economy.paused)return
+   if(m.economy.fallbackSheets>=FALLBACK_REVIEW_SHEETS){for(const i of group)uncertainRow(p,m,i,'CPU 정합 신뢰도 부족 · 추가 비전 검수 예산 도달');return}
+   m.economy.fallbackSheets++;saveMeta(p,m)
+  }
   let data:Awaited<ReturnType<typeof reviewTiles>>
   const started=Date.now();logEvent('parallel-dday-align',{provider:'codex',outcome:'start',stats:{parts:group.length}})
   try{data=await reviewTiles(p,a,m,src,group,q,signal,overview)}catch(e){
    guard(p,signal);logEvent('parallel-dday-align',{provider:'codex',outcome:'error',error:e,stats:{parts:group.length,elapsedMs:Date.now()-started}})
-   if(retry&&group.length>1){for(const i of group)await run([i],false);return}
+   if(pauseEconomy(p,m,e)){m.economy!.fallbackSheets=Math.max(0,m.economy!.fallbackSheets-1);saveMeta(p,m);return}
+   if(!m.economy&&retry&&group.length>1){for(const i of group)await run([i],false);return}
    // No invented alignment. Keep inspectable candidate and visibly flag unverified.
    for(const i of group){const r=m.rows[i];r.layer=r.candidate;r.layerHash=r.candidateHash;r.reviewedHash=r.candidateHash;r.landmarks=[];r.alignment={status:'uncertain',reason:'Codex 정합 응답 실패 · 원래 기록 좌표 유지'};r.warning=r.alignment.reason;saveMeta(p,m)}
    return
@@ -304,7 +352,7 @@ async function alignComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:num
    let alignment:Alignment=v.verdict==='regenerate'?{status:'regenerate',reason:'Codex: '+v.reason}:invalid?{status:'regenerate',reason:'고정 기준점 ID 불일치'}:verifiedFit(points,t.crop,t.target)
    if(points.length&& (!candidateLandmarksOnArt(raw,t.crop,points)||!candidateLandmarksOnArt(extractCrop(src,a.width,t.crop),t.crop,points.map(p=>({...p,candidateX:p.sourceX,candidateY:p.sourceY})))))alignment={status:'regenerate',reason:'연결점이 후보 또는 원본 전경에서 벗어남'}
    if(alignment.status==='uncertain')alignment={status:'regenerate',reason:'유효한 독립 기준점 부족 · '+alignment.reason}
-   let rgba=raw
+   let rgba:Uint8Array=raw
    if(alignment.status==='adjusted'&&alignment.transform){const warped=warpSimilarity(raw,t.crop,alignment.transform);if(warped.clipped)alignment={status:'regenerate',reason:'보정하면 파츠가 고정 문맥 프레임 밖으로 잘림'};else rgba=warped.rgba}
    const correctedJoints=v.joints.map(pt=>({...transformed(pt,alignment.transform),id:pt.id}))
    if(alignment.status==='identity'||alignment.status==='adjusted'){
@@ -322,6 +370,25 @@ async function alignComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:num
  await parallelGroups(indices,group=>run(group,true),signal)
 }
 async function autoRetryAlignment(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],q:Selection,signal:AbortSignal){
+ if(m.economy){
+  // Missing structural outputs first, then failed alignment; no retry for
+  // mere insufficient feature evidence. Two sheet calls maximum per job.
+  const targets=indices.filter(i=>!m.rows[i].retryCount&&(!m.rows[i].candidate||m.rows[i].alignment?.status==='regenerate')).sort((i,j)=>Number(!!m.rows[i].candidate)-Number(!!m.rows[j].candidate))
+  const budget=Math.max(0,AUTO_REPAIR_SHEETS-m.economy.autoSheets),chosen=targets.slice(0,budget*BATCH_SIZE)
+  await parallelGroups(chosen,async group=>{
+   if(m.economy!.paused)return
+   m.economy!.autoSheets++;const previous=new Map(group.map(i=>[i,{...m.rows[i]}]))
+   for(const i of group)m.rows[i].retryCount=1
+   saveMeta(p,m)
+   const reasons=group.map(i=>({id:m.rows[i].id,reason:m.rows[i].alignment?.reason??m.rows[i].error??'누락된 파츠'}))
+   const result=await generateComplete(p,a,m,src,group,q,signal,'Fix ONLY these named parts in their respective slots: '+JSON.stringify(reasons)+'. Keep original visible surfaces and complete hidden artwork.')
+   for(const [i,error] of result.errors){const old=previous.get(i)!;m.rows[i]={...old,retryCount:1,...(old.layer?{warning:'재생성 실패 · 이전 후보 유지: '+error}:{error})};saveMeta(p,m)}
+   if(!m.economy!.paused)await alignComplete(p,a,m,src,result.changed,q,signal)
+   for(const i of result.changed){const old=previous.get(i)!;if(!validRow(m.rows[i])&&old.layer&&m.rows[i].alignment?.status!=='uncertain')m.rows[i]={...old,retryCount:1,warning:'재검사 불확실 · 이전 후보 유지'};saveMeta(p,m)}
+  },signal)
+  for(const i of targets.slice(chosen.length)){const r=m.rows[i];r.warning='자동 재생성 예산 도달 · 직접 선택 수정 가능';saveMeta(p,m)}
+  return
+ }
  const targets=indices.filter(i=>m.rows[i].alignment?.status==='regenerate'&&!m.rows[i].retryCount)
  // Each rejected shape is regenerated independently at a larger fixed frame.
  await parallelGroups(targets,async group=>{
@@ -333,6 +400,29 @@ async function autoRetryAlignment(p:Project,a:Asset,m:Meta,src:Uint8Array,indice
    if(r.alignment?.status==='regenerate'||r.alignment?.status==='uncertain'){m.rows[i]={...previous,retryCount:1,warning:'재검사 불확실 · 이전 후보 유지: '+(r.warning??'연결점 불확실')};saveMeta(p,m)}
   }
  },signal)
+}
+async function reuseIsolated(p:Project,a:Asset,m:Meta,src:Uint8Array){
+ const tiles=m.rows.map((_,i)=>tile(m,a,i))
+ for(const [i,r] of m.rows.entries()){
+  if(r.candidate||!['accessory','foreground','other'].includes(m.plan.parts[i].role)||m.fixed!.joints.some(j=>j.parts.includes(r.id)))continue
+  const t=tiles[i],reused=isolatedOriginal(src,a.width,a.height,t,tiles.filter(v=>v.index!==i))
+  if(!reused)continue
+  const saved=await writeRaster(p,m,t,reused.rgba);r.localOriginal=true;r.placement=t;r.candidate=r.layer=saved.file;r.candidateHash=r.layerHash=r.reviewedHash=saved.hash;r.visible=reused.count;r.sourcePixels=reused.count;r.sourceEligible=reused.count;r.alignment={status:'identity',reason:'독립 원본 알파 영역 · 생성 없이 원본 보존'};r.jointPositions=[];delete r.error;delete r.warning;saveMeta(p,m)
+  logEvent('parallel-dday-original-reuse',{outcome:'ok',stats:{parts:1,outputCount:1,sourcePixels:reused.count}})
+ }
+}
+async function graftSource(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[]){
+ const surfaces:Surface[]=[],missing:Tile[]=[]
+ for(const [i,r] of m.rows.entries()){
+  const t=tile(m,a,i),file=r.layer??r.candidate,h=r.layer?r.layerHash:r.candidateHash
+  if(!file){missing.push(t);continue}
+  surfaces.push({tile:t,rgba:await readRaster(p,m,t,file,h),trusted:validRow(r)&&!r.localOriginal})
+ }
+ const results=preserveSourceSurfaces(src,a.width,a.height,surfaces,missing,new Set(indices))
+ for(const [i,res] of results){const t=tile(m,a,i),r=m.rows[i];r.sourcePixels=res.copied+res.edges;r.sourceEligible=res.eligible;r.sourceEdges=res.edges
+  if(res.copied||res.edges){const data=await writeRaster(p,m,t,res.rgba);r.layer=data.file;r.layerHash=data.hash}
+  saveMeta(p,m);logEvent('parallel-dday-source-surface',{outcome:'ok',stats:{parts:1,sourcePixels:res.copied+res.edges,sourceEligible:res.eligible,sourceEdges:res.edges}})
+ }
 }
 async function generatedParts(p:Project,a:Asset,m:Meta){
  const parts:DecomposedPart[]=[]
@@ -372,6 +462,7 @@ async function wholeReview(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,s
  const set=(id:string,reason:string)=>{blocked.set(id,(blocked.has(id)?blocked.get(id)+'; ':'')+reason)}
  for(const [i,r] of m.rows.entries()){
   if(!validRow(r))set(r.id,r.alignment?.reason??r.error??'완성 파츠 또는 정합 미검증')
+  if(m.economy&&(r.sourceEligible??0)>=64&&(r.sourcePixels??0)<r.sourceEligible!*.45)set(r.id,'원본 표면 일치 근거 부족 · 생성 표면 유지 (직접 검수 필요)')
   const local=silhouetteScore(src,combined,a.width,a.height,tile(m,a,i).target)
   if(local.union>=20&&local.iou<LOCAL_SILHOUETTE_MIN)set(r.id,'합성 영역 실루엣 '+(100*local.iou).toFixed(1)+'%')
  }
@@ -405,10 +496,10 @@ async function wholeReview(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,s
   if(parsed.issues.some(x=>!m.rows.some(r=>r.id===x.id)))fail('전체 검수 파츠 ID 오류')
   for(const issue of parsed.issues){set(issue.id,issue.reason);repairIds.add(issue.id)}
   verified=parsed.pass&&parsed.issues.length===0;summary=parsed.summary
- }catch(e){guard(p,signal);summary='전체 합성 검수 응답 실패 · 검증되지 않음'}
+ }catch(e){guard(p,signal);pauseEconomy(p,m,e);summary='전체 합성 검수 응답 실패 · 검증되지 않음'}
  // Full-size composite catches global omissions; local crops catch small
  // face/hand/limb defects that would disappear in a full-body thumbnail.
- await parallelGroups(m.rows.flatMap((r,i)=>validRow(r)?[i]:[]),async group=>{
+ if(!m.economy)await parallelGroups(m.rows.flatMap((r,i)=>validRow(r)?[i]:[]),async group=>{
   try{const rows=await localCompositeReview(p,a,m,src,combined,q,signal,group);for(const r of rows)if(!r.pass){set(r.id,r.reason||'최종 확대 검수 불합격');repairIds.add(r.id)}}
   catch(e){guard(p,signal);for(const i of group)set(m.rows[i].id,'최종 확대 검수 응답 실패')}
  },signal)
@@ -419,7 +510,7 @@ async function wholeReview(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,s
 }
 async function wholeRepair(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,signal:AbortSignal,allowed:number[]){
  await wholeReview(p,a,m,src,q,signal)
- if(m.quality?.status==='pass')return
+ if(m.economy||m.quality?.status==='pass')return
  // Only independently verified but globally failing parts are eligible for
  // one additional automatic pass. Unverified parts exhausted local retry;
  // preserve those drafts and report them rather than looping indefinitely.
@@ -442,20 +533,25 @@ async function wholeRepair(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,s
 async function completeGenerated(p:Project,a:Asset,m:Meta,q:Selection,signal:AbortSignal){
  const src=await source(p,a,m)
  if(m.qaVersion!==1)fail('이전 정합 방식 작업입니다. 새 PSD 작업 사본을 만드세요.')
- await fixedSource(p,a,m,src,q,signal)
+ if(m.economy){delete m.economy.paused;saveMeta(p,m)}
+ if(!m.fixed)await timedStage('parallel-dday-source-anchors',m.rows.length,()=>fixedSource(p,a,m,src,q,signal))
  if(m.phase==='review'&&!qualityPass(m)){await wholeReview(p,a,m,src,q,signal);m.version++;saveMeta(p,m);return view(p,m)}
  if(m.phase==='generate'){
   m.validationStage='generate';saveMeta(p,m)
+  if(m.economy)await reuseIsolated(p,a,m,src)
   const requested=m.rows.flatMap((r,i)=>r.candidate?[]:[i])
   const result=await generateComplete(p,a,m,src,requested,q,signal)
   for(const [i,error] of result.errors)m.rows[i].error=error
+  saveMeta(p,m);assertEconomyAvailable(m)
   m.phase='align';m.version++;saveMeta(p,m)
  }
  if(m.phase==='align'){
   m.validationStage='align';saveMeta(p,m)
   const needed=m.rows.flatMap((r,i)=>r.candidate&&r.reviewedHash!==r.candidateHash?[i]:[])
   await alignComplete(p,a,m,src,needed,q,signal)
+  assertEconomyAvailable(m)
   await autoRetryAlignment(p,a,m,src,m.rows.map((_,i)=>i),q,signal)
+  assertEconomyAvailable(m);if(m.economy)await graftSource(p,a,m,src,m.rows.flatMap((r,i)=>r.sourcePixels===undefined?[i]:[]))
   guard(p,signal);await wholeRepair(p,a,m,src,q,signal,m.rows.map((_,i)=>i));m.phase='review';m.version++;saveMeta(p,m)
  }
  return view(p,m)
@@ -463,14 +559,16 @@ async function completeGenerated(p:Project,a:Asset,m:Meta,q:Selection,signal:Abo
 async function repairGenerated(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],q:Selection,signal:AbortSignal,reason:string){
  if(m.qaVersion!==1||!m.fixed)fail('이전 정합 방식 작업입니다. 새 PSD 작업 사본을 만드세요.')
  const previous=new Map(indices.map(i=>[i,{...m.rows[i]}]))
+ if(m.economy){delete m.economy.paused;m.economy.fallbackSheets=0}
  delete m.quality;m.version++;m.repairIds=indices.map(i=>m.rows[i].id);saveMeta(p,m)
  try{
   const result=await generateComplete(p,a,m,src,indices,q,signal,reason)
   for(const [i,error] of result.errors){const old=previous.get(i)!;m.rows[i]={...old,...(old.layer?{warning:'수정 요청 실패 · 이전 완성 파츠 유지: '+error}:{error})};saveMeta(p,m)}
   for(const i of result.changed){m.rows[i].retryCount=0;m.rows[i].wholeRetryCount=0}
-  await alignComplete(p,a,m,src,result.changed,q,signal)
-  await autoRetryAlignment(p,a,m,src,result.changed,q,signal)
+  assertEconomyAvailable(m);await alignComplete(p,a,m,src,result.changed,q,signal)
+  assertEconomyAvailable(m);if(!m.economy)await autoRetryAlignment(p,a,m,src,result.changed,q,signal)
   for(const i of result.changed){const r=m.rows[i],old=previous.get(i)!;if((r.alignment?.status==='regenerate'||r.alignment?.status==='uncertain')&&old.layer){m.rows[i]={...old,warning:'수정 후보 정합 실패 · 이전 완성 파츠 유지: '+r.alignment.reason};saveMeta(p,m)}}
+  if(m.economy)await graftSource(p,a,m,src,result.changed.filter(i=>validRow(m.rows[i])&&m.rows[i].candidateHash!==previous.get(i)?.candidateHash))
   guard(p,signal);await wholeRepair(p,a,m,src,q,signal,indices.filter(i=>result.changed.includes(i)))
  }catch(e){for(const i of indices){const old=previous.get(i)!;if(m.rows[i].reviewedHash!==m.rows[i].candidateHash)m.rows[i]=old}throw e}
  finally{delete m.repairIds;m.version++;saveMeta(p,m)}
@@ -537,7 +635,7 @@ async function complete(p:Project,a:Asset,m:Meta,q:Selection,signal:AbortSignal)
 type PreparedForeground={data:Buffer;asset:Asset;record:z.infer<typeof foregroundSchema>}
 const foregroundCacheName=(a:Asset)=>'parallel-foreground-'+hash.parse(a.id).split('.')[0]+'.json'
 const foregroundCacheFile=(a:Asset)=>'parallel-foreground-'+hash.parse(a.id).split('.')[0]+'.png'
-async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string;foregroundApproval?:string},signal:AbortSignal):Promise<PreparedForeground>{
+async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string;foregroundApproval?:string;strategy?:'economy'|'legacy'},signal:AbortSignal):Promise<PreparedForeground>{
  const cacheKey=digest(Buffer.from(JSON.stringify({asset:a.id,brief:q.brief,algorithm:1})))
  let lastWarning:{data:Buffer;asset:Asset;record:z.infer<typeof foregroundSchema>;preview:Buffer;reason:string}|undefined
  let cachedWarning:Buffer|undefined
@@ -608,10 +706,14 @@ async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string;for
    const records=[refAsset,...(previewAsset.id===refAsset.id?[]:[previewAsset])]
    const schema={type:'object',additionalProperties:false,required:['pass','reason'],properties:{pass:{type:'boolean'},reason:{type:'string',maxLength:400}}}
    const review='PARALLEL DDAY BACKGROUND REVIEW. Compare first original and second ACTUAL source-RGB alpha extraction in the same fixed frame. Confirm requested complete character(s), required props and all visible artwork retained in place, no background/poster lettering, no missing limbs, holes, stray background islands, clipped edges or mask displacement. Do not judge hidden areas or repaint. Return pass:false for any substantial defect or uncertain result; give concrete reason. Output JSON only.\n'+JSON.stringify(ctx)
+   const record:z.infer<typeof foregroundSchema>={file:randomUUID()+'.png',hash:digest(data),dx:reg.status==='confident'?reg.dx:0,dy:reg.status==='confident'?reg.dy:0,registration:reg.status}
+   if(q.strategy==='economy'){
+    const reason='자동 전경 생성 완료 · 독립 비전 검수 미완료',candidate={...record,warning:reason}
+    lastWarning={data,asset,record:candidate,preview,reason};saveCache(data,candidate,'warn')
+   }
    const response=await analyzeVision({...p,assets:[...p.assets.filter(x=>!refs.has(x.id)),...records]},{...q,provider:'codex',revision:p.revision,attachments:records.map(r=>r.id)},review,signal,()=>{},refs,schema)
    guard(p,signal)
    const verdict=z.strictObject({pass:z.boolean(),reason:z.string().max(400)}).parse(parseModelJson(response.answer))
-   const record:z.infer<typeof foregroundSchema>={file:randomUUID()+'.png',hash:digest(data),dx:reg.status==='confident'?reg.dx:0,dy:reg.status==='confident'?reg.dy:0,registration:reg.status}
    if(!verdict.pass){
     record.warning=verdict.reason
     lastWarning={data,asset,record,preview,reason:verdict.reason}
@@ -623,22 +725,22 @@ async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string;for
    saveCache(data,record,'pass')
    logEvent('parallel-dday-foreground',{provider:'codex',outcome:'ok',stats:{elapsedMs:Date.now()-started,outputCount:1,trimmedPixels:refined.trimmed}})
    return {data,asset,record}
-  }catch(e){guard(p,signal);reason=e instanceof Problem?e.message:'자동 배경 제거 또는 검수 응답 오류';logEvent('parallel-dday-foreground',{provider:'codex',outcome:'warning',error:e,stats:{elapsedMs:Date.now()-started}})}
+  }catch(e){guard(p,signal);reason=e instanceof Problem?e.message:'자동 배경 제거 또는 검수 응답 오류';logEvent('parallel-dday-foreground',{provider:'codex',outcome:'warning',error:e,stats:{elapsedMs:Date.now()-started}});if(usageLimited(e))break}
  }
  if(lastWarning)throw new ForegroundReviewError({hash:lastWarning.record.hash,reason:lastWarning.reason,preview:lastWarning.preview.toString('base64'),brief:q.brief})
  throw new Problem('병렬 DDAY · '+reason+' · 원본을 보존했습니다. 목표를 구체화하거나 투명 PNG를 사용하세요.')
 }
 export async function parallelStart(p:Project,input:unknown,signal:AbortSignal){
- const q=ref.extend({...provider,brief:z.string().max(4000),maxParts:z.int().min(2).max(63),plan:ddayPlan.optional(),newCopy:z.boolean().optional(),foregroundApproval:checksum.optional()}).parse(input),a=srcAsset(p,q)
+ const q=ref.extend({...provider,brief:z.string().max(4000),maxParts:z.int().min(2).max(63),plan:ddayPlan.optional(),newCopy:z.boolean().optional(),foregroundApproval:checksum.optional(),strategy:z.enum(['economy','legacy']).default('economy')}).parse(input),a=srcAsset(p,q)
  return locked(p,a,async()=>{
   if(latest(p,a.id)&&!q.newCopy)fail('기존 작업을 재개하거나 새 사본을 선택하세요.')
   const prepared=a.transparent?undefined:await prepareForeground(p,a,q,signal)
-  const plan=q.plan??(await planDday(p,{id:q.id,revision:q.revision,asset:q.asset,provider:q.provider,model:q.model,effort:q.effort,confirmed:true,brief:q.brief,maxParts:q.maxParts,parallel:true},signal,prepared)).plan
+  const plan=q.plan??(await timedStage('parallel-dday-plan',0,()=>planDday(p,{id:q.id,revision:q.revision,asset:q.asset,provider:q.provider,model:q.model,effort:q.effort,confirmed:true,brief:q.brief,maxParts:q.maxParts,parallel:true},signal,prepared))).plan
   if(plan.parts.length>q.maxParts)fail('파트 개수 상한 초과')
   const area=plan.parts.reduce((sum,t,i)=>{const b=tileFor(t,i,a.width,a.height,0).crop;return sum+b.width*b.height},0)
   if(area>MAX_CROPPED_PIXELS)fail('참조 영역 합계가 너무 큽니다. 범위를 줄이세요.')
   guard(p,signal)
-  const m:Meta={job:randomUUID(),asset:a.id,version:0,pipeline:'generated-v2',qaVersion:1,sourceWidth:a.width,sourceHeight:a.height,phase:'generate',plan,rows:plan.parts.map(t=>({id:t.id,visible:0,restored:0,hidden:0})),brief:q.brief,residual:0}
+  const m:Meta={job:randomUUID(),asset:a.id,version:0,pipeline:'generated-v2',qaVersion:1,...(q.strategy==='economy'?{economy:{autoSheets:0,fallbackSheets:0}}:{}),sourceWidth:a.width,sourceHeight:a.height,phase:'generate',plan,rows:plan.parts.map(t=>({id:t.id,visible:0,restored:0,hidden:0})),brief:q.brief,residual:0}
   fs.mkdirSync(local(p.id,dirName(m.job)));if(prepared){writeBinary(p,m,prepared.record.file,prepared.data);m.foreground=prepared.record}saveMeta(p,m);atomic(JSON.stringify({job:m.job}),p.id,ptr(a.id))
   return complete(p,a,m,q,signal)
  })

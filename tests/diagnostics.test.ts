@@ -164,3 +164,16 @@ test('successful startup resets active log once and retains newest previous-sess
  assert.equal(rows(r)[0].stats.parts,2)
  const off=createDiagnostics(r,{level:'off',warn:false});off.startDiagnosticSession();assert.equal(rows(r).length,2)
 })
+
+test('normal mode omits successful DDAY progress polls, preserves failed polls and timing stages',t=>{
+ const r=fixture(t),d=createDiagnostics(r,{warn:false})
+ for(let i=0;i<200;i++){const a=d.beginDiagnosticRequest('POST','/parallel-dday/open');d.endDiagnosticRequest(a,200)}
+ assert(!fs.existsSync(filename(r)),'routine progress reads must not rotate away work logs')
+ const bad=d.beginDiagnosticRequest('POST','/parallel-dday/open');d.endDiagnosticRequest(bad,400)
+ const job=d.beginDiagnosticRequest('POST','/parallel-dday/start')
+ d.withDiagnosticRequest(job,()=>d.logEvent('parallel-dday-sheet-prepare',{outcome:'ok',stats:{parts:4,elapsedMs:12}}))
+ d.withDiagnosticRequest(job,()=>d.logEvent('parallel-dday-bake',{outcome:'ok',stats:{parts:4,elapsedMs:60000}}));d.endDiagnosticRequest(job,200)
+ assert.equal(rows(r).filter(x=>x.route==='/parallel-dday/open').length,1);assert.equal(rows(r).find(x=>x.phase==='parallel-dday-bake').stats.elapsedMs,60000)
+ const debug=createDiagnostics(r,{level:'debug',warn:false}),p=debug.beginDiagnosticRequest('POST','/parallel-dday/open');debug.endDiagnosticRequest(p,200)
+ assert.equal(rows(r).filter(x=>x.request===p.id).length,2)
+})
