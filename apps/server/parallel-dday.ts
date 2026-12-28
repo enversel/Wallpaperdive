@@ -18,7 +18,7 @@ import {warpSimilarity,candidateLandmarksOnArt,type Alignment,type Landmark} fro
 
 import {coverage,layoutTile,packSheets,assignSourceOwnership,assembleSourceParts,sourceQuality,ECO_INITIAL_DEFAULT,ECO_AUTO_REPAIRS,type SourcePart,type SheetGroup} from '../../packages/dday-source-first.ts'
 import {registerFeatures,preserveSourceSurfaces,isolatedOriginal,AUTO_REPAIR_SHEETS,FALLBACK_REVIEW_SHEETS,type Surface} from '../../packages/dday-economy.ts'
-import {verifiedFit,support,edgeSupport,hitArtificialBorder,anchorVisibility,transformed,checkJoint,jointTolerance,silhouetteScore,GLOBAL_SILHOUETTE_MIN,LOCAL_SILHOUETTE_MIN,type SourceAnchors} from '../../packages/dday-quality.ts'
+import {filterSourceGeometry,verifiedFit,support,edgeSupport,hitArtificialBorder,anchorVisibility,transformed,checkJoint,jointTolerance,silhouetteScore,GLOBAL_SILHOUETTE_MIN,LOCAL_SILHOUETTE_MIN,type SourceAnchors} from '../../packages/dday-quality.ts'
 
 const xySchema=z.strictObject({x:z.number().min(0).max(4096),y:z.number().min(0).max(4096)})
 const anchorSchema=xySchema.extend({id:z.string().min(1).max(64),label:z.string().min(1).max(120)})
@@ -42,7 +42,7 @@ const seedSchema=z.strictObject({tier:z.enum(['strong','weak','unconfirmed']),pr
 const ecoMetricSchema=z.strictObject({visible:z.int().nonnegative(),uncertain:z.int().nonnegative(),hidden:z.int().nonnegative(),rejectedHidden:z.int().nonnegative(),outside:z.int().nonnegative(),ratio:z.number().min(0).max(1),exposureGap:z.int().nonnegative(),partial:z.int().nonnegative(),issues:z.array(z.string().max(80)).max(10)})
 const ecoBudgetSchema=z.strictObject({initialCap:z.int().min(1).max(63),initialUsed:z.int().nonnegative(),repairUsed:z.int().nonnegative(),backgroundUsed:z.int().nonnegative(),backgroundVision:z.int().nonnegative(),visionUsed:z.int().nonnegative(),manualImages:z.int().nonnegative().default(0),manualVision:z.int().nonnegative().default(0),manualCap:z.int().nonnegative().optional(),manualUsed:z.int().nonnegative().optional(),manualVisionUsed:z.int().nonnegative().optional(),manualVisionCap:z.int().nonnegative().optional(),projectedSheets:z.int().nonnegative(),coverage:z.number().min(0).max(1).optional(),planMissing:z.int().nonnegative().optional(),planLargest:z.int().nonnegative().optional(),visibleCoverage:z.number().min(0).max(1).optional(),assigned:z.int().nonnegative().optional(),unassigned:z.int().nonnegative().optional(),uncertain:z.int().nonnegative().optional(),opaqueMatch:z.number().min(0).max(1).optional(),partialError:z.number().nonnegative().optional()})
 type EcoBudget=z.infer<typeof ecoBudgetSchema>
-const rowSchema=z.strictObject({id:z.string(),generationIssue:z.string().max(80).optional(),seed:seedSchema.optional(),ecoMetrics:ecoMetricSchema.optional(),aligned:fileId.optional(),alignedHash:checksum.optional(),placement:placementSchema.optional(),localOriginal:z.boolean().optional(),cpu:z.strictObject({matches:z.int().nonnegative(),inliers:z.int().nonnegative(),status:z.string().max(40)}).optional(),sourcePixels:z.int().nonnegative().optional(),sourceEligible:z.int().nonnegative().optional(),sourceEdges:z.int().nonnegative().optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),wholeRetryCount:z.int().min(0).max(1).optional(),jointPositions:z.array(candidatePointSchema).max(126).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
+const rowSchema=z.strictObject({id:z.string(),sourceAnchorWarning:z.string().max(200).optional(),generationIssue:z.string().max(80).optional(),seed:seedSchema.optional(),ecoMetrics:ecoMetricSchema.optional(),aligned:fileId.optional(),alignedHash:checksum.optional(),placement:placementSchema.optional(),localOriginal:z.boolean().optional(),cpu:z.strictObject({matches:z.int().nonnegative(),inliers:z.int().nonnegative(),status:z.string().max(40)}).optional(),sourcePixels:z.int().nonnegative().optional(),sourceEligible:z.int().nonnegative().optional(),sourceEdges:z.int().nonnegative().optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),wholeRetryCount:z.int().min(0).max(1).optional(),jointPositions:z.array(candidatePointSchema).max(126).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
 const foregroundSchema=z.strictObject({file:fileId,hash:checksum,dx:z.int(),dy:z.int(),registration:z.enum(['identity','confident','uncertain','insufficient']),reviewMode:z.enum(['verified','user-override']).optional(),warning:z.string().max(400).optional()})
 const foregroundCacheSchema=foregroundSchema.extend({key:checksum,review:z.enum(['pass','warn']).optional()})
 export class ForegroundReviewError extends Problem{
@@ -106,7 +106,7 @@ async function readRaster(p:Project,m:Meta,t:Tile,file:string,expected?:string){
 }
 const tile=(m:Meta,a:Asset,i:number,slot=0)=>m.pipeline&&m.rows[i].placement?m.rows[i].placement!:tileFor(m.plan.parts[i],i,a.width,a.height,slot)
 const validRow=(r:Meta['rows'][number])=>!!r.layer&&!!r.layerHash&&!!r.candidateHash&&!r.error&&!r.generationIssue&&r.reviewedHash===r.candidateHash&&(r.alignment?.status==='identity'||r.alignment?.status==='adjusted')
-const fingerprint=(m:Meta)=>digest(Buffer.from(JSON.stringify({fixed:m.fixed,foreground:m.foreground?.hash,owner:m.eco?m.ownerHash:undefined,rows:m.rows.map(r=>[r.id,r.layerHash,r.candidateHash,r.reviewedHash,r.alignment?.status,r.jointPositions,r.seed?.tier,r.ecoMetrics?.issues])})))
+const fingerprint=(m:Meta)=>digest(Buffer.from(JSON.stringify({fixed:m.fixed,anchorWarnings:m.rows.some(r=>r.sourceAnchorWarning)?m.rows.map(r=>r.sourceAnchorWarning??null):undefined,foreground:m.foreground?.hash,owner:m.eco?m.ownerHash:undefined,rows:m.rows.map(r=>[r.id,r.layerHash,r.candidateHash,r.reviewedHash,r.alignment?.status,r.jointPositions,r.seed?.tier,r.ecoMetrics?.issues])})))
 const userOverrideAvailable=(m:Meta)=>!!m.pipeline&&m.rows.every(r=>!!r.layer&&!!r.layerHash&&!r.error)
 const qualityPass=(m:Meta)=>m.qaVersion===1&&!!m.fixed&&m.rows.every(validRow)&&m.quality?.status==='pass'&&m.quality.fingerprint===fingerprint(m)
 function view(p:Project,m:Meta){return {...m,canApprove:m.pipeline?qualityPass(m):m.rows.every(r=>r.layer&&!r.error),canOverride:userOverrideAvailable(m),busy:active.has(key(p,m.asset)),cutDone:m.rows.filter(r=>m.pipeline?r.candidate:r.cut).length,restoreDone:m.rows.filter(r=>m.qaVersion?validRow(r):r.layer).length}}
@@ -299,23 +299,35 @@ async function fixedSource(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,s
  guard(p,signal)
  const fixed=fixedSchema.parse(parseModelJson(result.answer))
  if(fixed.parts.length!==ids.length||new Set(fixed.parts.map(v=>v.id)).size!==ids.length||fixed.parts.some(v=>!ids.includes(v.id))||new Set(fixed.joints.map(v=>v.id)).size!==fixed.joints.length)fail('원본 기준점 ID 불일치')
- const full={x:0,y:0,width:a.width,height:a.height}
- for(const row of fixed.parts){
-  const t=tile(m,a,ids.indexOf(row.id))
-  if(new Set(row.anchors.map(x=>x.id)).size!==row.anchors.length)fail('중복 원본 기준점')
-  if(row.anchors.some(pt=>pt.x<t.crop.x||pt.y<t.crop.y||pt.x>=t.crop.x+t.crop.width||pt.y>=t.crop.y+t.crop.height||!support(src,full,pt,3)))fail('원본 기준점이 참조 전경을 벗어남')
- }
- for(const j of fixed.joints){
-  if(j.parts[0]===j.parts[1]||j.parts.some(id=>!ids.includes(id)))fail('공유 관절 ID 불일치')
-  if(j.parts.some(id=>{const c=tile(m,a,ids.indexOf(id)).crop;return j.x<c.x||j.y<c.y||j.x>=c.x+c.width||j.y>=c.y+c.height}))fail('공유 관절이 양쪽 참조 영역을 벗어남')
-  if(j.visible&&!support(src,full,j,3))fail('보이는 공유 관절이 원본 전경을 벗어남')
+ const full={x:0,y:0,width:a.width,height:a.height},crops=new Map(ids.map((id,i)=>[id,tile(m,a,i).crop]))
+ for(const row of fixed.parts)if(new Set(row.anchors.map(x=>x.id)).size!==row.anchors.length)fail('중복 원본 기준점 · '+row.id)
+ for(const j of fixed.joints)if(j.parts[0]===j.parts[1]||j.parts.some(id=>!ids.includes(id)))fail('공유 관절 ID 불일치')
+ const filtered=filterSourceGeometry(fixed as SourceAnchors,src,full,crops)
+ const accepted=m.eco?filtered.fixed:fixed as SourceAnchors
+ if(!m.eco&&filtered.issues.size)fail('원본 기준점 또는 공유 관절이 참조 전경을 벗어남')
+ const findings=new Map<string,string[]>()
+ const add=(id:string,reason:string)=>{const list=findings.get(id)??[];list.push(reason);findings.set(id,list)}
+ if(m.eco){
+  // Never use an invalid hint to move or seed a layer. Keep valid hints for
+  // all other parts, and persist affected IDs for the final human review.
+  for(const [id,issue] of filtered.issues){
+   if(issue.anchors)add(id,'참조 전경 밖 기준점 '+issue.anchors+'개 제외')
+   if(issue.joints)add(id,'참조 밖 공유 관절 '+issue.joints+'개 제외')
+   const i=ids.indexOf(id),n=accepted.parts.find(p=>p.id===id)!.anchors.length
+   logEvent('parallel-dday-source-anchors',{outcome:'warning',partRole:m.plan.parts[i].role,stats:{partIndex:i,anchors:n,warnings:issue.anchors+issue.joints}})
+  }
+  if(!accepted.parts.some(row=>row.anchors.length))fail('원본 기준점 전체 검증 실패 · 시트 생성 전 중지, 원본 좌표 계획 확인 필요')
  }
  const pairs=[['upper_arm','forearm'],['forearm','hand'],['thigh','shin'],['shin','foot'],['shin','boot']]
  for(const [r1,r2] of pairs)for(const side of ['left','right','center']){
   const aa=m.plan.parts.filter(x=>x.role===r1&&x.side===side),bb=m.plan.parts.filter(x=>x.role===r2&&x.side===side)
-  if(aa.length===1&&bb.length===1&&!fixed.joints.some(j=>j.parts.includes(aa[0].id)&&j.parts.includes(bb[0].id)))fail('인접 팔다리의 공유 관절 기준점 누락')
+  if(aa.length===1&&bb.length===1&&!accepted.joints.some(j=>j.parts.includes(aa[0].id)&&j.parts.includes(bb[0].id))){
+   if(!m.eco)fail('인접 팔다리의 공유 관절 기준점 누락')
+   for(const id of [aa[0].id,bb[0].id])add(id,'공유 관절 기준점 미확정')
+  }
  }
- m.fixed=fixed as SourceAnchors;m.version++;saveMeta(p,m)
+ for(const row of m.rows){const notes=findings.get(row.id);if(notes){const n=accepted.parts.find(p=>p.id===row.id)!.anchors.length;row.sourceAnchorWarning=(notes.join(' · ')+' · 남은 기준점 '+n+'개 · 최종 직접 검수 필요').slice(0,200)}}
+ m.fixed=accepted;m.version++;saveMeta(p,m)
 }
 function overlapPreview(original:Uint8Array,candidate:Uint8Array){
  const result=original.slice()
@@ -393,7 +405,7 @@ async function alignComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:num
    const invalid=points.length!==v.points.length||new Set(v.points.map(p=>p.id)).size!==v.points.length||new Set(v.joints.map(p=>p.id)).size!==v.joints.length||v.joints.some(p=>!joints.some(j=>j.id===p.id))
    let alignment:Alignment=v.verdict==='regenerate'?{status:'regenerate',reason:'Codex: '+v.reason}:invalid?{status:'regenerate',reason:'고정 기준점 ID 불일치'}:verifiedFit(points,t.crop,t.target)
    if(points.length&& (!candidateLandmarksOnArt(raw,t.crop,points)||!candidateLandmarksOnArt(extractCrop(src,a.width,t.crop),t.crop,points.map(p=>({...p,candidateX:p.sourceX,candidateY:p.sourceY})))))alignment={status:'regenerate',reason:'연결점이 후보 또는 원본 전경에서 벗어남'}
-   if(alignment.status==='uncertain')alignment={status:'regenerate',reason:'유효한 독립 기준점 부족 · '+alignment.reason}
+   if(alignment.status==='uncertain')alignment={status:m.eco&&r.sourceAnchorWarning?'uncertain':'regenerate',reason:'유효한 독립 기준점 부족 · '+alignment.reason}
    let rgba:Uint8Array=raw
    if(alignment.status==='adjusted'&&alignment.transform){const warped=warpSimilarity(raw,t.crop,alignment.transform);if(warped.clipped)alignment={status:'regenerate',reason:'보정하면 파츠가 고정 문맥 프레임 밖으로 잘림'};else rgba=warped.rgba}
    const correctedJoints=v.joints.map(pt=>({...transformed(pt,alignment.transform),id:pt.id}))
@@ -591,6 +603,7 @@ async function wholeReview(p:Project,a:Asset,m:Meta,src:Uint8Array,q:Selection,s
  const blocked=new Map<string,string>(),repairIds=new Set<string>()
  const set=(id:string,reason:string)=>{blocked.set(id,(blocked.has(id)?blocked.get(id)+'; ':'')+reason)}
  for(const [i,r] of m.rows.entries()){
+  if(m.eco&&r.sourceAnchorWarning)set(r.id,r.sourceAnchorWarning)
   if(!validRow(r))set(r.id,r.generationIssue??r.alignment?.reason??r.error??'완성 파츠 또는 정합 미검증')
   if(m.eco){for(const issue of r.ecoMetrics?.issues??[])set(r.id,'ECO '+issue);if(!r.ecoMetrics&&!r.localOriginal)set(r.id,'ECO 소유권/숨은 면 미확정')}
   if(!m.eco&&m.economy&&(r.sourceEligible??0)>=64&&(r.sourcePixels??0)<r.sourceEligible!*.45)set(r.id,'원본 표면 일치 근거 부족 · 생성 표면 유지 (직접 검수 필요)')

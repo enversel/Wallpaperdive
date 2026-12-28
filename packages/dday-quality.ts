@@ -13,6 +13,23 @@ export function support(raw:Uint8Array,b:Box,p:XY,r:number){
   if(Math.hypot(x+b.x+.5-p.x,y+b.y+.5-p.y)<=r&&raw[(y*b.width+x)*4+3]>=32)return true
  return false
 }
+/** Source coordinates are immutable. Discard geometrically unsupported hints,
+ * never move them to unrelated opaque pixels. Structural IDs are checked by the caller. */
+export function filterSourceGeometry(fixed:SourceAnchors,raw:Uint8Array,frame:Box,crops:Map<string,Box>){
+ const issues=new Map<string,{anchors:number;joints:number}>()
+ const note=(id:string,key:'anchors'|'joints')=>{const v=issues.get(id)??{anchors:0,joints:0};v[key]++;issues.set(id,v)}
+ const parts=fixed.parts.map(row=>{
+  const crop=crops.get(row.id)
+  const anchors=row.anchors.filter(pt=>{const ok=!!crop&&inside(pt,crop)&&support(raw,frame,pt,3);if(!ok)note(row.id,'anchors');return ok})
+  return {...row,anchors}
+ })
+ const joints=fixed.joints.filter(j=>{
+  const ok=j.parts.every(id=>{const crop=crops.get(id);return !!crop&&inside(j,crop)})&&(!j.visible||support(raw,frame,j,3))
+  if(!ok)for(const id of j.parts)note(id,'joints')
+  return ok
+ })
+ return {fixed:{parts,joints},issues}
+}
 export function distributed(points:XY[],size:number){
  if(points.length<3)return false
  let span=0,area=0

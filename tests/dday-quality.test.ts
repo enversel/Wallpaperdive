@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {verifiedFit,checkJoint,silhouetteScore,distributed,edgeSupport,hitArtificialBorder,anchorVisibility} from '../packages/dday-quality.ts'
+import {filterSourceGeometry,verifiedFit,checkJoint,silhouetteScore,distributed,edgeSupport,hitArtificialBorder,anchorVisibility} from '../packages/dday-quality.ts'
 const crop={x:0,y:0,width:100,height:100},target={x:10,y:10,width:60,height:60}
 const point=(x:number,y:number,dx=0,dy=0)=>({sourceX:x,sourceY:y,candidateX:x+dx,candidateY:y+dy})
 test('locked coordinates require three independent non-collinear landmarks',()=>{
@@ -46,4 +46,18 @@ test('opaque front layer cannot hide source-visible anchor despite unchanged tot
  assert(anchorVisibility([face],'face',{x:10,y:10},2).visible)
  assert.deepEqual(anchorVisibility([face,front],'face',{x:10,y:10},2),{visible:false,occluder:'hair'})
  assert(anchorVisibility([face,front],'face',{x:3,y:3},2).visible)
+})
+
+
+test('ECO excludes unsupported source anchors and joints without relocating or dropping good parts',()=>{
+ const w=100,raw=new Uint8Array(w*w*4)
+ for(let y=20;y<80;y++)for(let x=20;x<80;x++)raw[(y*w+x)*4+3]=255
+ const a=(id:string,x:number,y:number)=>({id,label:id,kind:'feature' as const,x,y})
+ const fixed={parts:[{id:'face',anchors:[a('valid',30,30),a('out',95,95),a('blank',10,10)]},{id:'hair',anchors:[a('valid2',40,40)]}],joints:[{id:'validJ',label:'valid',parts:['face','hair'] as [string,string],x:35,y:35,visible:true},{id:'blankJ',label:'invalid',parts:['face','hair'] as [string,string],x:12,y:12,visible:true}]}
+ const crops=new Map([['face',{x:0,y:0,width:60,height:60}],['hair',{x:0,y:0,width:70,height:70}]])
+ const result=filterSourceGeometry(fixed,raw,crop,crops)
+ assert.deepEqual(result.fixed.parts[0].anchors,[fixed.parts[0].anchors[0]])
+ assert.deepEqual(result.fixed.parts[1],fixed.parts[1]);assert.deepEqual(result.fixed.joints,[fixed.joints[0]])
+ assert.deepEqual(result.issues.get('face'),{anchors:2,joints:1});assert.deepEqual(result.issues.get('hair'),{anchors:0,joints:1})
+ assert.equal(fixed.parts[0].anchors.length,3)
 })
