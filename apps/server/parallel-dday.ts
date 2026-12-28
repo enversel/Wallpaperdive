@@ -143,8 +143,8 @@ async function timedStage<T>(phase:LogPhase,parts:number,fn:()=>Promise<T>,provi
  try{const value=await fn();logEvent(phase,{outcome:'ok',provider,stats:{parts,elapsedMs:Date.now()-start}});return value}
  catch(e){logEvent(phase,{outcome:'error',provider,error:e,stats:{parts,elapsedMs:Date.now()-start}});throw e}
 }
-async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],stage:'cut'|'restore'|'generate',q:Selection,signal:AbortSignal,owner?:Uint8Array,reason='',layout?:SheetGroup['layout']){
- const prepareStarted=Date.now()
+class SheetPreparationError extends Problem{}
+async function prepareSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],stage:'cut'|'restore'|'generate',owner?:Uint8Array,reason='',layout?:SheetGroup['layout']){
  const tiles=indices.map((i,j)=>layout?layoutTile(tile(m,a,i),layout,j):reframeTile(tile(m,a,i),j,indices.length===1?1024:512)),refs=[await sheet(tiles,t=>extractCrop(src,a.width,t.crop))]
  if(owner){refs.push(await sheet(tiles,t=>tileGuide(src,a.width,t,owner).guide));refs.push(await sheet(tiles,t=>tileGuide(src,a.width,t,owner).visible))}
  let priorIndex=-1,ecoVisibleIndex=-1
@@ -162,7 +162,10 @@ async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:numbe
   // Only render fixed coordinate boxes on the separate position reference.
   const marks=tiles.map((t,j)=>'<rect x="'+t.target.x+'" y="'+t.target.y+'" width="'+t.target.width+'" height="'+t.target.height+'" fill="none" stroke="#00ff90" stroke-width="'+Math.max(2,a.width/320)+'"/><text x="'+t.target.x+'" y="'+Math.max(12,t.target.y)+'" fill="#00ff90" stroke="#111" stroke-width=".5" font-size="'+Math.max(12,a.width/40)+'">'+(j+1)+'</text>').join('')
   const svg=Buffer.from('<svg width="'+a.width+'" height="'+a.height+'">'+marks+'</svg>')
-  refs.push(await sharp(src,{raw:{width:a.width,height:a.height,channels:4}}).composite([{input:svg}]).resize(640,640,{fit:'inside',withoutEnlargement:true}).png().toBuffer())
+  // Sharp executes resize before composite in a single pipeline. The SVG
+  // is native-size, so composite first and resize in a separate pipeline.
+  const marked=await sharp(src,{raw:{width:a.width,height:a.height,channels:4}}).composite([{input:svg}]).png().toBuffer()
+  refs.push(await sharp(marked).resize(640,640,{fit:'inside',withoutEnlargement:true}).png().toBuffer())
  }
  if(ecoVisibleIndex<0)refs.push(overall) // retry keeps source crop + prior + visible source + annotated full original (max 4 references)
  const records:Asset[]=[],transient=new Map<string,Buffer>()
@@ -170,7 +173,17 @@ async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:numbe
  const references=refs.map(data=>records.findIndex(r=>transient.get(r.id)!.equals(data))+1)
  const prompt='PARALLEL DDAY '+stage.toUpperCase()+' SHEET. The host has constructed a fixed 1024x1024 '+(layout?'fixed '+layout+' atlas':tiles.length===1?'single-slot frame':'2-by-2 atlas')+' of independent source crops. In each specified slot isolate ONLY its named part. Keep exact existing location, scale, orientation, aspect ratio, original shape and frame within each slot. Never move parts between slots, arrange freely, recenter, crop, resize, add labels, grid, or paint checkerboard. Output ONE square true-alpha transparent PNG with empty gutters and unused slots. '+(stage==='generate'?'Generate a CLEAN COMPLETE independent RGBA part for each slot, including its inferred hidden and occluded surfaces, consistent with the original pose and real anatomy. The visible portion must align in the native crop exactly while filling what is hidden. Use a complete independent shape, NOT a visible-pixel cutout or a source-color mask. Draw the entire individual part with clean continuous edges and natural graded alpha, preserve markings, seams, style and original orientation. Do not copy neighboring objects, cut holes shaped like foreground graphics, or duplicate other parts. The target bounds are a positional hint, not a silhouette clipping mask; use the provided contextual crop and transparent space for hidden material. Follow fixed coordinates; no free rearrangement. The supplied fixedAnchors and sharedJoints are locked source pixels: preserve each named feature center/edge and joint attachment in precisely those global pixels, including inferred joints. Do not draw guides or points. If a priorCandidate reference is provided, preserve its good details and correct only the requested target defect while matching original position. ':stage==='cut'?'Extract only the VISIBLE pixels of each target as a clean isolated semantic RGBA cutout; do not invent occluded geometry or include neighboring parts. Preserve source colors and small details; clean skin/other material contamination from the boundary.':'Create a clean complete isolated RGBA layer for each requested part, restoring physically hidden geometry only where magenta indicates potential opaque foreground occlusion. Green indicates this part’s fixed visible pixels; third reference is those original visible pixels. The magenta area is an upper bound, not a requirement to fill every pixel. Do not draw other layers or the guide colors; maintain the original visible position while painting a coherent surface with graded alpha. Preserve original identity, and fine details. ')+
  (m.eco&&stage==='generate'?' ECO: fully draw hidden geometry; preserve original silhouette, visual scale, source-visible semantic boundaries; the program will copy original visible pixels. Use the full-image position guide (number = slot order), do not include guide markings. The optional ecoVisibleOriginal reference shows the existing source-owned surface; retain its shape and restore only the occluded continuation, not repaint the visible area. ':m.economy&&stage==='generate'?' Restore occluded surfaces; keep the source-visible material, markings, and outlines as close to original as possible for CPU source-surface grafting. Do not redesign the visible original. ':'')+'\nReferences (1-based): '+JSON.stringify({sourceSheet:references[0],guide:owner?references[1]:null,visible:owner?references[2]:null,priorCandidate:priorIndex>=0?references[priorIndex]:null,ecoVisibleOriginal:ecoVisibleIndex>=0?references[ecoVisibleIndex]:null,overall:references.at(-1)})+'\n'+JSON.stringify({stage,sourceWidth:a.width,sourceHeight:a.height,coordinateConvention:'native pixel coordinates; top-left origin; frame maps to crop, independent XY scale from known dimensions; no re-centering',tiles:tiles.map(t=>({...t,part:m.plan.parts[t.index],fixedAnchors:m.fixed?.parts.find(p=>p.id===t.id)?.anchors,sharedJoints:m.fixed?.joints.filter(j=>j.parts.includes(t.id)),pixelToSheet:{scaleX:t.frame.width/t.crop.width,scaleY:t.frame.height/t.crop.height,sourceX:t.crop.x,sourceY:t.crop.y,sheetX:t.frame.x,sheetY:t.frame.y}})),brief:m.brief,correction:reason})
- logEvent('parallel-dday-sheet-prepare',{outcome:'ok',stats:{parts:indices.length,elapsedMs:Date.now()-prepareStarted}})
+ return {tiles,records,transient,prompt}
+}
+async function invokeSheet(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:number[],stage:'cut'|'restore'|'generate',q:Selection,signal:AbortSignal,owner?:Uint8Array,reason='',layout?:SheetGroup['layout']){
+ const prepareStarted=Date.now()
+ let prepared:Awaited<ReturnType<typeof prepareSheet>>
+ try{prepared=await prepareSheet(p,a,m,src,indices,stage,owner,reason,layout)}catch(e){
+  guard(p,signal);logEvent('parallel-dday-sheet-prepare',{outcome:'error',reason:'invalid-image',error:e,stats:{parts:indices.length,sourceWidth:a.width,sourceHeight:a.height,elapsedMs:Date.now()-prepareStarted}})
+  throw new SheetPreparationError((m.eco?'ECO':'병렬 DDAY')+' 시트 준비 실패 · ImageGen 호출 전 중지. 원본과 기존 후보는 보존됩니다.')
+ }
+ const {tiles,records,transient,prompt}=prepared
+ guard(p,signal);logEvent('parallel-dday-sheet-prepare',{outcome:'ok',stats:{parts:indices.length,sourceWidth:a.width,sourceHeight:a.height,elapsedMs:Date.now()-prepareStarted}})
  if(m.eco)consumeEcoImage(p,m,m.eco.manualCap!==undefined?'manual':reason?'repair':'initial')
  const result=await timedStage('parallel-dday-bake',indices.length,()=>produceImage({...p,assets:[...p.assets.filter(x=>!transient.has(x.id)),...records]},{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:records.map(r=>r.id),resolution:'1024×1024',transparent:true},prompt,signal,()=>{},transient))
  guard(p,signal)
@@ -249,6 +262,7 @@ async function generateComplete(p:Project,a:Asset,m:Meta,src:Uint8Array,indices:
    guard(p,signal)
    const message=e instanceof Problem?e.message:'완성 파츠 시트 생성 실패'
    logEvent('parallel-dday-generate',{provider:'codex',outcome:'error',error:e,stats:{parts:group.length,elapsedMs:Date.now()-started}})
+   if(m.eco&&e instanceof SheetPreparationError)throw e
    if(pauseEconomy(p,m,e)){for(const i of group)errors.set(i,message);return}
    if(!m.economy&&retry&&group.length>1&&/투명 PNG|정사각형/.test(message)){for(const i of group)await run([i],false);return}
    for(const i of group)errors.set(i,message);return
@@ -435,7 +449,11 @@ async function autoRetryAlignment(p:Project,a:Asset,m:Meta,src:Uint8Array,indice
    guard(p,signal);const old=new Map(g.indices.map(i=>[i,{...m.rows[i]}]))
    m.economy!.autoSheets++;for(const i of g.indices)m.rows[i].retryCount=1;saveMeta(p,m)
    const causes=g.indices.map(i=>({id:m.rows[i].id,description:m.plan.parts[i].description??m.plan.parts[i].name,exclude:m.plan.parts[i].excludes??'',problem:!m.rows[i].candidate?'draw the missing complete part without clipping':m.rows[i].ecoMetrics?.issues.length?'redraw ONLY the hidden surface with natural width and attachment; remove unrelated bulging protrusions or gaps':m.rows[i].alignment?.reason??'distorted geometry'}))
-   const res=await generateComplete(p,a,m,src,g.indices,q,signal,'Fix ONLY these named parts; focus on hidden surface and authentic shape, not recoloring source. '+JSON.stringify(causes),[g])
+   let res:Awaited<ReturnType<typeof generateComplete>>
+   try{res=await generateComplete(p,a,m,src,g.indices,q,signal,'Fix ONLY these named parts; focus on hidden surface and authentic shape, not recoloring source. '+JSON.stringify(causes),[g])}catch(e){
+    if(e instanceof SheetPreparationError){m.economy!.autoSheets--;for(const [i,row] of old)m.rows[i]=row;saveMeta(p,m)}
+    throw e
+   }
    for(const [i,error] of res.errors){const prev=old.get(i)!;m.rows[i]={...prev,retryCount:1,...(prev.layer?{warning:'재생성 실패 · 이전 후보 유지: '+error}:{error})};saveMeta(p,m)}
    if(!m.economy!.paused)await alignComplete(p,a,m,src,res.changed,q,signal)
    for(const i of res.changed){const prev=old.get(i)!;if(!validRow(m.rows[i])&&prev.layer){m.rows[i]={...prev,retryCount:1,warning:'재검수 불확실 · 이전 후보 유지'};saveMeta(p,m)}}
@@ -685,6 +703,19 @@ async function completeGenerated(p:Project,a:Asset,m:Meta,q:Selection,signal:Abo
  if(m.qaVersion!==1)fail('이전 정합 방식 작업입니다. 새 PSD 작업 사본을 만드세요.')
  if(m.economy){delete m.economy.paused;saveMeta(p,m)}
  if(!m.fixed){consumeEcoVision(p,m);await timedStage('parallel-dday-source-anchors',m.rows.length,()=>fixedSource(p,a,m,src,q,signal))}
+ // Upgrade recovery: the old native guide bug produced an empty review
+ // without ever charging a part-sheet ImageGen attempt. A wholly empty
+ // review returns to generation, retaining plan, background, anchors and
+ // all actual image/vision usage. Clear retry flags only if no calls occurred.
+ if(m.eco&&m.phase==='review'&&!m.rows.some(r=>r.candidate||r.layer)){
+  const noImageAttempts=m.eco.initialUsed===0&&m.eco.repairUsed===0&&m.eco.manualImages===0
+  m.phase='generate';m.validationStage='generate';delete m.quality;delete m.ownerFile;delete m.ownerHash;delete m.match;delete m.silhouette;m.residual=0
+  for(const key of ['assigned','unassigned','uncertain','opaqueMatch','partialError'] as const)delete m.eco[key]
+  if(noImageAttempts){if(m.economy){m.economy.autoSheets=0;m.economy.fallbackSheets=0}
+   m.rows=m.rows.map(r=>({id:r.id,sourceAnchorWarning:r.sourceAnchorWarning,visible:0,restored:0,hidden:0}))
+  }
+  m.version++;saveMeta(p,m);logEvent('sheet-recovery',{outcome:'ok',stats:{parts:m.rows.length,outputCount:0}})
+ }
  if(m.phase==='review'&&!qualityPass(m)){
   if(m.eco){m.eco.manualCap=0;m.eco.manualUsed=0;m.eco.manualVisionCap=1;m.eco.manualVisionUsed=0}
   try{await wholeReview(p,a,m,src,q,signal)}finally{if(m.eco){delete m.eco.manualCap;delete m.eco.manualUsed;delete m.eco.manualVisionCap;delete m.eco.manualVisionUsed}m.version++;saveMeta(p,m)}
@@ -697,9 +728,11 @@ async function completeGenerated(p:Project,a:Asset,m:Meta,q:Selection,signal:Abo
   const result=await generateComplete(p,a,m,src,requested,q,signal)
   for(const [i,error] of result.errors)m.rows[i].error=error
   saveMeta(p,m);assertEconomyAvailable(m)
+  if(m.eco&&requested.length&&!m.rows.some(r=>r.candidate&&!r.localOriginal))fail('완성 파츠 후보 0개 · 시트 생성 실패. 빈 합성본 검수 없이 중지했습니다. 기존 계획과 호출 예산을 보존합니다.')
   m.phase='align';m.version++;saveMeta(p,m)
  }
  if(m.phase==='align'){
+  if(m.eco&&!m.rows.some(r=>r.candidate)){m.phase='generate';m.validationStage='generate';m.version++;saveMeta(p,m);fail('완성 파츠 후보 0개 · 빈 합성본 검수 없이 중지했습니다.')}
   m.validationStage='align';saveMeta(p,m)
   const needed=m.rows.flatMap((r,i)=>r.candidate&&r.reviewedHash!==r.candidateHash?[i]:[])
   await alignComplete(p,a,m,src,needed,q,signal)

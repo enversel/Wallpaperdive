@@ -12,7 +12,7 @@ import {readPsd,getLayerImageData} from 'ag-psd'
 import {installCli} from './fakeCodex'
 
 const dir=mkdtempSync(join(tmpdir(),'Parallel DDAY ')),port=process.env.WD_PARALLEL_DDAY_TEST_PORT||'47879',origin='http://127.0.0.1:'+port
-const size=128
+const size=128,ecoLarge=process.argv.includes('--eco-large'),ecoEmptyRecovery=process.argv.includes('--eco-empty-recovery'),canvasW=ecoLarge?828:size,canvasH=ecoLarge?1472:size
 const eco=process.argv.includes('--eco'),economy=process.argv.includes('--economy'),quota=process.argv.includes('--quota'),ecoBudget=process.argv.includes('--eco-budget'),ecoMissing=process.argv.includes('--eco-plan-missing'),ecoSemantic=process.argv.includes('--eco-semantic'),ecoSourceAnchor=process.argv.includes('--eco-source-anchor-warning')
 const defs=[
  {id:'ribbon',name:'Loose ribbon',role:'cloth',box:[50,12,26,25],color:'#9651aa',reveal:'hair'},
@@ -22,10 +22,10 @@ const defs=[
  {id:'sleeve',name:'Sleeve',role:'sleeve',box:[80,65,32,30],color:'#507492',reveal:'body'},
  {id:'body',name:'Body with buttons',role:'torso',box:[20,68,96,54],color:'#306e8f',detail:'<rect x="52" y="100" width="5" height="5" fill="#ffcc00"/>'},
 ]
-if((economy||eco)&&!process.argv.includes('--opaque')&&!process.argv.includes('--foreground-warning'))defs.push({id:'prop',name:'Isolated fixed prop',role:'accessory',box:ecoMissing?[3,3,16,14]:[3,3,10,8],color:'#7999dd',detail:''})
+if((economy||eco)&&!ecoEmptyRecovery&&!process.argv.includes('--opaque')&&!process.argv.includes('--foreground-warning'))defs.push({id:'prop',name:'Isolated fixed prop',role:'accessory',box:ecoMissing?[3,3,16,14]:[3,3,10,8],color:'#7999dd',detail:''})
 const rect=(d:typeof defs[number])=>'<rect x="'+d.box[0]+'" y="'+d.box[1]+'" width="'+d.box[2]+'" height="'+d.box[3]+'" fill="'+d.color+'"/>'+(d.detail??'')
-const png=(shapes:string)=>sharp(Buffer.from('<svg width="128" height="128">'+shapes+'</svg>')).png().toBuffer()
-const region=(d:typeof defs[number])=>[d.box[0]/size,d.box[1]/size,(d.box[0]+d.box[2])/size,(d.box[1]+d.box[3])/size]
+const png=(shapes:string)=>sharp(Buffer.from('<svg width="'+canvasW+'" height="'+canvasH+'">'+shapes+'</svg>')).png().toBuffer()
+const region=(d:typeof defs[number])=>[d.box[0]/canvasW,d.box[1]/canvasH,(d.box[0]+d.box[2])/canvasW,(d.box[1]+d.box[3])/canvasH]
 const plan={parts:defs.filter(d=>!ecoMissing||d.id!=='prop').map(d=>{const lower=defs.find(x=>x.id===d.reveal);return {id:d.id,name:d.name,role:d.role,side:'center',region:region(d),contextRegion:null,revealTarget:lower?{name:lower.name,region:region(lower)}:null,...(eco?{visibleRegion:region(d),description:d.name,excludes:'other fixture layers',occludedBy:defs.slice(0,defs.indexOf(d)).map(x=>x.id),visibleArea:[.05,1],hiddenFraction:[0,.8]}:{})}})}
 const source=join(dir,'source.png'),transparentArt=await png(defs.slice().reverse().map(rect).join(''))
 const foregroundWarning=process.argv.includes('--foreground-warning'),opaqueMode=process.argv.includes('--opaque')||foregroundWarning
@@ -59,7 +59,7 @@ else if(args[0]==='app-server'){
    if(${eco})assert(s.properties.parts.items.properties.visibleRegion&&s.properties.parts.items.properties.description);assert(text.includes('PARALLEL mode'));assert(text.includes('MANDATORY HEAD SEPARATION')&&text.includes('front_hair (bangs)')&&text.includes('side hair')&&text.includes('facial features, face skin (face), and back_hair')&&text.includes('Never merge any of these categories'))
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify(plan)}})
   }else if(text.startsWith('PARALLEL DDAY REMOVE BACKGROUND')){
-   const ctx=JSON.parse(text.split('\\n').at(-1));assert.equal(ctx.sourceWidth,128);assert.equal(ctx.sourceHeight,128);assert(ctx.sourceToFrame)
+   const ctx=JSON.parse(text.split('\\n').at(-1));assert.equal(ctx.sourceWidth,${canvasW});assert.equal(ctx.sourceHeight,${canvasH});assert(ctx.sourceToFrame)
    const f=ctx.frame,logFile=${JSON.stringify(join(dir,'requests.log'))},attempt=fs.existsSync(logFile)&&fs.readFileSync(logFile,'utf8').includes('background:start')
    fs.appendFileSync(logFile,'background:start\\n')
    let result
@@ -69,7 +69,7 @@ else if(args[0]==='app-server'){
     const original=Buffer.from(transparentArt,'base64'),raw=await sharp(original).ensureAlpha().raw().toBuffer()
     // Deliberately redraw one opaque RGB pixel. Host must use original RGB.
     raw.set([12,34,56,255],(100*128+52)*4)
-    const image=await sharp(raw,{raw:{width:128,height:128,channels:4}}).resize(f.width,f.height,{fit:'fill',kernel:'nearest'}).png().toBuffer()
+    const image=await sharp(raw,{raw:{width:${canvasW},height:${canvasH},channels:4}}).resize(f.width,f.height,{fit:'fill',kernel:'nearest'}).png().toBuffer()
     result=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).composite([{input:image,left:f.x,top:f.y}]).png().toBuffer()
    }
    const item={id:'background',type:'imageGeneration',status:'completed',result:result.toString('base64')}
@@ -81,13 +81,14 @@ else if(args[0]==='app-server'){
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ids:['face']})}})
   }else if(text.startsWith('PARALLEL DDAY SOURCE ANCHORS')){
    const ctx=JSON.parse(text.split('\\n').at(-1))
+   if(${ecoEmptyRecovery})fs.appendFileSync(${JSON.stringify(join(dir,'requests.log'))},'anchors\\n')
    assert.equal(ctx.parts.length,defs.length)
    const parts=defs.map(d=>{const [x,y,w,h]=d.box;const anchors=d.id==='face'?[[50,55],[79,55],[50,68],[36.5,58]]:d.id==='hand'?[[92,55],[106,53],[92,65],[85.5,57]]:d.id==='sleeve'?[[84,82],[104,78],[104,90],[80.5,87]]:d.id==='body'?[[44,84],[92,105],[44,112],[20.5,95]]:[[x+w*.25,y+h*.25],[x+w*.75,y+h*.25],[x+w*.25,y+h*.75],[x+.5,y+h*.5]];return {id:d.id,anchors:anchors.map(([x,y],i)=>({id:'anchor'+i,label:'fixture feature '+i,kind:i===3?'edge':'feature',x,y}))}})
    if(${ecoSourceAnchor}){const invalid=parts.find(p=>p.id==='ribbon').anchors[3];invalid.x=0;invalid.y=0}
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({parts,joints:[{id:'wrist',label:'wrist',parts:['hand','sleeve'],x:94,y:68,visible:true}]})}})
   }else if(text.startsWith('PARALLEL DDAY LANDMARK REVIEW')){
    const ctx=JSON.parse(text.split('\\n').at(-1))
-   assert.equal(ctx.sourceWidth,128);assert.equal(ctx.sourceHeight,128)
+   assert.equal(ctx.sourceWidth,${canvasW});assert.equal(ctx.sourceHeight,${canvasH})
    assert(ctx.referenceIndices.source&&ctx.referenceIndices.candidate&&ctx.referenceIndices.overlay&&ctx.referenceIndices.overallOriginalLeftCandidateRight)
    assert.equal(p.outputSchema.additionalProperties,false)
    const log=fs.readFileSync(${JSON.stringify(join(dir,'requests.log'))},'utf8')
@@ -105,12 +106,17 @@ else if(args[0]==='app-server'){
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({items:ctx.tiles.map(t=>({id:t.id,pass:true,reason:'fixture detail verified'}))})}})
   }else if(text.startsWith('PARALLEL DDAY FINAL COMPOSITE REVIEW')){
    const ctx=JSON.parse(text.split('\\n').at(-1));assert(ctx.referenceIndices.original&&ctx.referenceIndices.composite)
+   if(${ecoEmptyRecovery})fs.appendFileSync(${JSON.stringify(join(dir,'requests.log'))},'final-review\\n')
    const blocked=${process.argv.includes('--blocked')||ecoSemantic}
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({pass:!blocked,issues:blocked?[{id:'face',reason:'fixture face occlusion mismatch'}]:[],summary:blocked?'fixture mismatch':'fixture final verified'})}})
   }else{
    assert(text.startsWith('PARALLEL DDAY GENERATE SHEET'));const ctx=JSON.parse(text.split('\\n').at(-1)),tiles=ctx.tiles,kind=ctx.stage
-   assert(tiles.length<=4&&tiles.length>0);assert.equal(kind,'generate');assert.equal(ctx.sourceWidth,128);assert.equal(ctx.sourceHeight,128);assert(tiles.every(t=>t.pixelToSheet&&t.crop&&t.frame&&t.target&&t.fixedAnchors.length===(${ecoSourceAnchor}&&t.id==='ribbon'?3:4)&&Array.isArray(t.sharedJoints)))
+   assert(tiles.length<=4&&tiles.length>0);assert.equal(kind,'generate');assert.equal(ctx.sourceWidth,${canvasW});assert.equal(ctx.sourceHeight,${canvasH});assert(tiles.every(t=>t.pixelToSheet&&t.crop&&t.frame&&t.target&&t.fixedAnchors.length===(${ecoSourceAnchor}&&t.id==='ribbon'?3:4)&&Array.isArray(t.sharedJoints)))
    fs.appendFileSync(${JSON.stringify(join(dir,'requests.log'))},'start:'+kind+':'+tiles.map(t=>t.id).join(',')+'\\n')
+   if(${ecoEmptyRecovery}&&!fs.existsSync(${JSON.stringify(join(dir,'resume-valid'))})){
+    const opaque=await sharp({create:{width:1024,height:1024,channels:3,background:'#fff'}}).png().toBuffer(),item={id:'image',type:'imageGeneration',status:'completed',result:opaque.toString('base64')}
+    event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+   }
    if(${quota}&&tiles[0].id==='sleeve'&&!fs.existsSync(${JSON.stringify(join(dir,'quota.once'))})){
     fs.writeFileSync(${JSON.stringify(join(dir,'quota.once'))},'once');await new Promise(r=>setTimeout(r,1200));
     event('item/started',{item:{id:'quota',type:'imageGeneration'}});event('item/completed',{item:{id:'quota',type:'imageGeneration',status:'failed',failure:{type:'usageLimitExceeded'}}});
@@ -122,14 +128,14 @@ else if(args[0]==='app-server'){
     const b=t.crop,f=t.frame;let raw=Buffer.from(fillPng[t.id],'base64')
     if(t.id==='face'||t.id==='hand'){
      const {data}=await sharp(raw).ensureAlpha().raw().toBuffer({resolveWithObject:true}),out=Buffer.alloc(data.length),dx=t.id==='face'?3:${eco}||ctx.correction.startsWith('Fix ONLY')?0:14,dy=t.id==='face'?-2:0
-     for(let y=0;y<128;y++)for(let x=0;x<128;x++){const i=(y*128+x)*4,nx=x+dx,ny=y+dy;if(!data[i+3]||nx<0||nx>=128||ny<0||ny>=128)continue
+     for(let y=0;y<${canvasH};y++)for(let x=0;x<${canvasW};x++){const i=(y*${canvasW}+x)*4,nx=x+dx,ny=y+dy;if(!data[i+3]||nx<0||nx>=${canvasW}||ny<0||ny>=${canvasH})continue
       if(t.id==='face'){data[i]=12;data[i+1]=ctx.correction?155:200;data[i+2]=85}
-      out.set(data.subarray(i,i+4),(ny*128+nx)*4)
+      out.set(data.subarray(i,i+4),(ny*${canvasW}+nx)*4)
      }
-     raw=await sharp(out,{raw:{width:128,height:128,channels:4}}).png().toBuffer()
+     raw=await sharp(out,{raw:{width:${canvasW},height:${canvasH},channels:4}}).png().toBuffer()
     }
     if((${economy}||${eco})&&t.id==='body'){
-     const d=await sharp(raw).ensureAlpha().raw().toBuffer();for(let j=0;j<d.length;j+=4)if(d[j+3]===255){d[j]=Math.min(255,d[j]+10);d[j+1]=Math.min(255,d[j+1]+10);d[j+2]=Math.min(255,d[j+2]+10)}raw=await sharp(d,{raw:{width:128,height:128,channels:4}}).png().toBuffer()
+     const d=await sharp(raw).ensureAlpha().raw().toBuffer();for(let j=0;j<d.length;j+=4)if(d[j+3]===255){d[j]=Math.min(255,d[j]+10);d[j+1]=Math.min(255,d[j+1]+10);d[j+2]=Math.min(255,d[j+2]+10)}raw=await sharp(d,{raw:{width:${canvasW},height:${canvasH},channels:4}}).png().toBuffer()
     }
     const patch=await sharp(raw).extract({left:b.x,top:b.y,width:b.width,height:b.height}).resize(f.width,f.height,{fit:'fill',kernel:'nearest'}).png().toBuffer()
     patches.push({input:patch,left:f.x,top:f.y})
@@ -204,6 +210,20 @@ try{
     const log=readFileSync(join(dir,'requests.log'),'utf8');assert.equal(log.split('\n').filter(x=>x.startsWith('start:generate:')).length,2);assert(!log.includes('align:'),'no alignment/retry after quota')
     await dialog.getByRole('button',{name:'미완료 파츠 이어서 진행'}).click()
    }
+   if(ecoEmptyRecovery){
+    await dialog.getByText(/완성 파츠 후보 0개/).waitFor({timeout:90000})
+    await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
+    const log=join(dir,'requests.log'),metaPath=join(dir,'projects',readdirSync(join(dir,'projects'),{recursive:true}).map(String).find(x=>/parallel-dday-[\da-f-]+\.json$/.test(x)&&!/[a-f0-9]{64}\.json$/.test(x))!)
+    const actual=JSON.parse(readFileSync(metaPath,'utf8'));assert.equal(actual.phase,'generate');assert(actual.eco.initialUsed>0);assert(actual.rows.every((r:any)=>!r.layer&&!r.candidate));assert(!readFileSync(log,'utf8').includes('final-review'));assert.equal(actual.eco.repairUsed,0)
+    await dialog.getByRole('button',{name:'Dive 닫기'}).click()
+    // Emulate exact old-version persisted state: native guide prep failed
+    // before any image call, but the old code moved to an empty final review.
+    const old={...actual,phase:'review',validationStage:'done',eco:{...actual.eco,initialUsed:0,repairUsed:0,manualImages:0},economy:{autoSheets:2,fallbackSheets:0},rows:actual.rows.map((r:any)=>({...r,retryCount:1})),quality:{status:'blocked',globalIoU:0,blocked:[],fingerprint:'empty-fixture',summary:'empty'}};writeFileSync(metaPath,JSON.stringify(old))
+    writeFileSync(join(dir,'resume-valid'),'yes')
+    await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-entry').click()
+    await dialog.getByText(/이전 시트 준비 실패/).waitFor()
+    await dialog.getByRole('button',{name:'미완료 파츠 이어서 진행'}).click()
+   }
    await page.waitForFunction(()=>!!document.querySelector('[data-agent-target="dday-approve"]')||!!document.querySelector('[data-agent-dday-parallel] [role="alert"]'),{},{timeout:90000});if(await target('dday-approve').count()===0)throw Error(await dialog.innerText())
    await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
    if(eco){
@@ -216,12 +236,13 @@ try{
     assert.deepEqual(pixel(50,55),[243,188,150,255],'visible face restored from exact native source despite green generated face')
     assert.deepEqual(pixel(40,40),[12,200,85,255],'hidden face retains generated pixels')
     if(defs.some(d=>d.id==='prop'))assert(m.rows.find((r:any)=>r.id==='prop')?.localOriginal);if(opaqueMode)assert(m.foreground?.hash&&m.eco.backgroundUsed===2&&m.eco.backgroundVision<=2);if(ecoSemantic){assert.equal(m.quality.status,'blocked');assert(m.quality.blocked.some((x:any)=>x.id==='face'&&x.reason.includes('fixture face occlusion mismatch')));assert((await target('dday-approve').innerText()).includes('경고 확인'))}
+    if(ecoEmptyRecovery){const requests=readFileSync(join(dir,'requests.log'),'utf8');assert.equal(requests.split('\n').filter(x=>x==='anchors').length,1);assert.equal(requests.split('\n').filter(x=>x==='final-review').length,1);assert.equal(m.sourceWidth,828);assert.equal(m.sourceHeight,1472);assert(m.eco.initialUsed>0);assert(m.rows.every((r:any)=>r.candidate))}
     if(ecoSourceAnchor){assert.equal(m.fixed.parts.find((p:any)=>p.id==='ribbon').anchors.length,3);assert(m.rows.find((r:any)=>r.id==='ribbon').sourceAnchorWarning.includes('1개 제외'));assert(m.rows.filter((r:any)=>r.sourceAnchorWarning).length===1);assert.equal(m.quality.status,'blocked');assert(m.quality.blocked.some((r:any)=>r.id==='ribbon'&&r.reason.includes('기준점')));assert((await target('dday-approve').innerText()).includes('경고 확인'))}
     // Inspector toggles do not issue model calls or change the saved layers.
     await dialog.getByRole('button',{name:'소유권 진단 지도 보기'}).click()
     await dialog.getByRole('button',{name:'원본 합성본 보기'}).click()
     await dialog.getByRole('button',{name:'가림 파츠 숨겨 보기'}).first().click();await dialog.getByRole('button',{name:'크게 보기 닫기'}).click();await dialog.getByRole('button',{name:'소폭 이동 미리보기'}).first().click();await dialog.getByRole('button',{name:'크게 보기 닫기'}).click()
-    if(!quota&&!ecoSemantic&&!ecoSourceAnchor){
+    if(!quota&&!ecoSemantic&&!ecoSourceAnchor&&!ecoEmptyRecovery){
      await dialog.getByRole('checkbox',{name:'Face',exact:true}).check()
      await dialog.getByLabel('병렬 DDAY 수정 요청').fill('Face only: repair hidden forehead')
      await dialog.getByRole('button',{name:'지정 파츠만 다시 복원'}).click()
