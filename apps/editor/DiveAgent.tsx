@@ -431,7 +431,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     const w=document.querySelector('.dive-workshop[data-agent-dday="on"]')!,phase=w.getAttribute('data-agent-dday-phase'),candidate=w.getAttribute('data-agent-dday-candidate')==='yes'
     const parallel=w.getAttribute('data-agent-dday-parallel')==='on',samday=w.getAttribute('data-agent-samday')==='on'
     const id:ActionTarget=parallel?(phase==='review'?'dday-approve':phase==='done'?'dday-attach':'dday-plan'):phase==='start'?'dday-plan':phase==='plan'?'dday-start':phase==='done'?'dday-attach':candidate?'dday-approve':target('dday-final')?'dday-final':'dday-generate'
-    const description=parallel?(phase==='review'?'병렬 DDAY 최종 파츠 검수 · 승인 또는 지정 파츠 재복원':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':'병렬 DDAY 일괄 분절·복원 시작 승인'):phase==='start'?'DDAY 움직임·가림 기준 의미 파츠 순서 분석 승인':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':samday?'다음 순차 단계 승인 · SAM 분절 또는 ImageGen 복원':'다음 한 레이어 ImageGen 요청 승인'
+    const description=w.getAttribute('data-agent-ueco')==='on'?(phase==='done'?'UECO 완성 PSD 승인·첨부':'UECO · 사용자가 올가미와 가림 브러시를 지정하고 복원을 승인할 차례'):parallel?(phase==='review'?'병렬 DDAY 최종 파츠 검수 · 승인 또는 지정 파츠 재복원':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':'병렬 DDAY 일괄 분절·복원 시작 승인'):phase==='start'?'DDAY 움직임·가림 기준 의미 파츠 순서 분석 승인':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':samday?'다음 순차 단계 승인 · SAM 분절 또는 ImageGen 복원':'다음 한 레이어 ImageGen 요청 승인'
     if(id!==last){last=id;deadline=Date.now()+900_000;append({role:'agent',text:description});setOpen(false)}
     if(target(id))setHighlight(id)
     progress('waiting',currentError()?'막힘 · '+currentError()+' · 후보/계획 직접 수정 또는 다시 요청':description)
@@ -442,13 +442,14 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   }finally{if(signal.aborted)window.dispatchEvent(new Event('dive-agent-cancel-dday'));gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
  }
  async function rig(step:Extract<AgentStep,{op:'rig_character'}>,signal:AbortSignal){
+  step={...step,method:'eco'} // UECO is this branch's only PSD creation workflow.
   const l=getLayer(step.layer),x=latest.current,a=x.data.current.assets.find(v=>v.id===l.assetId)
   if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요. 기존 리깅은 자동으로 교체하지 않습니다.')
   if(!x.activeProvider?.ready||x.activeProvider.capabilities.imageInput!=='ready')throw Error('이미지 분석을 지원하는 대화 제공자가 필요합니다.')
   if(step.method==='restored_sheet'&&!restoredSheet)throw Error('이 작업실에는 독립 복원 시트 기능이 없습니다.')
   if(step.method==='layerd'||step.method==='dday'||step.method==='eco'||step.method==='samday'){
    const codex=x.providerInfo?.providers.find(p=>p.id==='codex'),image=x.providerInfo?.imageProviders.find(p=>p.id==='codex')
-   if(x.provider!=='codex'||!codex?.ready||codex.capabilities.imageInput!=='ready'||!image?.ready||image.capabilities.referenceImageEdit!=='ready')throw Error('Codex CLI 로그인 및 이미지 편집 기능을 확인해 주세요. SAMDAY는 로컬 SAM도 필요합니다.')
+   if(x.provider!=='codex'||!codex?.ready||codex.capabilities.imageInput!=='ready'||!image?.ready||image.capabilities.referenceImageEdit!=='ready')throw Error('Codex CLI 로그인 및 이미지 편집 기능을 확인해 주세요. UECO는 사용자가 원본 올가미를 직접 지정합니다.')
   }
   const canGenerateSheet=x.imageProvider!=='manual'&&!!x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'
   await navigate(2,signal,l.id)

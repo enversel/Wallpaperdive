@@ -8,9 +8,9 @@ Windows용 Wallpaper Engine Web 배경화면을 만드는 한국어 로컬 편�
 
 캐릭터 에셋을 선택해 **Dive 자동 리깅**을 열거나 AI 도우미에서 제작 설명을 작성하고 **Dive 제작 시작**을 누르세요. 선택한 비전 제공자 또는 수동 계획으로 파트를 분리·복원하고, 실제 OpenBone 0.6.0 엔진에서 메쉬·뼈대·Idle·호버·클릭 반응을 만든 후 독립 웹 월페이퍼로 내보낼 수 있습니다. Codex는 필수 의존성이 아닙니다. 대화 AI와 이미지 생성/편집 AI를 각각 선택할 수 있습니다. [제작 가이드](docs/DIVE.md) · [제공자 설정](docs/PROVIDERS.md) · [검증 기록](docs/TESTING.md). 실제 계정 및 Windows Wallpaper Engine 호환성은 추가 실기 검증 대상입니다.
 
-## PSD 제작 및 선택형 분절 엔진
+## UECO · 사용자 원본 좌표 PSD 제작
 
-PSD 첨부 또는 PSD 만들기 → 원본 좌표 레이어 분리·복원 → 캐릭터 생성 → 애니메이션. Codex CLI만으로 앞에서 뒤로 레이어를 순차 복원할 수 있으며 SAM/See-through는 선택형입니다. [PSD 중심 제작 안내](docs/PSD-LAYERD.md) · [로컬 SAM 가이드](docs/SAM.md).
+이 브랜치의 새 PSD 제작은 **UECO(ECO 수동 원본 보존)** 하나로 집중합니다. Dive 자동 리깅 → PSD 만들기 → 사용자 올가미 및 가림 브러시 편집 → WPDL 저장/재개 → 가림만 복원 → PSD 검수 및 OpenBone 관절 계획. 기존 PSD 첨부는 유지합니다. [UECO 사용법 및 검증](docs/UECO.md).
 
 ## 시작하기
 

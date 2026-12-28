@@ -94,19 +94,20 @@ export async function textDirectDive(p:Project,input:unknown,signal:AbortSignal)
 const psdJoint=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
 const psdJointPlan=z.strictObject({parts:z.array(z.strictObject({id:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),role:z.enum(decompositionRoles),side:z.enum(['center','left','right']),parentId:z.string().nullable(),pivot:psdJoint,joint:psdJoint.nullable().optional()})).min(1).max(MAX_SEMANTIC_PARTS)})
 export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
- const q=jobRequest.extend({...selection,provider,confirmed:z.literal(true),brief:z.string().max(4000)}).parse(input)
+ const q=jobRequest.extend({...selection,provider,confirmed:z.literal(true),brief:z.string().max(4000),lockRoles:z.boolean().optional()}).parse(input)
  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
  return withDecompositionDraft(p.id,q.job,async d=>{
   if(!d.psd)throw new Problem('PSD 첨부 초안이 필요합니다.')
   const png=decompositionCompositeBytes(p.id,q.job),preview=await inspect(png,'psd-composite.png','PSD 실제 합성')
   const assets=[...p.assets.filter(a=>a.id!==preview.id),preview]
   const attachments=preview.id===d.source.id?[preview.id]:[d.source.id,preview.id]
-  const prompt='Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD and defines drawn visual overlap, not anatomical parenting. A stylized visible eyebrow over hair still attaches to the face, not the hair. Never move or change layer opacity. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief})
-  const {answer}=await analyzeVision({...p,assets},{...q,attachments},prompt,signal,()=>{},new Map([[preview.id,png]]))
+  const {lockRoles,...selectionQ}=q
+  const prompt=(lockRoles?'UECO: preserve every existing role and screen side exactly; infer parents and joints only. ':'')+'Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD and defines the user-assigned visual overlap (first/high in UECO means front), not anatomical parenting. Names and side describe SCREEN left or right. Respect the existing layer role where possible, and use the exact existing IDs; do not change visual order. A stylized visible eyebrow over hair still attaches to the face, not the hair. Never move or change layer opacity. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief})
+  const {answer}=await analyzeVision({...p,assets},{...selectionQ,attachments},prompt,signal,()=>{},new Map([[preview.id,png]]))
   signal.throwIfAborted();check(p)
   const proposed=psdJointPlan.parse(parseModelJson(answer)),byId=new Map(proposed.parts.map(v=>[v.id,v]))
   if(proposed.parts.length!==d.plan.parts.length||byId.size!==proposed.parts.length||d.plan.parts.some(v=>!byId.has(v.id)))throw new Problem('PSD 레이어 ID가 일치하지 않습니다.')
-  const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,joint:update.joint??undefined}})})
+  const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,...(lockRoles?{role:v.role,side:v.side}:{}),joint:update.joint??undefined}})})
   return {plan}
  })
 }
