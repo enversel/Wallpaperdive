@@ -2,15 +2,16 @@
 // based. Generated RGB is never consulted by ownership.
 import type {Box} from './decomposition.ts'
 import {type Tile,GUTTER} from './parallel-dday.ts'
-import type {XY} from './dday-quality.ts'
+import {distributed,verifiedFit,type XY,type FixedAnchor} from './dday-quality.ts'
+import {warpSimilarity,type Landmark} from './dday-sheet-alignment.ts'
 
 export const ECO_INITIAL_DEFAULT=11,ECO_AUTO_REPAIRS=2,ECO_VISION_FALLBACK=2
 export type Layout='single'|'vertical'|'horizontal'|'quad'
 export type SheetGroup={indices:number[];layout:Layout}
 export type SeedTier='strong'|'weak'|'unconfirmed'
 export type SourcePart={tile:Tile;rgba?:Uint8Array;aligned:boolean;semantic:boolean;visibleBox:Box;fullBox:Box;visibleArea?:[number,number];hiddenFraction?:[number,number];occludedBy?:number[];anchors:XY[];localOriginal?:boolean}
-export type SeedEvidence={tier:SeedTier;projected:number;inside:number;anchorHits:number;anchorCount:number;reason:string}
-export type SourceMetrics={visible:number;uncertain:number;hidden:number;rejectedHidden:number;outside:number;ratio:number;exposureGap:number;partial:number;issues:string[]}
+export type SeedEvidence={tier:SeedTier;projected:number;inside:number;anchorHits:number;anchorCount:number;boundaryHits?:number;boundarySamples?:number;reason:string}
+export type SourceMetrics={visible:number;uncertain:number;hidden:number;potentialHidden:number;preserved:number;rejectedHidden:number;outside:number;ratio:number;exposureGap:number;partial:number;issues:string[]}
 export const inBox=(x:number,y:number,b:Box,pad=0)=>x>=b.x-pad&&y>=b.y-pad&&x<b.x+b.width+pad&&y<b.y+b.height+pad
 const padding=(b:Box,f=.02)=>Math.max(2,Math.round(Math.max(b.width,b.height)*f))
 function at(p:SourcePart,x:number,y:number){const b=p.tile.crop;return p.rgba&&inBox(x,y,b)?p.rgba[((y-b.y)*b.width+x-b.x)*4+3]:0}
@@ -56,6 +57,46 @@ export function packSheets(tiles:Tile[],roles:string[],cap:number,repair=false):
  const compact=[...keep];for(let i=0;i<rest.length;i+=4)compact.push({indices:rest.slice(i,i+4),layout:rest.length-i===1?'single':'quad'})
  return compact
 }
+export function originalBoundary(source:Uint8Array,w:number,h:number,x:number,y:number,r=2){
+ for(let yy=Math.max(0,y-r);yy<=Math.min(h-1,y+r);yy++)for(let xx=Math.max(0,x-r);xx<=Math.min(w-1,x+r);xx++){
+  const i=(yy*w+xx)*4
+  for(const [dx,dy] of [[1,0],[0,1],[-1,0],[0,-1]]){
+   const nx=xx+dx,ny=yy+dy;if(nx<0||nx>=w||ny<0||ny>=h){if(source[i+3]>=32)return true;continue}
+   const j=(ny*w+nx)*4
+   if(Math.abs(source[i+3]-source[j+3])>=32||source[i+3]>=128&&source[j+3]>=128&&Math.max(Math.abs(source[i]-source[j]),Math.abs(source[i+1]-source[j+1]),Math.abs(source[i+2]-source[j+2]))>=22)return true
+  }
+ }
+ return false
+}
+/** A low-texture part (e.g. a restored blank face) rarely has enough
+ * descriptor matches. Use independently observed original-line landmarks
+ * for a small provisional contour correction only; never promote it to
+ * semantic ownership proof. Return undefined on ambiguous/large moves. */
+export function provisionalContourFit(source:Uint8Array,raw:Uint8Array,t:Tile,anchors:FixedAnchor[]){
+ const b=t.crop,w=b.width,h=b.height,size=Math.max(t.target.width,t.target.height),radius=Math.max(3,Math.min(20,size*.08))
+ const edges=anchors.filter(p=>p.kind==='edge'&&inBox(p.x,p.y,b)&&originalBoundary(source,w,h,Math.floor(p.x-b.x),Math.floor(p.y-b.y),2))
+ if(!distributed(edges,size))return
+ const points:Landmark[]=[]
+ for(const p of edges){
+  const x0=Math.floor(p.x-b.x),y0=Math.floor(p.y-b.y);let best=Infinity,q:XY|undefined
+  for(let y=Math.max(0,Math.floor(y0-radius));y<=Math.min(h-1,Math.ceil(y0+radius));y++)for(let x=Math.max(0,Math.floor(x0-radius));x<=Math.min(w-1,Math.ceil(x0+radius));x++){
+   if(raw[(y*w+x)*4+3]<96)continue
+   if(![[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy])=>x+dx<0||x+dx>=w||y+dy<0||y+dy>=h||raw[((y+dy)*w+x+dx)*4+3]<32))continue
+   const d=Math.hypot(b.x+x+.5-p.x,b.y+y+.5-p.y);if(d<best){best=d;q={x:b.x+x+.5,y:b.y+y+.5}}
+  }
+  if(q&&best<=radius)points.push({sourceX:p.x,sourceY:p.y,candidateX:q.x,candidateY:q.y})
+ }
+ if(points.length!==edges.length)return
+ const fit=verifiedFit(points,b,t.target),tr=fit.transform
+ if(fit.status!=='adjusted'||!tr||tr.scale<.92||tr.scale>1.08||Math.abs(tr.angle)>6||Math.hypot(tr.dx,tr.dy)>radius||tr.rmse>1.5)return
+ const initial=Math.sqrt(points.reduce((n,p)=>n+(p.sourceX-p.candidateX)**2+(p.sourceY-p.candidateY)**2,0)/points.length)
+ if(initial<1.25||tr.rmse>initial*.45)return
+ const warped=warpSimilarity(raw,b,tr);if(warped.clipped||warped.loss>0)return
+ // A proposed fit cannot push more artwork outside the original foreground.
+ const outside=(v:Uint8Array)=>{let n=0;for(let i=3;i<v.length;i+=4)if(v[i]>=32&&source[i]<32)n++;return n}
+ if(outside(warped.rgba)>outside(raw)+Math.max(4,Math.round(w*h*.001)))return
+ return {rgba:warped.rgba,transform:tr,points}
+}
 export function seedEvidence(p:SourcePart,top:Uint8Array,source:Uint8Array,w:number,h:number):SeedEvidence{
  if(!p.rgba)return {tier:'unconfirmed',projected:0,inside:0,anchorHits:0,anchorCount:p.anchors.length,reason:'missing-candidate'}
  const b=p.tile.crop,pad=padding(p.visibleBox),id=ordinal(p);let total=0,inside=0,xsum=0,ysum=0
@@ -64,105 +105,109 @@ export function seedEvidence(p:SourcePart,top:Uint8Array,source:Uint8Array,w:num
  const cent=total>0&&inBox(xsum/total,ysum/total,p.visibleBox,pad),area=p.visibleBox.width*p.visibleBox.height
  const areaPass=!p.visibleArea||total>=p.visibleArea[0]*area*.5&&total<=p.visibleArea[1]*area*1.5
  const geom=total>0&&inside/total>=.95&&cent&&areaPass
- const sem=p.localOriginal||p.semantic&&p.anchors.length>=3&&anchorHits>=Math.max(2,Math.ceil(p.anchors.length*.65))
+ let boundaryHits=0,boundarySamples=0
+ // Sample only exposed candidate contour (hidden edges cannot be checked
+ // against original). Bound work for large high-resolution parts.
+ const stride=Math.max(1,Math.floor(Math.max(b.width,b.height)/160))
+ for(let y=b.y;y<b.y+b.height;y++)for(let x=b.x;x<b.x+b.width;x++){
+  if((x+y)%stride)continue
+  if(top[y*w+x]!==id||at(p,x,y)<128||!source[(y*w+x)*4+3])continue
+  if(![[1,0],[-1,0],[0,1],[0,-1]].some(([dx,dy])=>at(p,x+dx,y+dy)<32))continue
+  boundarySamples++;if(originalBoundary(source,w,h,x,y,Math.max(2,stride)))boundaryHits++
+ }
+ const boundaryOK=boundarySamples>=3&&boundaryHits/boundarySamples>=.55
+ const sem=p.localOriginal||p.semantic&&p.anchors.length>=3&&anchorHits>=Math.max(2,Math.ceil(p.anchors.length*.65))&&boundaryOK
  const tier:SeedTier=p.localOriginal&&geom||p.aligned&&geom&&sem?'strong':geom&&total>0?'weak':'unconfirmed'
- return {tier,projected:total,inside,anchorHits,anchorCount:p.anchors.length,reason:tier==='strong'?'validated-source-support':!geom?'plan-candidate-disagreement':!p.aligned?'alignment-unverified':'semantic-support-insufficient'}
+ return {tier,projected:total,inside,anchorHits,anchorCount:p.anchors.length,boundaryHits,boundarySamples,reason:tier==='strong'?'validated-source-support':!geom?'plan-candidate-disagreement':!p.aligned?'alignment-unverified':!boundaryOK?'source-contour-evidence-insufficient':'semantic-support-insufficient'}
 }
-/** Multi-label edge-aware geodesic relaxation. Source gradient is a boundary
- * cost, not source/candidate color comparison. Weak hints have finite costs;
- * only validated interior seeds are locked. */
+/** Candidate-first: the visible owner is a verified alpha projection, never
+ * a rectangular fill. Unverified source ownership is explicitly unassigned.
+ * A weak semantic hint must NEVER become a destructive source cut. */
+type Projection={top:Uint8Array;overlap:Uint8Array;unknown:Uint8Array}
+function project(w:number,h:number,parts:SourcePart[]):Projection{
+ const top=new Uint8Array(w*h),overlap=new Uint8Array(w*h),unknown=new Uint8Array(w*h)
+ for(const p of [...parts].sort((a,b)=>a.tile.index-b.tile.index)){
+  const id=ordinal(p),b=p.tile.crop
+  if(!p.rgba){const v=p.visibleBox;for(let y=v.y;y<v.y+v.height;y++)for(let x=v.x;x<v.x+v.width;x++){const j=y*w+x;if(!unknown[j])unknown[j]=id}continue}
+  for(let y=b.y;y<b.y+b.height;y++)for(let x=b.x;x<b.x+b.width;x++){const j=y*w+x;if(!at(p,x,y))continue;if(!top[j])top[j]=id;else overlap[j]=1}
+ }
+ return {top,overlap,unknown}
+}
 export function assignSourceOwnership(source:Uint8Array,w:number,h:number,parts:SourcePart[],previous?:Uint8Array,selected?:Set<number>){
  if(source.length!==w*h*4)throw Error('ECO source size')
- const n=w*h,top=new Uint8Array(n),unknown=new Uint8Array(n),labels=new Uint8Array(n),locked=new Uint8Array(n),uncertain=new Uint8Array(n),distance=new Float32Array(n);distance.fill(Infinity)
- const sorted=[...parts].sort((a,b)=>a.tile.index-b.tile.index)
- const partById=new Map(sorted.map(p=>[ordinal(p),p]))
- for(const p of sorted){const b=p.tile.crop,id=ordinal(p);if(!p.rgba){const v=p.visibleBox;for(let y=v.y;y<v.y+v.height;y++)for(let x=v.x;x<v.x+v.width;x++){const i=y*w+x;if(!unknown[i])unknown[i]=id}continue}
-  for(let y=b.y;y<b.y+b.height;y++)for(let x=b.x;x<b.x+b.width;x++){const i=y*w+x;if(!top[i]&&at(p,x,y)>=32)top[i]=id}
- }
- // Close only small *enclosed* holes in the projected ownership hint when
- // no competing visible feature is anchored inside. Never change raw alpha.
+ const n=w*h,{top,overlap,unknown}=project(w,h,parts),owner=new Uint8Array(n),uncertain=new Uint8Array(n),closed=new Uint8Array(n)
+ const sorted=[...parts].sort((a,b)=>a.tile.index-b.tile.index),partById=new Map(sorted.map(p=>[ordinal(p),p]))
+ // Seed the strictly projected alpha, not the full bounding box.
+ const seeds=new Map(sorted.map(p=>[ordinal(p),seedEvidence(p,top,source,w,h)]))
+ // Fill only demonstrably small *enclosed*, opaque source holes inside a
+ // strongly verified silhouette. Never subtract candidate alpha or expand
+ // from a weak/unconfirmed label. Competing anchored regions are excluded.
  for(const p of sorted){
-  if(!p.rgba||!p.aligned||!p.semantic||p.localOriginal)continue
-  const id=ordinal(p),b=p.tile.crop,bw=b.width,bh=b.height,seen=new Uint8Array(bw*bh),queue=new Int32Array(bw*bh)
-  let ownArea=0;for(let y=b.y;y<b.y+bh;y++)for(let x=b.x;x<b.x+bw;x++)if(top[y*w+x]===id)ownArea++
-  const cap=Math.min(256,Math.max(9,Math.floor(ownArea*.012)))
+  const id=ordinal(p);if(!p.rgba||p.localOriginal||seeds.get(id)?.tier!=='strong'||selected&&!selected.has(id-1))continue
+  const b=p.tile.crop,bw=b.width,bh=b.height,seen=new Uint8Array(bw*bh),queue=new Int32Array(bw*bh)
+  const cap=Math.min(256,Math.max(9,Math.floor(seeds.get(id)!.projected*.012)))
   for(let k=0;k<seen.length;k++){
    const x=k%bw,y=Math.floor(k/bw),j=(b.y+y)*w+b.x+x
-   if(seen[k]||top[j]===id)continue
+   if(seen[k]||top[j]===id||at(p,b.x+x,b.y+y))continue
    let head=0,tail=1,enclosed=true;queue[0]=k;seen[k]=1
    while(head<tail){const i=queue[head++],xx=i%bw,yy=Math.floor(i/bw),g=(b.y+yy)*w+b.x+xx,label=top[g]
-    if(xx===0||yy===0||xx===bw-1||yy===bh-1||!source[g*4+3]||label>0&&label<id||unknown[g]>0&&unknown[g]<id)enclosed=false
+    if(xx===0||yy===0||xx===bw-1||yy===bh-1||source[g*4+3]!==255||!inBox(b.x+xx,b.y+yy,p.visibleBox)||label>0&&label<id||unknown[g]>0&&unknown[g]<id)enclosed=false
     for(const d of [-1,1,-bw,bw]){const z=i+d;if(z<0||z>=seen.length||d===-1&&xx===0||d===1&&xx===bw-1||seen[z])continue
-     const nz=(b.y+Math.floor(z/bw))*w+b.x+z%bw;if(top[nz]===id)continue;seen[z]=1;queue[tail++]=z}
+     const nz=(b.y+Math.floor(z/bw))*w+b.x+z%bw;if(top[nz]===id||at(p,b.x+z%bw,b.y+Math.floor(z/bw)))continue;seen[z]=1;queue[tail++]=z}
    }
    if(!enclosed||tail>cap)continue
    const indices=new Set(Array.from(queue.subarray(0,tail)))
    if(sorted.some(other=>ordinal(other)!==id&&other.anchors.some(v=>inBox(v.x,v.y,b)&&indices.has((Math.floor(v.y)-b.y)*bw+Math.floor(v.x)-b.x))))continue
-   for(let j=0;j<tail;j++){const z=queue[j];top[(b.y+Math.floor(z/bw))*w+b.x+z%bw]=id}
+   for(let j=0;j<tail;j++){const z=queue[j],g=(b.y+Math.floor(z/bw))*w+b.x+z%bw;top[g]=id;closed[g]=id}
   }
- }
- const seeds=new Map(sorted.map(p=>[ordinal(p),seedEvidence(p,top,source,w,h)]))
- const can=(id:number,i:number)=>{const p=partById.get(id);if(!p||!p.rgba||!source[i*4+3]||unknown[i]>0&&unknown[i]<id)return false
-  const x=i%w,y=Math.floor(i/w);return inBox(x,y,p.visibleBox,padding(p.visibleBox))&&inBox(x,y,p.tile.crop)}
- for(let i=0;i<n;i++){
-  if(!source[i*4+3])continue
-  if(previous&&selected&&previous[i]>0&&previous[i]<255&&!selected.has(previous[i]-1)){labels[i]=previous[i];locked[i]=1;distance[i]=0;continue}
-  const id=top[i],p=partById.get(id);if(!p||!can(id,i)||selected&&!selected.has(id-1))continue
-  const tier=seeds.get(id)!.tier,x=i%w,y=Math.floor(i/w)
-  // Strong interior does not cross candidate alpha boundaries or another label.
-  const interior=x>0&&x<w-1&&y>0&&y<h-1&&[-1,1,-w,w].every(d=>top[i+d]===id&&source[(i+d)*4+3]>0)&&at(p,x,y)>=192
-  if(tier==='strong'&&interior){labels[i]=id;locked[i]=1;distance[i]=0}
-  else if(tier!=='unconfirmed'||at(p,x,y)>=128){labels[i]=id;distance[i]=tier==='strong'?3:tier==='weak'?14:36}
- }
- // Original-only continuity cost; no generated RGB is read. A high contrast
- // line raises the cost to propagate a label across it.
- function edge(i:number,j:number){const a=i*4,b=j*4;return 1+6*Math.max(Math.abs(source[a]-source[b]),Math.abs(source[a+1]-source[b+1]),Math.abs(source[a+2]-source[b+2]),Math.abs(source[a+3]-source[b+3]))/255}
- function relax(i:number,j:number){const id=labels[j];if(!id||locked[i]||!can(id,i)||selected&&!selected.has(id-1))return
-  const p=partById.get(id)!,x=i%w,y=Math.floor(i/w),support=at(p,x,y),step=edge(i,j)+(support>=32?0:2)+(top[i]&&top[i]!==id?8:0)
-  const d=distance[j]+step;if(d<distance[i]-.001){labels[i]=id;distance[i]=d}
- }
- // bounded forward/backward sweeps approximate multi-source shortest path;
- // can-fill is constrained to the native visible box + margin, not whole art.
- for(let pass=0;pass<3;pass++){
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=y*w+x;if(x)relax(i,i-1);if(y)relax(i,i-w)}
-  for(let y=h-1;y>=0;y--)for(let x=w-1;x>=0;x--){const i=y*w+x;if(x<w-1)relax(i,i+1);if(y<h-1)relax(i,i+w)}
  }
  let assigned=0,unassigned=0,uncertainCount=0
- for(let i=0;i<n;i++)if(source[i*4+3]){if(!labels[i]){labels[i]=255;unassigned++;continue}assigned++
-  const id=labels[i],tier=seeds.get(id)?.tier
-  if(tier!=='strong'||distance[i]>Math.max(24,Math.min(70,Math.max(w,h)*.05))||top[i]&&top[i]!==id&&!locked[i]){uncertain[i]=1;uncertainCount++}
+ for(let j=0;j<n;j++){
+  const sa=source[j*4+3];if(!sa)continue
+  const old=previous?.[j]??0
+  // A targeted repair must not repaint other layers' confirmed source pixels.
+  if(selected&&old>0&&old<255&&!selected.has(old-1)){owner[j]=old;assigned++;continue}
+  const id=top[j],p=partById.get(id),x=j%w,y=Math.floor(j/w),ca=p?at(p,x,y):0
+  const alphaSafe=sa===ca&&(!overlap[j]||sa===255)||sa>=245&&ca>=245||!overlap[j]&&ca>0&&Math.abs(sa-ca)<=32
+  const trusted=!!p&&seeds.get(id)?.tier==='strong'&&(!selected||selected.has(id-1))&&(!unknown[j]||unknown[j]>=id)&&inBox(x,y,p.visibleBox,padding(p.visibleBox))&&(alphaSafe||closed[j]===id)
+  if(trusted){owner[j]=id;assigned++}
+  else{owner[j]=255;unassigned++;if(id){uncertain[j]=1;uncertainCount++}}
  }
- return {owner:labels,uncertain,seeds,assigned,unassigned,uncertainCount}
+ return {owner,uncertain,seeds,assigned,unassigned,uncertainCount}
 }
-export function assembleSourceParts(source:Uint8Array,w:number,_h:number,parts:SourcePart[],owner:Uint8Array,uncertain:Uint8Array){
- const result=new Map<number,{rgba:Uint8Array;metrics:SourceMetrics}>()
+/** Preserve complete candidate RGBA in the PSD draft; only confirmed visible
+ * original pixels replace the generated material. Hidden/outside uncertainty
+ * is a warning, NOT a clipping operation. */
+export function assembleSourceParts(source:Uint8Array,w:number,h:number,parts:SourcePart[],owner:Uint8Array,uncertain:Uint8Array){
+ const result=new Map<number,{rgba:Uint8Array;metrics:SourceMetrics}>(),projection=project(w,h,parts)
  for(const p of parts){if(!p.rgba)continue
-  const b=p.tile.crop,id=ordinal(p),out=new Uint8Array(p.rgba.length),hiddenMask=new Uint8Array(b.width*b.height),m:SourceMetrics={visible:0,uncertain:0,hidden:0,rejectedHidden:0,outside:0,ratio:0,exposureGap:0,partial:0,issues:[]}
-  const pad=Math.max(3,Math.round(Math.max(p.fullBox.width,p.fullBox.height)*.05))
-  for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++){const i=y*b.width+x,j=(b.y+y)*w+b.x+x,q=j*4,k=i*4,o=owner[j],ca=p.rgba[k+3],sa=source[q+3]
-   if(o===id&&sa){out.set(source.subarray(q,q+4),k);m.visible++;if(uncertain[j])m.uncertain++;if(sa<255)m.partial++;continue}
+  const b=p.tile.crop,id=ordinal(p),out=p.rgba.slice(),m:SourceMetrics={visible:0,uncertain:0,hidden:0,potentialHidden:0,preserved:0,rejectedHidden:0,outside:0,ratio:0,exposureGap:0,partial:0,issues:[]}
+  const pad=Math.max(3,Math.round(Math.max(p.fullBox.width,p.fullBox.height)*.05)),issue=(s:string)=>{if(!m.issues.includes(s))m.issues.push(s)}
+  let shape=0
+  for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++){const i=y*b.width+x,j=(b.y+y)*w+b.x+x,q=j*4,k=i*4,o=owner[j],top=projection.top[j],ca=p.rgba[k+3],sa=source[q+3]
+   if(ca>=32)shape++
+   if(o===id&&sa&&!uncertain[j]){out.set(source.subarray(q,q+4),k);m.visible++;if(sa<255)m.partial++;continue}
    if(!ca)continue
-   // Hidden pixels must lie behind a real opaque forepart. Preserve *raw*
-   // candidates separately; don't conceal excessive deformation by passing
-   // the clipped assembled layer as a verified candidate.
-   if(o>0&&o<id&&sa===255&&inBox(b.x+x,b.y+y,p.fullBox,pad)&&(p.occludedBy===undefined||p.occludedBy.includes(o-1))){
-    out.set(p.rgba.subarray(k,k+4),k);hiddenMask[i]=1;m.hidden++;if(uncertain[j]&&!m.issues.includes('hidden-support-uncertain'))m.issues.push('hidden-support-uncertain');continue}
-   if(o>0&&o<id&&sa>0&&sa<255&&!m.issues.includes('partial-overlap-uncertain'))m.issues.push('partial-overlap-uncertain')
-   m.rejectedHidden++;if(!sa)m.outside++
+   m.preserved++
+   if(ca<32)continue
+   if(top===id&&sa&&o!==id)m.uncertain++
+   if(top>0&&top<id&&sa){
+    m.potentialHidden++
+    if(o===top&&sa===255&&inBox(b.x+x,b.y+y,p.fullBox,pad)&&(p.occludedBy===undefined||p.occludedBy.includes(top-1))){m.hidden++}
+    else{m.rejectedHidden++;issue('hidden-support-uncertain');if(sa<255)issue('partial-overlap-uncertain')}
+   }else if(!sa){m.outside++;m.rejectedHidden++}
   }
-  const all=m.visible+m.hidden+m.rejectedHidden,rawHidden=m.hidden+m.rejectedHidden
-  m.ratio=all?rawHidden/all:0
-  if(m.rejectedHidden>Math.max(8,Math.round(rawHidden*.005)))m.issues.push('hidden-outside-support')
-  if(m.outside>Math.max(4,Math.round(all*.002)))m.issues.push('outside-source-silhouette')
-  if(p.hiddenFraction&&m.ratio>p.hiddenFraction[1]+.15||p.hiddenFraction&&p.hiddenFraction[1]<=2/3&&m.visible>16&&rawHidden/m.visible>2)m.issues.push('hidden-area-excess')
-  if(m.uncertain)m.issues.push('ownership-uncertain')
-  // Exposure probe: a foreground pixel next to source-visible i is a seam
-  // candidate only when the aligned art itself continues behind it. Its
-  // hidden alpha must survive the source-first assembly.
-  for(let y=1;y<b.height-1;y++)for(let x=1;x<b.width-1;x++){const i=y*b.width+x,j=(b.y+y)*w+b.x+x,o=owner[j];if(!(o>0&&o<id&&source[j*4+3]===255&&(p.rgba[i*4+3]>=128||p.occludedBy?.includes(o-1))&&inBox(b.x+x,b.y+y,p.fullBox)))continue
-   if([-1,1,-b.width,b.width].some(d=>{const k=i+d,xx=k%b.width,yy=Math.floor(k/b.width);return owner[(b.y+yy)*w+b.x+xx]===id})&&!hiddenMask[i])m.exposureGap++
+  m.ratio=shape?Math.min(1,m.potentialHidden/shape):0
+  if(m.rejectedHidden>Math.max(8,Math.round(shape*.005)))issue('hidden-outside-support')
+  if(m.outside>Math.max(4,Math.round(shape*.002)))issue('outside-source-silhouette')
+  if(p.hiddenFraction&&m.ratio>p.hiddenFraction[1]+.15)issue('hidden-area-excess')
+  if(m.uncertain||!m.visible&&!p.localOriginal)issue('ownership-uncertain')
+  // Inspect the actual retained alpha under adjacent occluders; a weak
+  // ownership label never removes these pixels or masks a missing seam.
+  for(let y=1;y<b.height-1;y++)for(let x=1;x<b.width-1;x++){const i=y*b.width+x,j=(b.y+y)*w+b.x+x,o=projection.top[j];if(!(o>0&&o<id&&source[j*4+3]>=224&&p.occludedBy?.includes(o-1)&&inBox(b.x+x,b.y+y,p.fullBox)))continue
+   if([-1,1,-b.width,b.width].some(d=>{const z=i+d,xx=z%b.width,yy=Math.floor(z/b.width);return projection.top[(b.y+yy)*w+b.x+xx]===id&&p.rgba![z*4+3]>=32})&&out[i*4+3]<32)m.exposureGap++
   }
-  if(m.exposureGap>Math.max(3,Math.round(m.visible*.01)))m.issues.push('exposure-seam-gap')
+  if(m.exposureGap>Math.max(3,Math.round(shape*.01)))issue('exposure-seam-gap')
   result.set(p.tile.index,{rgba:out,metrics:m})
  }
  return result

@@ -13,7 +13,7 @@ import {installCli} from './fakeCodex'
 
 const dir=mkdtempSync(join(tmpdir(),'Parallel DDAY ')),port=process.env.WD_PARALLEL_DDAY_TEST_PORT||'47879',origin='http://127.0.0.1:'+port
 const size=128,ecoLarge=process.argv.includes('--eco-large'),ecoEmptyRecovery=process.argv.includes('--eco-empty-recovery'),canvasW=ecoLarge?828:size,canvasH=ecoLarge?1472:size
-const eco=process.argv.includes('--eco'),economy=process.argv.includes('--economy'),quota=process.argv.includes('--quota'),ecoBudget=process.argv.includes('--eco-budget'),ecoMissing=process.argv.includes('--eco-plan-missing'),ecoSemantic=process.argv.includes('--eco-semantic'),ecoSourceAnchor=process.argv.includes('--eco-source-anchor-warning')
+const eco=process.argv.includes('--eco'),economy=process.argv.includes('--economy'),quota=process.argv.includes('--quota'),ecoBudget=process.argv.includes('--eco-budget'),ecoMissing=process.argv.includes('--eco-plan-missing'),ecoSemantic=process.argv.includes('--eco-semantic'),ecoSourceAnchor=process.argv.includes('--eco-source-anchor-warning'),ecoCandidateRecovery=process.argv.includes('--eco-candidate-recovery')
 const defs=[
  {id:'ribbon',name:'Loose ribbon',role:'cloth',box:[50,12,26,25],color:'#9651aa',reveal:'hair'},
  {id:'hair',name:'Long hair',role:'front_hair',box:[24,20,80,30],color:'#44396a',reveal:'face'},
@@ -229,7 +229,7 @@ try{
    if(eco){
     const files=()=>readdirSync(join(dir,'projects'),{recursive:true}).map(String),metaPath=join(dir,'projects',files().find(x=>/parallel-dday-[\da-f-]+\.json$/.test(x)&&!/[a-f0-9]{64}\.json$/.test(x))!)
     const m=JSON.parse(readFileSync(metaPath,'utf8'));assert.equal(m.pipeline,'source-first-v3');assert(m.eco);assert(m.eco.initialUsed<=m.eco.initialCap&&m.eco.repairUsed<=2&&m.eco.visionUsed<=5);if(quota)assert.equal(m.eco.initialUsed,3,'failed quota attempt counts and successful prior sheet is reused')
-    assert(m.ownerFile&&m.ownerHash);assert.equal(m.eco.unassigned,0,JSON.stringify(m.eco));assert.equal(m.eco.opaqueMatch,1,JSON.stringify(m.eco));assert(m.rows.every((r:any)=>r.layer&&r.aligned&&r.ecoMetrics))
+    assert(m.ownerFile&&m.ownerHash&&m.ecoAssemblyVersion===2);assert(m.eco.opaqueMatch>=.75,JSON.stringify(m.eco));assert(m.eco.assigned>0);assert(m.rows.every((r:any)=>r.layer&&r.aligned&&r.ecoMetrics))
     const face=m.rows.find((r:any)=>r.id==='face'),b=face.placement.crop
     const layer=await sharp(readFileSync(join(dir,'projects',files().find(f=>f.endsWith(face.layer))!))).ensureAlpha().raw().toBuffer()
     const pixel=(x:number,y:number)=>Array.from(layer.subarray(((y-b.y)*b.width+x-b.x)*4,((y-b.y)*b.width+x-b.x)*4+4))
@@ -242,12 +242,37 @@ try{
     await dialog.getByRole('button',{name:'소유권 진단 지도 보기'}).click()
     await dialog.getByRole('button',{name:'원본 합성본 보기'}).click()
     await dialog.getByRole('button',{name:'가림 파츠 숨겨 보기'}).first().click();await dialog.getByRole('button',{name:'크게 보기 닫기'}).click();await dialog.getByRole('button',{name:'소폭 이동 미리보기'}).first().click();await dialog.getByRole('button',{name:'크게 보기 닫기'}).click()
-    if(!quota&&!ecoSemantic&&!ecoSourceAnchor&&!ecoEmptyRecovery){
+    if(ecoCandidateRecovery){
+     const requests=readFileSync(join(dir,'requests.log'),'utf8'),prior=JSON.parse(readFileSync(metaPath,'utf8'))
+     delete prior.ecoAssemblyVersion
+     for(const row of prior.rows){if(row.localOriginal)continue;row.alignment={status:'uncertain',reason:'fixture previous alignment failed'};delete row.aligned;delete row.alignedHash}
+     writeFileSync(metaPath,JSON.stringify(prior))
+     await dialog.getByRole('button',{name:'생성 후보 그대로 합성 보기'}).click();await dialog.getByRole('button',{name:'최종 PSD 합성본 보기'}).click()
+     await dialog.getByRole('button',{name:'저장 후보로 다시 조립 (AI 호출 없음)'}).click()
+     await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
+     const rebuilt=JSON.parse(readFileSync(metaPath,'utf8'));assert.equal(rebuilt.ecoAssemblyVersion,2);assert.equal(readFileSync(join(dir,'requests.log'),'utf8'),requests)
+     assert.equal(rebuilt.eco.initialUsed,prior.eco.initialUsed);assert.equal(rebuilt.eco.visionUsed,prior.eco.visionUsed);assert(rebuilt.quality.summary.includes('AI 검수 미실행'))
+     for(const r of rebuilt.rows.filter((x:any)=>!x.localOriginal&&x.alignment.status==='uncertain')){assert.equal(r.candidateHash,prior.rows.find((x:any)=>x.id===r.id).candidateHash);assert.equal(r.layerHash,r.alignedHash);assert.equal(r.ecoMetrics.visible,0);assert(r.ecoMetrics.preserved>0)}
+     // Simulate the previous version rejecting a saved sheet's bodice.
+     const missing=rebuilt.rows.find((r:any)=>r.id==='body'),record=rebuilt.sheets.find((s:any)=>s.tiles.some((t:any)=>t.id==='body'))
+     assert(record);for(const key of ['candidate','candidateHash','aligned','alignedHash','layer','layerHash','reviewedHash','alignment','ecoMetrics'])delete missing[key];missing.error='fixture gutter rejection'
+     writeFileSync(metaPath,JSON.stringify(rebuilt))
+     await dialog.getByRole('button',{name:'Dive 닫기'}).click()
+     await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click();await target('psd-create').click();await target('dday-entry').click()
+     await dialog.getByLabel('회수 대상 파츠').selectOption('body')
+     await dialog.getByLabel('회수할 저장 시트').selectOption(record.id)
+     await dialog.getByRole('button',{name:'선택한 저장 시트 크게 보기'}).click();await dialog.getByRole('button',{name:'크게 보기 닫기'}).click()
+     await dialog.getByRole('button',{name:'선택 시트에서 파츠 회수'}).click()
+     await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
+     const recovered=JSON.parse(readFileSync(metaPath,'utf8'));assert(recovered.rows.find((r:any)=>r.id==='body').candidate);assert(recovered.rows.every((r:any)=>r.layer));assert.equal(readFileSync(join(dir,'requests.log'),'utf8'),requests)
+     console.log('ECO old checkpoint zero-provider candidate reassembly and stored sheet recovery passed')
+    }
+    if(!quota&&!ecoSemantic&&!ecoSourceAnchor&&!ecoEmptyRecovery&&!ecoCandidateRecovery){
      await dialog.getByRole('checkbox',{name:'Face',exact:true}).check()
      await dialog.getByLabel('병렬 DDAY 수정 요청').fill('Face only: repair hidden forehead')
      await dialog.getByRole('button',{name:'지정 파츠만 다시 복원'}).click()
      await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
-     const after=JSON.parse(readFileSync(metaPath,'utf8'));assert(after.eco.manualImages===1,JSON.stringify(after.eco));assert.equal(after.eco.opaqueMatch,1)
+     const after=JSON.parse(readFileSync(metaPath,'utf8'));assert(after.eco.manualImages===1,JSON.stringify(after.eco));assert(after.eco.opaqueMatch>=.75)
      for(const r of m.rows)if(r.id!=='face')assert.equal(after.rows.find((x:any)=>x.id===r.id).layerHash,r.layerHash,'unrelated actual PSD layer remains byte-identical')
      const nf=after.rows.find((r:any)=>r.id==='face'),nr=await sharp(readFileSync(join(dir,'projects',files().find(f=>f.endsWith(nf.layer))!))).ensureAlpha().raw().toBuffer(),nb=nf.placement.crop
      const k=((40-nb.y)*nb.width+40-nb.x)*4;assert.deepEqual([...nr.subarray(k,k+4)],[12,155,85,255])
@@ -256,7 +281,7 @@ try{
     const psd=readPsd(readFileSync(join(dir,'projects',files().find(f=>f.endsWith('approved.psd'))!)),{useImageData:true,useRawData:true});assert.equal(psd.children?.length,defs.length)
     await target('dday-attach').click();await dialog.getByText('PSD 레이어 첨부 완료',{exact:true}).waitFor()
     await target('rig-build').click();await target('rig-approve').waitFor();await target('rig-approve').click();await dialog.waitFor({state:'hidden'})
-    console.log('ECO source-first: exact opaque composite, intact hidden generated pixels, source reuse, bounded requests, inspection, PSD roundtrip and native rig pass')
+    console.log('ECO candidate-first: verified interior source reuse, intact hidden generated pixels, bounded requests, inspection, PSD roundtrip and native rig pass')
    }else if(economy){
     const files=()=>readdirSync(join(dir,'projects'),{recursive:true}).map(String)
     const metaPath=join(dir,'projects',files().find(x=>/parallel-dday-[\da-f-]+\.json$/.test(x)&&!/[a-f0-9]{64}\.json$/.test(x))!)

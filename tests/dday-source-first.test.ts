@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {assignSourceOwnership,assembleSourceParts,coverage,packSheets,layoutTile,sourceQuality,type SourcePart} from '../packages/dday-source-first.ts'
+import {assignSourceOwnership,assembleSourceParts,coverage,packSheets,layoutTile,sourceQuality,provisionalContourFit,type SourcePart} from '../packages/dday-source-first.ts'
 import type {Tile} from '../packages/parallel-dday.ts'
 import {compositeParts,type DecomposedPart} from '../packages/decomposition.ts'
 import {cropPart} from '../packages/dday.ts'
@@ -49,7 +49,7 @@ test('ECO overgrown hidden pixels remain reason-coded; source-visible and alpha 
  const p=part(tile('body',0,w,h,5,5,18,18),r,[{x:8,y:8},{x:20,y:8},{x:8,y:20}])
  const owner=assignSourceOwnership(s,w,h,[p]),out=assembleSourceParts(s,w,h,[p],owner.owner,owner.uncertain).get(0)!
  assert(out.metrics.outside>0);assert(out.metrics.issues.includes('outside-source-silhouette'));assert.deepEqual(pix(r,w,3,3),[120,20,80,255],'original candidate untouched')
- assert.deepEqual(pix(out.rgba,w,8,8),[25,40,80,255])
+ assert.equal(owner.seeds.get(1)!.tier,'weak');assert.deepEqual(out.rgba,r,'overgrown unverified art is preserved rather than falsely grafted or clipped')
  const alpha=raw(w,h),rebuild=raw(w,h);rect(alpha,w,4,4,5,5,[10,20,30,127]);rect(rebuild,w,4,4,5,5,[10,20,30,127]);assert.equal(sourceQuality(alpha,rebuild).partialError,0);rebuild[(4*w+4)*4+3]=180;assert(sourceQuality(alpha,rebuild).partialError>0)
 })
 test('ECO targeted repair locks the unrelated source ownership',()=>{
@@ -58,4 +58,51 @@ test('ECO targeted repair locks the unrelated source ownership',()=>{
  const old=assignSourceOwnership(s,w,h,[p,q]);const change=a.slice();rect(change,w,12,2,13,10,[5,5,5,255])
  const next=assignSourceOwnership(s,w,h,[{...p,rgba:change},q],old.owner,new Set([0]))
  for(let i=0;i<old.owner.length;i++)if(old.owner[i]===2)assert.equal(next.owner[i],2)
+})
+
+test('ECO unverified layers retain intact curved/hidden RGBA, never a rectangular ownership mask',()=>{
+ const w=72,h=72,s=raw(w,h),a=raw(w,h),b=raw(w,h)
+ for(let y=8;y<44;y++)for(let x=8;x<44;x++)if((x-26)**2+(y-26)**2<18**2)rect(a,w,x,y,1,1,[50,20,70,255])
+ for(let y=16;y<61;y++)for(let x=18;x<58;x++)if((x-38)**2/400+(y-38)**2/500<1)rect(b,w,x,y,1,1,[250,190,155,255])
+ for(let i=0;i<s.length;i+=4){const c=a[i+3]?a:b;s.set(c.subarray(i,i+4),i)}
+ const front={...part(tile('hair',0,w,h,6,6,42,42),a,[{x:18,y:18},{x:35,y:18},{x:24,y:38}],[]),aligned:false}
+ const rear={...part(tile('face',1,w,h,16,14,46,48),b,[{x:20,y:40},{x:40,y:55},{x:52,y:38}],[0]),aligned:false}
+ const own=assignSourceOwnership(s,w,h,[front,rear]),out=assembleSourceParts(s,w,h,[front,rear],own.owner,own.uncertain)
+ assert.equal(own.assigned,0);assert(own.unassigned>0);assert(own.uncertainCount>0);assert(own.owner.every(x=>x===0||x===255))
+ assert.deepEqual(out.get(0)!.rgba,a);assert.deepEqual(out.get(1)!.rgba,b);assert(out.get(1)!.metrics.potentialHidden>100)
+ assert.equal(out.get(1)!.metrics.hidden,0);assert.equal(out.get(1)!.metrics.visible,0);assert(out.get(1)!.metrics.issues.includes('ownership-uncertain'))
+})
+test('ECO unconfirmed predecessor cannot force a verified rear part to lose hidden alpha',()=>{
+ const w=60,h=60,s=raw(w,h),a=raw(w,h),b=raw(w,h)
+ rect(s,w,8,16,44,34,[220,180,160,254]);rect(s,w,20,8,20,26,[50,40,60,254]);rect(a,w,20,8,20,26,[100,20,40,255]);rect(b,w,8,16,44,34,[140,210,30,255])
+ const f={...part(tile('hair',0,w,h,20,8,20,26),a,[{x:22,y:10},{x:38,y:10},{x:24,y:32}],[]),aligned:false}
+ const rear=part(tile('face',1,w,h,8,16,44,34),b,[{x:10,y:42},{x:50,y:42},{x:50,y:18}],[0])
+ const own=assignSourceOwnership(s,w,h,[f,rear]),out=assembleSourceParts(s,w,h,[f,rear],own.owner,own.uncertain)
+ assert.deepEqual(pix(out.get(1)!.rgba,w,25,25),[140,210,30,255]);assert(out.get(1)!.metrics.potentialHidden>0)
+})
+
+test('ECO single-slot spill recovery preserves the frame transform, never rescales into the old box',async()=>{
+ const {decodeEcoComplete}=await import('../apps/server/parallel-dday.ts')
+ const t=layoutTile({...tile('bodice',0,1000,1000,320,320,200,360),crop:{x:300,y:300,width:240,height:400}},'single',0)
+ const sheet=Buffer.alloc(1024*1024*4),f=t.frame
+ rect(sheet,1024,f.x-36,f.y+80,f.width+46,f.height-160,[118,75,140,255])
+ const result=await decodeEcoComplete(sheet,t,1000,1000)
+ assert(result.recovered);assert(result.tile.crop.x<t.crop.x);assert(result.tile.crop.width>t.crop.width)
+ const b=result.tile.crop
+ const sample=(x:number,y:number)=>pix(result.raw,b.width,x-b.x,y-b.y)
+ assert.deepEqual(sample(t.crop.x-5,t.crop.y+100),[118,75,140,255]);assert.deepEqual(sample(t.crop.x+80,t.crop.y+100),[118,75,140,255])
+ const four=layoutTile(t,'quad',0),bad=Buffer.alloc(1024*1024*4)
+ rect(bad,1024,four.slot.x+1,four.slot.y+1,four.slot.width-2,four.slot.height-2,[118,75,140,255])
+ await assert.rejects(decodeEcoComplete(bad,four,1000,1000),/투명 여백 침범/)
+})
+
+test('ECO sparse contour landmarks offer a bounded provisional correction without declaring semantic ownership',()=>{
+ const w=90,h=90,s=raw(w,h),r=raw(w,h),anchors=[]
+ for(const [x,y] of [[14,15],[52,20],[24,63],[63,60]]){
+  rect(s,w,x,y,10,10,[100,80,160,255]);rect(r,w,x+3,y,10,10,[210,80,130,255])
+  anchors.push({id:String(x),label:'left contour',kind:'edge' as const,x:x+.5,y:y+4.5})
+ }
+ const t=tile('flat',0,w,h,10,10,66,68),fit=provisionalContourFit(s,r,t,anchors)
+ assert(fit);assert(Math.abs(fit.transform.dx+3)<.2);assert(Math.abs(fit.transform.dy)<.2)
+ assert.equal(provisionalContourFit(s,r,t,anchors.map(p=>({...p,kind:'feature' as const}))),undefined)
 })

@@ -14,7 +14,7 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
-import {parallelOpen,parallelStart,parallelResume,parallelRepair,parallelApprove,parallelExport,parallelImage,ForegroundReviewError} from './parallel-dday.ts'
+import {parallelOpen,parallelStart,parallelResume,parallelReassemble,parallelRecoverSheet,parallelRepair,parallelApprove,parallelExport,parallelImage,ForegroundReviewError} from './parallel-dday.ts'
 import {DdayPlanError,planDday,remaskSamday,extendSamday,approveSamdayForeground,reviewSamdayFinal,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,reuseDday,deleteDdayCandidate,undoDdayCut,exportDday,ddayImage} from './dday.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
@@ -270,6 +270,8 @@ const server = http.createServer(async (req, res) => {
       )
     check({ ...p, revision: input.revision })
     if(route==='/parallel-dday/open')return send(await parallelOpen(p,input))
+    if(route==='/parallel-dday/reassemble')return send(await parallelReassemble(p,input))
+    if(route==='/parallel-dday/recover-sheet')return send(await parallelRecoverSheet(p,input))
     if(route==='/parallel-dday/approve')return send(await parallelApprove(p,input))
     if(route==='/dday/sam-budget')return send(await extendSamday(p,input))
     if(route==='/dday/open')return send(await openDday(p,input))

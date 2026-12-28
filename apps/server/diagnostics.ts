@@ -31,7 +31,7 @@ const routes = new Set([
  '/dive/engines','/dive/see-through','/dive/see-refine','/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
  '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
- '/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/parallel-dday/open','/parallel-dday/approve','/parallel-dday/export',
+ '/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/parallel-dday/reassemble','/parallel-dday/recover-sheet','/parallel-dday/open','/parallel-dday/approve','/parallel-dday/export',
  '/dday/plan','/dday/start','/dday/open','/dday/candidate','/dday/sam-review','/dday/sam-remask','/dday/sam-budget','/dday/sam-foreground','/dday/adjust','/dday/decide','/dday/replan','/dday/reuse','/dday/delete-candidate','/dday/undo-cut','/dday/export','/dive/psd-import','/dive/psd-export','/dive/psd-plan','/dive/psd-analyze',
  '/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare','/dive/sheet-recover','/diagnostic/client-error',
 ])
