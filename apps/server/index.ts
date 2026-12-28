@@ -15,7 +15,7 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
 import {parallelOpen,parallelStart,parallelResume,parallelRepair,parallelApprove,parallelExport,parallelImage,ForegroundReviewError} from './parallel-dday.ts'
-import {DdayPlanError,planDday,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,reuseDday,deleteDdayCandidate,undoDdayCut,exportDday,ddayImage} from './dday.ts'
+import {DdayPlanError,planDday,remaskSamday,extendSamday,approveSamdayForeground,reviewSamdayFinal,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,reuseDday,deleteDdayCandidate,undoDdayCut,exportDday,ddayImage} from './dday.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
@@ -196,10 +196,10 @@ const server = http.createServer(async (req, res) => {
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
     if (route === '/dive/engines') return send(await listSegmentationEngines())
-    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/candidate','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
+    if (['/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/start','/dday/candidate','/dday/sam-remask','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
-      const modelRequest=['/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
+      const modelRequest=!(route==='/dday/candidate'&&input?.samStage==='local-cut')&&['/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
@@ -215,7 +215,10 @@ const server = http.createServer(async (req, res) => {
         if(route==='/parallel-dday/start')return send(await parallelStart(p,input,signal))
         if(route==='/parallel-dday/resume')return send(await parallelResume(p,input,signal))
         if(route==='/parallel-dday/repair')return send(await parallelRepair(p,input,signal))
+        if(route==='/dday/start')return send(await startDday(p,input,signal))
         if(route==='/dday/plan')return send(await planDday(p,input,signal))
+        if(route==='/dday/sam-review')return send(await reviewSamdayFinal(p,input,signal))
+        if(route==='/dday/sam-remask')return send(await remaskSamday(p,input,signal))
         if(route==='/dday/candidate')return send(await candidateDday(p,input,signal))
         if (route === '/dive/analyze') return send(await analyzeDive(p,input,signal))
         if (route === '/dive/psd-analyze') return send(await analyzePsdRig(p,input,signal))
@@ -268,8 +271,9 @@ const server = http.createServer(async (req, res) => {
     check({ ...p, revision: input.revision })
     if(route==='/parallel-dday/open')return send(await parallelOpen(p,input))
     if(route==='/parallel-dday/approve')return send(await parallelApprove(p,input))
+    if(route==='/dday/sam-budget')return send(await extendSamday(p,input))
     if(route==='/dday/open')return send(await openDday(p,input))
-    if(route==='/dday/start')return send(await startDday(p,input))
+    if(route==='/dday/sam-foreground')return send(await approveSamdayForeground(p,input))
     if(route==='/dday/adjust')return send(await adjustDday(p,input))
     if(route==='/dday/reuse')return send(await reuseDday(p,input))
     if(route==='/dday/delete-candidate')return send(await deleteDdayCandidate(p,input))

@@ -19,7 +19,7 @@ const phases = [
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
- 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-cpu-align','parallel-dday-plan','parallel-dday-source-anchors','parallel-dday-sheet-prepare','parallel-dday-bake','parallel-dday-original-reuse','parallel-dday-source-surface','eco-plan-coverage','eco-source-assembly','eco-ownership','eco-seed','parallel-dday-review','rig-prepare','motion-plan','motion-review','motion-variant','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
+ 'dday-checkpoint','dday-candidate','samday-plan','samday-sam-cut','samday-imagegen','samday-sam-mask','samday-budget','samday-review','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-cpu-align','parallel-dday-plan','parallel-dday-source-anchors','parallel-dday-sheet-prepare','parallel-dday-bake','parallel-dday-original-reuse','parallel-dday-source-surface','eco-plan-coverage','eco-source-assembly','eco-ownership','eco-seed','parallel-dday-review','rig-prepare','motion-plan','motion-review','motion-variant','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
 export type LogPhase = typeof phases[number]
@@ -32,7 +32,7 @@ const routes = new Set([
  '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
  '/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/parallel-dday/open','/parallel-dday/approve','/parallel-dday/export',
- '/dday/plan','/dday/start','/dday/open','/dday/candidate','/dday/adjust','/dday/decide','/dday/replan','/dday/reuse','/dday/delete-candidate','/dday/undo-cut','/dday/export','/dive/psd-import','/dive/psd-export','/dive/psd-plan','/dive/psd-analyze',
+ '/dday/plan','/dday/start','/dday/open','/dday/candidate','/dday/sam-review','/dday/sam-remask','/dday/sam-budget','/dday/sam-foreground','/dday/adjust','/dday/decide','/dday/replan','/dday/reuse','/dday/delete-candidate','/dday/undo-cut','/dday/export','/dive/psd-import','/dive/psd-export','/dive/psd-plan','/dive/psd-analyze',
  '/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare','/dive/sheet-recover','/diagnostic/client-error',
 ])
 const previewRoutes = ['/parallel-dday-image/','/dday-image/','/assets/','/image/','/part/','/draft/','/dive-part/','/dive-composite/','/dive-foreground/','/dive-anchor-map/','/dive-see-depth/','/dive-sheet-preview/','/dive-repair-preview/','/dive-rig-preview/','/dive-rig-image/'] as const
@@ -56,7 +56,7 @@ const allowedStats = [
  'width','height','bytes','inputBytes','outputBytes','sourceWidth','sourceHeight','sheetWidth','sheetHeight',
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
  'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','sourceEligible','sourceEdges','matches','inliers','assignedPixels',
- 'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent',
+ 'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent','imageCallsUsed','imageCallsCap','maskClosed','samScore','coverage',
  'normalizedDigits','jsonOffset','partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate','anchors','registrationBefore','registrationAfter','registrationDxAbs','registrationDyAbs','registrationDxNegative','registrationDyNegative',
 ] as const
 type StatsKey=typeof allowedStats[number]

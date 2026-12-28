@@ -429,9 +429,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     if(editorBusy()){deadline=Date.now()+900_000;setHighlight(undefined);progress('running','DDAY · 현재 레이어 처리 중');await wait(100);continue}
     if(queue.current.length){await drainCorrections(signal,{stage:'dday-review',description:'DDAY 실제 레이어 검수',error:currentError()});deadline=Date.now()+900_000}
     const w=document.querySelector('.dive-workshop[data-agent-dday="on"]')!,phase=w.getAttribute('data-agent-dday-phase'),candidate=w.getAttribute('data-agent-dday-candidate')==='yes'
-    const parallel=w.getAttribute('data-agent-dday-parallel')==='on'
+    const parallel=w.getAttribute('data-agent-dday-parallel')==='on',samday=w.getAttribute('data-agent-samday')==='on'
     const id:ActionTarget=parallel?(phase==='review'?'dday-approve':phase==='done'?'dday-attach':'dday-plan'):phase==='start'?'dday-plan':phase==='plan'?'dday-start':phase==='done'?'dday-attach':candidate?'dday-approve':target('dday-final')?'dday-final':'dday-generate'
-    const description=parallel?(phase==='review'?'병렬 DDAY 최종 파츠 검수 · 승인 또는 지정 파츠 재복원':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':'병렬 DDAY 일괄 분절·복원 시작 승인'):phase==='start'?'DDAY 움직임·가림 기준 의미 파츠 순서 분석 승인':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':'다음 한 레이어 ImageGen 요청 승인'
+    const description=parallel?(phase==='review'?'병렬 DDAY 최종 파츠 검수 · 승인 또는 지정 파츠 재복원':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':'병렬 DDAY 일괄 분절·복원 시작 승인'):phase==='start'?'DDAY 움직임·가림 기준 의미 파츠 순서 분석 승인':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':samday?'다음 순차 단계 승인 · SAM 분절 또는 ImageGen 복원':'다음 한 레이어 ImageGen 요청 승인'
     if(id!==last){last=id;deadline=Date.now()+900_000;append({role:'agent',text:description});setOpen(false)}
     if(target(id))setHighlight(id)
     progress('waiting',currentError()?'막힘 · '+currentError()+' · 후보/계획 직접 수정 또는 다시 요청':description)
@@ -446,15 +446,15 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요. 기존 리깅은 자동으로 교체하지 않습니다.')
   if(!x.activeProvider?.ready||x.activeProvider.capabilities.imageInput!=='ready')throw Error('이미지 분석을 지원하는 대화 제공자가 필요합니다.')
   if(step.method==='restored_sheet'&&!restoredSheet)throw Error('이 작업실에는 독립 복원 시트 기능이 없습니다.')
-  if(step.method==='layerd'||step.method==='dday'){
+  if(step.method==='layerd'||step.method==='dday'||step.method==='eco'||step.method==='samday'){
    const codex=x.providerInfo?.providers.find(p=>p.id==='codex'),image=x.providerInfo?.imageProviders.find(p=>p.id==='codex')
-   if(x.provider!=='codex'||!codex?.ready||codex.capabilities.imageInput!=='ready'||!image?.ready||image.capabilities.referenceImageEdit!=='ready')throw Error('Codex CLI 로그인 및 이미지 편집 기능을 확인해 주세요. 로컬 분절 모델은 필요하지 않습니다.')
+   if(x.provider!=='codex'||!codex?.ready||codex.capabilities.imageInput!=='ready'||!image?.ready||image.capabilities.referenceImageEdit!=='ready')throw Error('Codex CLI 로그인 및 이미지 편집 기능을 확인해 주세요. SAMDAY는 로컬 SAM도 필요합니다.')
   }
   const canGenerateSheet=x.imageProvider!=='manual'&&!!x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'
   await navigate(2,signal,l.id)
   latest.current.setDiveIntent({layerId:l.id,brief:step.brief,method:step.method})
   await waitUntil(signal,workshop)
-  if(step.method==='dday'){
+  if(step.method==='dday'||step.method==='eco'||step.method==='samday'){
    await ddayWorkflow(signal)
   }else if(step.method==='restored_sheet'){
    await autoClick(signal,'sheet-start',()=>sheetState('sheet-ready'),'복원 파트 시트 제작 시작')
@@ -478,7 +478,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
    await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')
   }
-  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam'||step.method==='layerd'||step.method==='dday')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
+  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam'||step.method==='layerd'||step.method==='dday'||step.method==='eco'||step.method==='samday')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
   else await autoClick(signal,'rig-build',()=>rigState('rig')||!!target('rig-approve'),'OpenBone 뼈대 및 움직임 프리뷰 생성 중')
   const oldIds=new Set(latest.current.data.current.layers.map(v=>v.id))
   await uiGate(signal,'rig-approve','리깅 프리뷰 검토 및 프로젝트 등록 승인',()=>!workshop()&&latest.current.data.current.layers.some(v=>!oldIds.has(v.id)&&v.boneRig&&v.id===latest.current.selected),'workshop')

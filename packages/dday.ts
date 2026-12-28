@@ -3,6 +3,7 @@ import {compositeParts,decompositionRoles,measureDecomposition,semanticPlan,type
 
 export const DDAY_MAX_PARTS=64
 const unit=z.number().min(0).max(1)
+const samHint=z.tuple([unit,unit,z.union([z.literal(0),z.literal(1)])])
 const fractionRange=z.tuple([unit,unit]).refine(([a,b])=>a<=b,'Invalid fraction range')
 export const ddayTarget=z.strictObject({
  id:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).refine(v=>!v.startsWith('dday_')&&v!=='base'),
@@ -11,10 +12,10 @@ export const ddayTarget=z.strictObject({
  region:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid region'),
  // ECO: full region is separate from what the source actually shows.
  visibleRegion:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid visible region').optional(),
- description:z.string().max(240).optional(),excludes:z.string().max(240).optional(),
+ samPoints:z.array(samHint).max(16).optional(),needsRestore:z.boolean().optional(),description:z.string().max(240).optional(),excludes:z.string().max(240).optional(),
  occludedBy:z.array(z.string()).max(63).optional(),
  visibleArea:fractionRange.optional(),hiddenFraction:fractionRange.optional(),
- revealTarget:z.strictObject({name:z.string().trim().min(1).max(80),region:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid reveal region')}).optional(),
+ revealTarget:z.strictObject({name:z.string().trim().min(1).max(80),samPoints:z.array(samHint).max(16).optional(),region:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid reveal region')}).optional(),
  contextRegion:z.tuple([unit,unit,unit,unit]).refine(([x,y,r,b])=>r>x&&b>y,'Invalid context region').optional(),
 })
 export const ddayMode=z.enum(['strict','quality'])
