@@ -4,6 +4,8 @@ import { randomUUID } from 'node:crypto'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { performance } from 'node:perf_hooks'
 import { AssemblyInputError } from '../../packages/assembly.ts'
+import { decompositionRoles } from '../../packages/decomposition.ts'
+const partRoles=new Set<string>(decompositionRoles)
 import { root, resolveStorageRoot, Problem } from './storage.ts'
 
 /**
@@ -17,7 +19,7 @@ const phases = [
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
- 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-cpu-align','parallel-dday-plan','parallel-dday-source-anchors','parallel-dday-sheet-prepare','parallel-dday-bake','parallel-dday-original-reuse','parallel-dday-source-surface','parallel-dday-review','rig-prepare','motion-plan','motion-review','motion-variant','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
+ 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-cpu-align','parallel-dday-plan','parallel-dday-source-anchors','parallel-dday-sheet-prepare','parallel-dday-bake','parallel-dday-original-reuse','parallel-dday-source-surface','eco-plan-coverage','eco-source-assembly','eco-ownership','eco-seed','parallel-dday-review','rig-prepare','motion-plan','motion-review','motion-variant','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
 export type LogPhase = typeof phases[number]
@@ -39,7 +41,7 @@ const reasons = new Set([
  'invalid-input','invalid-image','no-alpha','opaque-output','alpha-halo','alpha-empty','alpha-fringe',
  'sheet-connected','component-count','components-empty','component-assignment','invalid-plan','invalid-hierarchy','empty-mask',
  'invalid-rig','validation-failed','revision-mismatch','expired','provider-unavailable','provider-timeout','provider-refused',
- 'provider-quota','provider-format','studio-render','dive-render','storage-unavailable','budget-exceeded','cancelled','unsupported','unknown',
+ 'provider-quota','provider-format','eco-missing-candidate','eco-empty-layer','eco-hidden-support-uncertain','eco-partial-overlap-uncertain','eco-hidden-outside-support','eco-outside-source-silhouette','eco-hidden-area-excess','eco-ownership-uncertain','eco-exposure-seam-gap','eco-seed-weak','eco-seed-unconfirmed','studio-render','dive-render','storage-unavailable','budget-exceeded','cancelled','unsupported','unknown',
 ])
 const planFields=new Set(['parts','id','name','role','side','parentId','zOrder','points','holes','pivot','joint','occludedBy','repairPoints','repairHoles','confidence','unknown'])
 const knownErrorNames = new Set(['Error','Problem','AssemblyInputError','ZodError','TypeError','SyntaxError','ReferenceError','RangeError','AbortError','TimeoutError','AggregateError'])
@@ -63,6 +65,7 @@ export type LogDetails = {
  error?: unknown
  reason?: unknown
  field?: unknown
+ partRole?: unknown
  outcome?: unknown
  stats?: Partial<Record<StatsKey,number>>
 }
@@ -205,11 +208,11 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
    const failure=!!error||outcome==='error'||outcome==='cancelled'||safePhase==='server-error'||safePhase==='request-error'||safePhase==='provider-error'||safePhase==='cancelled'
    if(level==='errors'&&!failure)return
    if(state&&level==='normal'&&!failure&&(state.method!=='POST'||state.route==='/parallel-dday/open'&&['request-start','request-end'].includes(safePhase)))return
-   const provider=safeChoice(detail.provider,providers),stats=safeStats(detail.stats),reason=safeChoice(detail.reason,reasons),field=safeChoice(detail.field,planFields)
+   const provider=safeChoice(detail.provider,providers),stats=safeStats(detail.stats),reason=safeChoice(detail.reason,reasons),field=safeChoice(detail.field,planFields),partRole=safeChoice(detail.partRole,partRoles)
    append({
     ts:new Date().toISOString(),
     ...(state?{request:state.id,method:state.method,route:state.route}:{route:'system'}),
-    phase:safePhase,...(outcome?{outcome}:{}),...(provider?{provider}:{}),...(reason?{reason}:{}),...(field?{field}:{}),...(error?{error}:{}),...(stats?{stats}:{}),
+    phase:safePhase,...(outcome?{outcome}:{}),...(provider?{provider}:{}),...(reason?{reason}:{}),...(field?{field}:{}),...(partRole?{partRole}:{}),...(error?{error}:{}),...(stats?{stats}:{}),
    })
   }catch{/* diagnostics cannot affect an application operation */}
  }

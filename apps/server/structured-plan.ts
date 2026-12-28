@@ -37,12 +37,13 @@ export function anchorOrderOutputSchema(ids:string[]){
 
 // DDAY order analysis is intentionally compact for full illustrations.
 // Nullable optionals avoid unsupported tuple prefixItems / optional required keys.
-export function ddayOrderOutputSchema(maxParts:number){
+export function ddayOrderOutputSchema(maxParts:number,sourceFirst=false){
  const region=array(number,4,4)
  return object({parts:array(object({
   id:{type:'string'},name:{type:'string'},role:{type:'string',enum:[...decompositionRoles]},
   side:{type:'string',enum:['left','right','center']},region,
   contextRegion:{anyOf:[{type:'null'},region]},
   revealTarget:{anyOf:[{type:'null'},object({name:{type:'string'},region})]},
+  ...(sourceFirst?{visibleRegion:{anyOf:[{type:'null'},region]},description:{type:'string'},excludes:{type:'string'},occludedBy:array({type:'string'},0,63),visibleArea:{anyOf:[{type:'null'},array(number,2,2)]},hiddenFraction:{anyOf:[{type:'null'},array(number,2,2)]}}:{}),
  }),2,maxParts)})
 }

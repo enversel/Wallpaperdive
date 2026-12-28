@@ -177,3 +177,11 @@ test('normal mode omits successful DDAY progress polls, preserves failed polls a
  const debug=createDiagnostics(r,{level:'debug',warn:false}),p=debug.beginDiagnosticRequest('POST','/parallel-dday/open');debug.endDiagnosticRequest(p,200)
  assert.equal(rows(r).filter(x=>x.request===p.id).length,2)
 })
+
+test('ECO diagnostic role and reason are closed vocabulary, no arbitrary names',t=>{
+ const r=fixture(t),d=createDiagnostics(r,{warn:false})
+ d.logEvent('eco-source-assembly',{outcome:'warning',partRole:'tail',reason:'eco-hidden-area-excess',stats:{partIndex:4,sourcePixels:21,repairPixels:43}})
+ d.logEvent('eco-seed',{outcome:'warning',partRole:'private name',reason:'private reason',stats:{partIndex:2}})
+ assert.equal(rows(r)[0].partRole,'tail');assert.equal(rows(r)[0].reason,'eco-hidden-area-excess')
+ assert.equal(rows(r)[1].partRole,undefined);assert.equal(rows(r)[1].reason,undefined)
+})
