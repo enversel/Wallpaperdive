@@ -5,7 +5,7 @@ import { z } from 'zod'
 export const OPENBONE_VERSION = '0.6.0' as const
 export const RIG_MAX_DIMENSION = 4096
 export const RIG_MAX_PIXELS = 24_000_000
-import {RIG_MAX_PARTS,RIG_MAX_BONES} from './rig-limits.ts'
+import {RIG_MAX_PARTS,RIG_MAX_BONES,RIG_MAX_IMAGES} from './rig-limits.ts'
 export {RIG_MAX_PARTS} from './rig-limits.ts'
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).refine(s => !['__proto__','prototype','constructor'].includes(s))
 const name = z.string().min(1).max(100)
@@ -27,7 +27,10 @@ const skin = z.strictObject({id:identifier,name,attachments:z.record(identifier,
 const bezier = z.tuple([unit,num,unit,num])
 const curve = z.union([z.enum(['linear','stepped']),bezier])
 const key = z.strictObject({time:z.number().min(0).max(12),value:num,curve:curve.optional()})
-const timeline = z.strictObject({target:z.literal('bone'),id:identifier,property:z.enum(['x','y','rotation','scaleX','scaleY']),keys:z.array(key).min(1).max(128)})
+const boneTimeline = z.strictObject({target:z.literal('bone'),id:identifier,property:z.enum(['x','y','rotation','scaleX','scaleY']),keys:z.array(key).min(1).max(128)})
+const slotTimeline=z.strictObject({target:z.literal('slot'),id:identifier,property:z.literal('attachment'),keys:z.array(z.strictObject({time:z.number().min(0).max(12),value:identifier,curve:z.literal('stepped')})).min(1).max(128)})
+const orderTimeline=z.strictObject({target:z.literal('drawOrder'),id:z.literal('skeleton'),property:z.literal('order'),keys:z.array(z.strictObject({time:z.number().min(0).max(12),value:z.array(identifier).min(1).max(RIG_MAX_PARTS),curve:z.literal('stepped')})).min(1).max(128)})
+const timeline=z.discriminatedUnion('target',[boneTimeline,slotTimeline,orderTimeline])
 const animation = z.strictObject({id:identifier,name,duration:z.number().min(.1).max(12),events:none,timelines:z.array(timeline).max(256)})
 const input = z.strictObject({id:identifier,name,type:z.enum(['bool','trigger']),default:z.boolean()})
 const state = z.strictObject({id:identifier,name,type:z.literal('animation'),animation:identifier,loop:z.boolean(),speed:z.number().min(.1).max(2),x:num,y:num,onComplete:identifier.nullable().optional()})
@@ -35,7 +38,7 @@ const transition = z.strictObject({id:identifier,from:identifier,to:identifier,c
 const machine = z.strictObject({id:identifier,name,inputs:z.array(input).min(2).max(10),bindings:none,layers:z.array(z.strictObject({id:identifier,name,entry:identifier,states:z.array(state).min(1).max(12),transitions:z.array(transition).max(32),blend:z.literal('add').optional()})).min(1).max(2),listeners:z.array(z.strictObject({id:identifier,name,slot:identifier,event:z.enum(['enter','exit','click']),actions:z.array(z.discriminatedUnion('type',[z.strictObject({type:z.literal('setInput'),input:identifier,value:z.boolean()}),z.strictObject({type:z.literal('fireTrigger'),input:identifier})])).length(1)})).max(3),scripts:none})
 const documentSchema = z.strictObject({
   format:z.literal('openbone'),version:z.literal(1),name,width:dim,height:dim,originX:num,originY:num,background:z.null(),fps:z.literal(30),textureFilter:z.enum(['linear','nearest']).optional(),
-  images:z.array(z.strictObject({id:identifier,name,src:hash,width:dim,height:dim})).min(1).max(RIG_MAX_PARTS),
+  images:z.array(z.strictObject({id:identifier,name,src:hash,width:dim,height:dim})).min(1).max(RIG_MAX_IMAGES),
   skeleton:z.strictObject({bones:z.array(bone).min(2).max(RIG_MAX_BONES),slots:z.array(slot).min(1).max(RIG_MAX_PARTS),skins:z.array(skin).length(1),ik:none,transform:none,path:none,physics:none}),
   events:none,animations:z.array(animation).min(1).max(12),stateMachines:z.array(machine).length(1),scripts:none
 })
@@ -50,10 +53,19 @@ export function validateRigDocument(document:unknown,assetIds:readonly string[])
   const allIds=[...d.images,...d.skeleton.bones,...d.skeleton.slots,...d.animations,...d.stateMachines,...d.skeleton.skins]
   if(!unique(allIds)||d.skeleton.bones.filter(b=>b.parent===null).length!==1||d.skeleton.bones.some(b=>b.parent===b.id)) throw Error('리깅 ID/계층 오류')
   const skin=d.skeleton.skins[0]
-  let vertices=0,triangles=0
+  let vertices=0,triangles=0,variants=0
   for(const [sid,atts] of Object.entries(skin.attachments)){
-    if(!slots.has(sid)||Object.keys(atts).length!==1)throw Error('리깅 슬롯 연결 오류')
+    if(!slots.has(sid)||Object.keys(atts).length<1||Object.keys(atts).length>5)throw Error('리깅 슬롯 연결 오류')
+    variants+=Object.keys(atts).length-1
+    const setup=atts[d.skeleton.slots.find(s=>s.id===sid)!.attachment??'']
     for(const [key,a] of Object.entries(atts)){
+      if(setup&&a!==setup){
+        if(a.type==='boundingBox'||setup.type==='boundingBox'||a.type!==setup.type)throw Error('파츠 교체 기하 형식 오류')
+        const {name:_,image:__,...geometry}=a,{name:___,image:____,...original}=setup
+        if(JSON.stringify(geometry)!==JSON.stringify(original))throw Error('파츠 교체는 승인된 원본 기하를 유지해야 합니다')
+        const ia=d.images.find(i=>i.id===a.image),ib=d.images.find(i=>i.id===setup.image)
+        if(!ia||!ib||ia.width!==ib.width||ia.height!==ib.height)throw Error('파츠 교체 해상도 오류')
+      }
       if(a.name!==key) throw Error('리깅 attachment 이름 오류')
       if(a.type==='boundingBox')throw Error('리깅 입력 영역은 호스트에서 처리합니다')
       if(!images.has(a.image))throw Error('리깅 이미지 누락')
@@ -65,9 +77,17 @@ export function validateRigDocument(document:unknown,assetIds:readonly string[])
       }
     }
   }
-  if(vertices>12000||triangles>20000||d.skeleton.slots.some(s=>!bones.has(s.bone)||!s.attachment||!skin.attachments[s.id]?.[s.attachment]))throw Error('리깅 예산/슬롯 오류')
-  for(const a of d.animations)for(const t of a.timelines){
-    if(!bones.has(t.id)||t.keys.some((k,i)=>k.time>a.duration||(i>0&&k.time<=t.keys[i-1].time)||((t.property==='scaleX'||t.property==='scaleY')&&(k.value<.01||k.value>4))))throw Error('애니메이션 타임라인 오류')
+  if(variants>16||vertices>12000||triangles>20000||d.skeleton.slots.some(s=>!bones.has(s.bone)||!s.attachment||!skin.attachments[s.id]?.[s.attachment]))throw Error('리깅 예산/슬롯 오류')
+  for(const a of d.animations){
+    const seen=new Set<string>()
+    for(const t of a.timelines){
+      const k=t.target+':'+t.id+':'+t.property
+      if(seen.has(k)||t.keys.some((k,i)=>k.time>a.duration||(i>0&&k.time<=t.keys[i-1].time)))throw Error('애니메이션 타임라인 오류')
+      seen.add(k)
+      if(t.target==='bone'&&(!bones.has(t.id)||t.keys.some(k=>(t.property==='scaleX'||t.property==='scaleY')&&(k.value<.01||k.value>4))))throw Error('뼈대 타임라인 오류')
+      if(t.target==='slot'&&(!slots.has(t.id)||t.keys.some(k=>!skin.attachments[t.id]?.[k.value])))throw Error('파츠 교체 타임라인 오류')
+      if(t.target==='drawOrder'&&t.keys.some(k=>k.value.length!==slots.size||new Set(k.value).size!==slots.size||k.value.some(s=>!slots.has(s))))throw Error('가림 순서 타임라인 오류')
+    }
   }
   const sm=d.stateMachines[0]
   if(sm.name!=='Character'||!unique(sm.inputs)||sm.inputs.find(i=>i.name==='hovered')?.type!=='bool'||sm.inputs.find(i=>i.name==='interact')?.type!=='trigger')throw Error('상태 머신 입력 오류')

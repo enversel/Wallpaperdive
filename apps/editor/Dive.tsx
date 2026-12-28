@@ -6,6 +6,7 @@ import {normalizeJsonDigits} from '../../packages/json-digits'
 import {registerSamIntervention} from './sam-intervention'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits'
 import {parseAnchoredVisible,parseAnchoredOcclusion,mergeAnchoredOcclusion,anchorPartColor,type AnchoredOcclusion} from '../../packages/anchored'
+import type {MotionQA} from '../server/motion-review'
 import type {AssemblyReview} from '../../packages/assembly-review'
 import type {AssemblyPlan} from '../../packages/assembly'
 import {JobElapsed} from './JobElapsed'
@@ -438,22 +439,24 @@ export function BoneControls({s,l}:{s:Studio,l:Layer}){
 }
 export function RigMotions({s,l}:{s:Studio,l:Layer}){
  const rig=l.boneRig,[choice,choose]=useState(''),[newName,setNewName]=useState(''),[duration,setDuration]=useState(2)
- const [requestText,setRequestText]=useState(''),[working,setWorking]=useState(false)
+ const [requestText,setRequestText]=useState(''),[working,setWorking]=useState(false),[visualReview,setVisualReview]=useState(false),[hybrid,setHybrid]=useState(false)
  const [manualBone,chooseManualBone]=useState(''),[manualProperty,chooseManualProperty]=useState<ClipProperty>('rotation'),[keyTime,setKeyTime]=useState(0),[keyValue,setKeyValue]=useState<number|undefined>()
- const [proposal,setProposal]=useState<{base:BoneRig;baseProject:Project;document:Record<string,unknown>;original:string;preview:string;proposal:unknown;time:number}>()
+ const [proposal,setProposal]=useState<{base:BoneRig;baseProject:Project;document:Record<string,unknown>;original:string;preview:string;proposal:unknown;time:number;beforeSheet?:string;afterSheet?:string;qa?:MotionQA;assetIds:string[];assets:Asset[]}>()
  if(!rig)return null
  let doc:ReturnType<typeof validateRigDocument>;try{doc=validateRigDocument(rig.document,rig.assetIds)}catch{return <p className="warn">리깅 형식을 다시 확인하세요.</p>}
  const clip=doc.animations.find(a=>a.id===choice)??doc.animations.find(a=>a.name==='Idle')??doc.animations[0]
  const manual=doc.skeleton.bones.find(b=>b.id===manualBone)??doc.skeleton.bones[0]
  const textReady=!!s.activeProvider?.ready&&s.activeProvider.capabilities.text==='ready'&&s.provider!=='mock'&&s.provider!=='manual'
  const limit=doc.animations.filter(isCustomClip).length>=MAX_CUSTOM_CLIPS
+ const canVisual=s.activeProvider?.capabilities.imageInput==='ready',canHybrid=(s.imageProvider==='codex'||s.imageProvider==='api')&&s.activeImageProvider?.ready&&s.activeImageProvider.capabilities.referenceImageEdit==='ready'
  function add(){try{const result=createRigClip(rig!.document,rig!.assetIds,newName,duration);s.edit({boneRig:{...rig!,document:result.document as unknown as Record<string,unknown>}},l.id);choose(result.id);setNewName('');setProposal(undefined)}catch(e){s.report(e)}}
  function remove(){if(!isCustomClip(clip)||!confirm('이 애니메이션과 연결된 클릭 영역을 삭제할까요? 실행 취소로 복구할 수 있습니다.'))return;try{const document=deleteRigClip(rig!.document,rig!.assetIds,clip.id);s.edit({boneRig:{...rig!,document:document as unknown as Record<string,unknown>},rigClickRegions:l.rigClickRegions?.filter(r=>r.animation!==clip.id)},l.id);choose('');setProposal(undefined)}catch(e){s.report(e)}}
  async function propose(){
   if(!textReady||!requestText.trim()||!rig||working||l.locked)return
-  if(!confirm(s.provider+'에 현재 뼈대와 선택한 모션 타임라인 및 요청 문구를 전송합니다. 그림 파일은 전송하지 않습니다.'))return
+  const visual=!!(visualReview&&canVisual),image=hybrid&&canHybrid?{provider:s.imageProvider,model:s.imageModel,effort:s.imageEffort}:undefined
+  if(!confirm(s.provider+'에 뼈대·타임라인·요청 문구를 전송합니다.'+(visual?' 실제 렌더 검수 시트도 전송합니다.':'')+(image?' '+image.provider+'에 필요한 파츠와 전체 자세 참조를 전송해 이미지 생성할 수 있습니다. 계정 사용량/별도 API 비용이 발생할 수 있습니다.':'')+(!visual&&!image?' 그림 파일은 전송하지 않습니다.':'')))return
   setWorking(true);setProposal(undefined);const baseProject=s.data.current
-  try{const result=await api('dive/rig-edit',{...(await s.flush()),layer:l.id,provider:s.provider,model:s.model,effort:s.effort,animation:clip.id,prompt:requestText,confirmed:true});validateRigDocument(result.document,rig.assetIds);setProposal({base:rig,baseProject,...result})}catch(e){s.report(e)}finally{setWorking(false)}
+  try{const result=await api('dive/rig-edit',{...(await s.flush()),layer:l.id,provider:s.provider,model:s.model,effort:s.effort,animation:clip.id,prompt:requestText,confirmed:true,visual,hybrid:image});validateRigDocument(result.document,result.assetIds??rig.assetIds);setProposal({base:rig,baseProject,...result})}catch(e){s.report(e)}finally{setWorking(false)}
  }
  function previewClip(){if(!s.renderer.current?.testRigClip(l.id,clip.id))s.report(Error('캐릭터 레이어를 활성화하고 재생 상태에서 현재 반응이 끝난 후 다시 시도하세요.'))}
  return <>
@@ -473,10 +476,13 @@ export function RigMotions({s,l}:{s:Studio,l:Layer}){
    <button className="outline wide" disabled={l.locked||working} onClick={()=>{try{const document=setRigClipKey(rig.document,rig.assetIds,clip.id,manual.id,manualProperty,keyTime,keyValue??manual[manualProperty]);s.edit({boneRig:{...rig,document:document as unknown as Record<string,unknown>}},l.id);setProposal(undefined)}catch(e){s.report(e)}}}>키프레임 추가·갱신</button>
    <p>동일 시간 키는 교체됩니다. 다른 애니메이션이나 기본 자세를 바꾸지 않습니다.</p>
   </details>
-  <h4>AI OpenBone 모션 수정</h4><p>{s.provider} · 선택한 애니메이션의 키프레임만 바꿉니다.</p>
+  <h4>AI OpenBone 모션 수정</h4><p>{s.provider} · MotionPlan, IK, 표정/가림 및 실제 렌더 검수. 선택한 애니메이션만 편집합니다.</p>
+  <Check text="실제 렌더 시트 AI 비전 검수 (이미지 전송)" value={visualReview&&!!canVisual} set={v=>setVisualReview(!!canVisual&&v)}/>
+  <Check text="ImageGen 혼합 제작 (새 표정/파츠 그림, 이미지 전송)" value={hybrid&&!!canHybrid} set={v=>setHybrid(!!canHybrid&&v)}/>
+  {!canHybrid&&<p>혼합 제작에는 투명 PNG를 지원하는 Codex 또는 OpenAI 이미지 연결이 필요합니다.</p>}
   <textarea aria-label="OpenBone 모션 요청" maxLength={4000} value={requestText} onChange={e=>setRequestText(e.target.value)} placeholder="예: 양팔을 올려 만세하고 기본 자세로 돌아오기"/>
   <button className="outline wide" disabled={!textReady||working||!requestText.trim()||l.locked} onClick={propose}>{working?'AI 모션 계산 중':'AI 뼈대·키프레임 제안'}</button>
-  {proposal&&<div className="result"><p>{clip.name} · {proposal.time.toFixed(2)}초 동일 프레임 비교</p><div className="pair"><img alt="기존 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.original}/><img alt="수정 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.preview}/></div><details><summary>OpenBone 명령</summary><code>{JSON.stringify(proposal.proposal,null,2)}</code></details><button className="primary" disabled={proposal.base!==rig||proposal.baseProject!==s.data.current||l.locked} onClick={()=>{s.edit({boneRig:{...rig,document:proposal.document}},l.id);setProposal(undefined)}}>모션 수정 승인</button><button onClick={()=>setProposal(undefined)}>거절</button></div>}
+  {proposal&&<div className="result"><p>{clip.name} · {proposal.time.toFixed(2)}초 동일 프레임 비교</p><div className="pair"><img alt="기존 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.original}/><img alt="수정 포즈" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.preview}/></div>{proposal.afterSheet&&<details open><summary>실제 모션 렌더 시트</summary><p>기존 / 새 모션 (같은 시간 기준)</p><div className="pair"><img alt="기존 렌더 시트" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.beforeSheet}/><img alt="새 모션 렌더 시트" style={{maxWidth:'100%'}} src={'data:image/png;base64,'+proposal.afterSheet}/></div></details>}{proposal.qa&&<><p>{proposal.qa.times.length}개 검수 프레임 · 시작/끝 차이 {(proposal.qa.seam*100).toFixed(2)}% · 변경량 {(proposal.qa.maxChange*100).toFixed(2)}%</p>{proposal.qa.ik.map(r=><p key={r.end}>IK {r.end} · 목표 오차 {r.maxError.toFixed(2)}px · 접지 오차 {r.maxPlantError.toFixed(2)}px</p>)}{[...proposal.qa.warnings,...(proposal.qa.visual?.findings??[])].map((w,i)=><p className="warn" key={i}>{w}</p>)}{proposal.qa.visual&&<p>비전 검수: {proposal.qa.visual.status}</p>}</>}<details><summary>MotionPlan / OpenBone 명령</summary><code>{JSON.stringify(proposal.proposal,null,2)}</code></details><button className="primary" disabled={proposal.base!==rig||proposal.baseProject!==s.data.current||l.locked} onClick={()=>{try{if((proposal.qa?.warnings.length||proposal.qa?.visual?.status==='warn')&&!confirm('검수 경고가 있습니다. 결과를 확인했고 그대로 진행할까요?'))return;const base=s.data.current,assets=[...new Map([...base.assets,...(proposal.assets??[])].map(a=>[a.id,a])).values()];s.commit(project.parse({...base,assets,layers:base.layers.map(v=>v.id===l.id?{...v,boneRig:{...rig,assetIds:proposal.assetIds??rig.assetIds,document:proposal.document}}:v)}));setProposal(undefined)}catch(e){s.report(e)}}}>모션 수정 승인</button><button onClick={()=>setProposal(undefined)}>거절</button></div>}
  </>
 }
 export function RigClickRegions({s,l}:{s:Studio,l:Layer}){

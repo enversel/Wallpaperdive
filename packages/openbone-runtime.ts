@@ -4,7 +4,7 @@ import type { OpenBoneDocument } from '@openbone/core'
 import { OpenBoneInstance } from '@openbone/runtime'
 import { CanvasRenderer } from '@openbone/render-canvas'
 import { WebGLRenderer } from '@openbone/render-webgl'
-import {RIG_MAX_PARTS} from './rig-limits.ts'
+import {RIG_MAX_IMAGES} from './rig-limits.ts'
 import { validateRigDocument } from './openbone-contract'
 import {clipTrigger,playableClips} from './rig-clips'
 export {validateRigDocument,OPENBONE_VERSION} from './openbone-contract'
@@ -45,7 +45,7 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
  // Asset allowlist is also validated by storage; here use reference hashes in the verified
  // document, then ask host resolver for those only. Validation before any image decode.
  const candidate=document as {images?:unknown}
- if(!candidate||!Array.isArray(candidate.images)||candidate.images.length>RIG_MAX_PARTS)throw Error('리깅 문서 오류')
+ if(!candidate||!Array.isArray(candidate.images)||candidate.images.length>RIG_MAX_IMAGES)throw Error('리깅 문서 오류')
  const assetIds=candidate.images.map(v=>(v as {src?:string})?.src??'')
  const doc=validateRigDocument(document,assetIds)
  const entries=await Promise.all(doc.images.map(async a=>{

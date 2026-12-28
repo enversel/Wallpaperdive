@@ -63,7 +63,7 @@ function graphOrder<T extends {id:string;parentId:string|null}>(parts:T[]){
 // Upstream trace may discard tiny detached pixels or simplify an outline inward.
  // Verify triangle coverage at original resolution and fall back to native grid mesh
  // whenever any source-visible pixel would be lost.
-function coversAlpha(mesh:TracedMesh,alpha:Uint8Array,w:number,h:number){
+export function coversAlpha(mesh:Pick<TracedMesh,'uvs'|'triangles'>,alpha:Uint8Array,w:number,h:number){
  const surface=createCanvas(w,h),ctx=surface.getContext('2d')
  ctx.fillStyle='#ffffff';ctx.beginPath()
  for(let i=0;i<mesh.triangles.length;i+=3){

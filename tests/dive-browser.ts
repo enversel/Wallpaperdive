@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { pathToFileURL } from 'node:url'
 import sharp from 'sharp'
+const hybrid=process.argv.includes('--hybrid')
 const dir=mkdtempSync(join(tmpdir(),'Dive 실기 ')),port=process.env.WD_DIVE_TEST_PORT||'47854',origin='http://127.0.0.1:'+port
 const box=(x:number,y:number,w:number,h:number)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]]
 const part=(id:string,role:string,zOrder:number,points:number[][],pivot:number[],parentId:string|null=null)=>({id,name:id,role,zOrder,points,pivot,parentId,side:'center'})
@@ -24,9 +25,14 @@ const repair=join(dir,'repair.png');writeFileSync(repair,await sharp({create:{wi
 // no real subscription, external model, API key or external upload is used.
 const win=process.platform==='win32',target=win?join(dir,'node_modules','@anthropic-ai','claude-code'):dir
 mkdirSync(target,{recursive:true});if(win)writeFileSync(join(dir,'claude.cmd'),'exit 1')
-writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const instruction=m.message.content[0].text;let result=${JSON.stringify(plan)};if(instruction.startsWith('You are a motion director')){const ctx=JSON.parse(instruction.slice(instruction.lastIndexOf('\\n')+1)),b=ctx.bones.find(x=>x.slots.some(s=>s.startsWith('tail')))||ctx.bones[1],a=ctx.animations[0];result={ops:[{op:'setKeys',bone:b.id,animation:a.id,property:'rotation',keys:[{time:0,value:b.rotation},{time:a.duration/2,value:b.rotation+12},{time:a.duration,value:b.rotation}]}]}}else if(!m.message.content.some(x=>x.type==='image'))throw Error('selected image missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(result)}));}`,{mode:0o755})
+writeFileSync(join(target,win?'cli.js':'claude'),`#!${process.execPath}\nconst args=process.argv.slice(2),fs=require('node:fs');if(args[0]==='--version')console.log('Claude fixture 1');else if(args.includes('--help'))console.log('--print --restricted --safe-mode --tools --disallowed-tools --strict-mcp-config --mcp-config --permission-mode --permission-prompts --input-format --output-format --no-session-persistence --disable-slash-commands --max-turns --no-chrome');else if(args[0]==='auth')console.log('{"loggedIn":true}');else{const m=JSON.parse(fs.readFileSync(0,'utf8'));const instruction=m.message.content[0].text;let result=${JSON.stringify(plan)};if(instruction.startsWith('You are a motion director')){const ctx=JSON.parse(instruction.slice(instruction.lastIndexOf('\\n')+1)),b=ctx.bones.find(x=>x.slots.some(s=>s.startsWith('tail')))||ctx.bones[1],a=ctx.animations[0];if(ctx.user==='눈 감기 테스트'){if(!ctx.hybrid)throw Error('hybrid consent missing');const eye=ctx.anatomy.find(v=>v.role==='eye'),old=eye.attachments[0];result={ops:[],summary:'눈 표정 교체',phases:[{time:0,label:'기본'},{time:a.duration/2,label:'눈 감기'}],ik:[],variants:[{slot:eye.slot,name:'closed_eye',description:'닫힌 눈, 선만'}],swaps:[{slot:eye.slot,keys:[{time:0,attachment:old},{time:a.duration/2,attachment:'closed_eye'},{time:a.duration,attachment:old}]}],drawOrder:[{time:0,order:ctx.slotOrder},{time:a.duration/2,order:[...ctx.slotOrder].reverse()},{time:a.duration,order:ctx.slotOrder}]}}else result={ops:[{op:'setKeys',bone:b.id,animation:a.id,property:'rotation',keys:[{time:0,value:b.rotation},{time:a.duration/2,value:b.rotation+12},{time:a.duration,value:b.rotation}]}]}}else if(instruction.startsWith('WALLPAPERDIVE MOTION RENDER REVIEW')){if(m.message.content.filter(x=>x.type==='image').length!==2)throw Error('actual sheets missing');result={status:'warn',findings:['합성 순서 확인 필요']}}else if(!m.message.content.some(x=>x.type==='image'))throw Error('selected image missing');console.log(JSON.stringify({type:'system',subtype:'init',model:'fixture-claude'}));console.log(JSON.stringify({type:'result',subtype:'success',result:JSON.stringify(result)}));}`,{mode:0o755})
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
-const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects')},stdio:['ignore','pipe','inherit']})
+const mockImage=join(dir,'mock-image.png'),mockLog=join(dir,'mock-image.log'),preload=join(dir,'image-fixture.mjs')
+if(hybrid){
+ writeFileSync(mockImage,await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).composite([{input:Buffer.from('<svg width="240" height="25"><rect width="240" height="25" fill="#dd2288"/></svg>'),left:392,top:500}]).png().toBuffer())
+ writeFileSync(preload,`import fs from 'node:fs';const original=globalThis.fetch;globalThis.fetch=async(url,init)=>{if(String(url)==='https://api.openai.com/v1/images/edits'){if(!String(init.body.get('prompt')).startsWith('WALLPAPERDIVE MOTION VARIANT')||init.body.getAll('image[]').length!==2)throw Error('fixed slot and context missing');fs.appendFileSync(${JSON.stringify(mockLog)},'generated\\n');return Response.json({data:[{b64_json:fs.readFileSync(${JSON.stringify(mockImage)}).toString('base64')}]})}if(String(url).startsWith('https://'))throw Error('unexpected external call');return original(url,init)};`)
+}
+const server=spawn(process.execPath,['--import','tsx',...(hybrid?['--import',pathToFileURL(preload).href]:[]),'apps/server/index.ts'],{env:{...isolated,...(hybrid?{WALLPAPERDIVE_IMAGE_KEY:'fixture-only'}:{}),PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects')},stdio:['ignore','pipe','inherit']})
 try{
  let log='';server.stdout.on('data',v=>log+=String(v));const deadline=Date.now()+20_000
  while(!log.includes('Wallpaperdive '+origin)&&Date.now()<deadline){if(server.exitCode!==null)throw Error(log);await new Promise(r=>setTimeout(r,100))}
@@ -67,7 +73,27 @@ try{
  await click('다시 실행');await page.getByText('저장됨',{exact:true}).waitFor();await page.reload();await page.getByText(/OpenBone · dive-character/).first().waitFor();const restored=(await call('open',{id:projectId})).project
  assert(restored.layers.some((x:any)=>x.boneRig));const backup=await call('backup',{id:projectId,revision:restored.revision});const copy=(await call('import',backup));assert.deepEqual(copy.layers,restored.layers)
  await click('CLI 연결');await page.getByLabel('대화 제공자').selectOption('claude');await click('애니메이션');await page.getByLabel('OpenBone 모션 요청').fill('꼬리의 키프레임 각도를 조정해줘');await click('AI 뼈대·키프레임 제안');await page.getByAltText('수정 포즈').waitFor();await click('모션 수정 승인');await page.getByText('저장됨',{exact:true}).waitFor()
- const idleModified=(await call('open',{id:projectId})).project;assert.notDeepEqual(idleModified.layers.find((x:any)=>x.boneRig).boneRig.document,restored.layers.find((x:any)=>x.boneRig).boneRig.document)
+ let idleModified=(await call('open',{id:projectId})).project;assert.notDeepEqual(idleModified.layers.find((x:any)=>x.boneRig).boneRig.document,restored.layers.find((x:any)=>x.boneRig).boneRig.document)
+ if(hybrid){
+  const base=idleModified,baseRig=base.layers.find((x:any)=>x.boneRig).boneRig
+  await click('CLI 연결');await page.getByLabel('이미지 제공자').selectOption('api');await click('애니메이션')
+  await page.getByLabel('실제 렌더 시트 AI 비전 검수 (이미지 전송)').check()
+  await page.getByLabel('ImageGen 혼합 제작 (새 표정/파츠 그림, 이미지 전송)').check()
+  await page.getByLabel('OpenBone 모션 요청').fill('눈 감기 테스트');await click('AI 뼈대·키프레임 제안')
+  await page.getByAltText('새 모션 렌더 시트').waitFor();await page.getByText('합성 순서 확인 필요',{exact:true}).waitFor()
+  const staged=(await call('open',{id:projectId})).project;assert.deepEqual(staged.layers,base.layers);assert.equal(staged.assets.length,base.assets.length)
+  await click('모션 수정 승인');await page.getByText('저장됨',{exact:true}).waitFor()
+  idleModified=(await call('open',{id:projectId})).project
+  const actual=idleModified.layers.find((x:any)=>x.boneRig).boneRig
+  assert.equal(actual.assetIds.length,baseRig.assetIds.length+1);assert.deepEqual(actual.parts,baseRig.parts)
+  assert.equal(idleModified.assets.length,base.assets.length+1)
+  const idle=actual.document.animations.find((a:any)=>a.name==='Idle')
+  assert(idle.timelines.some((t:any)=>t.target==='slot'&&t.keys.some((k:any)=>k.value==='closed_eye')))
+  assert(idle.timelines.some((t:any)=>t.target==='drawOrder'))
+  assert.deepEqual(actual.document.animations.filter((a:any)=>a.name!=='Idle'),baseRig.document.animations.filter((a:any)=>a.name!=='Idle'))
+  assert.equal(readFileSync(mockLog,'utf8').trim(),'generated')
+  await page.getByLabel('실제 렌더 시트 AI 비전 검수 (이미지 전송)').uncheck();await page.getByLabel('ImageGen 혼합 제작 (새 표정/파츠 그림, 이미지 전송)').uncheck()
+ }
  await click('상호작용')
  async function make(name:string,duration:string){
    await page.getByLabel('새 애니메이션 이름').fill(name);await page.getByLabel('새 애니메이션 길이').fill(duration);await click('+ 애니메이션 추가')
@@ -112,6 +138,7 @@ try{
  await offline.evaluate(()=>window.wallpaperPropertyListener.setPaused(false));await offline.waitForTimeout(400);assert.notDeepEqual(paused,await c.screenshot())
  await offline.setViewportSize({width:2560,height:1080});await offline.waitForTimeout(200);assert.equal(await c.getAttribute('width'),'2560');await offline.mouse.move(1280,450);await offline.mouse.click(1280,450);await offline.waitForTimeout(250)
  assert.deepEqual(external,[]);assert.deepEqual(errors,[]);assert.deepEqual(offlineErrors,[]);await offline.close()
+ if(hybrid)console.log('Motion hybrid: fixture ImageGen + actual rendered vision QA, explicit warning approval, source assets/other clips preserved, native texture and draw-order timeline saved and offline exported.')
  console.log('Dive: no Codex → Claude vision fixture → exact semantic split → manual occlusion repair → actual OpenBone mesh, Idle and state machine → approved project/undo/redo/backup → offline WE host 1920×1080 + 2560×1080 FPS/pause pass')
  }finally{await browser.close()}
 }finally{server.kill();if(server.exitCode===null&&server.signalCode===null)await once(server,'exit');rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { uid, project } from '../../packages/schema.ts'
 import { AssemblyInputError } from '../../packages/assembly.ts'
 import {requestDeadline,requestSignal,isTimeout} from './job-lifecycle.ts'
-import {beginDiagnosticRequest,withDiagnosticRequest,endDiagnosticRequest,logEvent} from './diagnostics.ts'
+import {startDiagnosticSession,beginDiagnosticRequest,withDiagnosticRequest,endDiagnosticRequest,logEvent} from './diagnostics.ts'
 import { bytes, check, create, exportScene, inspectMetadata, list, load, Problem, read, save, store } from './storage.ts'
 import { chat, chats, detect, request } from './providers.ts'
 
@@ -14,7 +14,7 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
-import {parallelOpen,parallelStart,parallelResume,parallelRepair,parallelApprove,parallelExport,parallelImage} from './parallel-dday.ts'
+import {parallelOpen,parallelStart,parallelResume,parallelRepair,parallelApprove,parallelExport,parallelImage,ForegroundReviewError} from './parallel-dday.ts'
 import {DdayPlanError,planDday,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,reuseDday,deleteDdayCandidate,undoDdayCut,exportDday,ddayImage} from './dday.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
@@ -313,12 +313,12 @@ const server = http.createServer(async (req, res) => {
           ? 'AI 제공자 응답 시간 초과 · 진단 ID '+trace.id.slice(0,8)
           : e instanceof Problem || e instanceof AssemblyInputError
           ? e.message
-          : e instanceof Error && e.message.startsWith('DDAY ') ? e.message
+          : e instanceof Error && (e.message.startsWith('DDAY ')||e.message.startsWith('MotionPlan · ')) ? e.message
           : e instanceof z.ZodError
             ? '입력값을 확인하세요 · ' + e.issues[0]?.path.join('.')
             : '파일이나 프로젝트를 처리할 수 없습니다. 저장 폴더와 로그를 확인하세요. · 진단 ID '+trace.id.slice(0,8),
       requestId:trace.id,
-      ...(e instanceof DivePlanError||e instanceof AnchorOrderError?{code:e.code,candidate:e.candidate}:e instanceof DdayPlanError?{candidate:e.candidate}:{}),
+      ...(e instanceof ForegroundReviewError?{foregroundReview:e.foregroundReview}:e instanceof DivePlanError||e instanceof AnchorOrderError?{code:e.code,candidate:e.candidate}:e instanceof DdayPlanError?{candidate:e.candidate}:{}),
     })
   }
   })
@@ -334,6 +334,7 @@ server.listen(port, '127.0.0.1', () => {
     console.error(error instanceof Problem ? error.message : '저장 폴더 초기화 실패')
     server.close(); process.exitCode=1; return
   }
+  startDiagnosticSession()
   logEvent('server-start',{outcome:'ok'})
   console.log('Wallpaperdive ' + origin + ' · Ctrl+C 종료')
   if (process.argv.includes('--open') && process.platform === 'win32') spawn('explorer.exe', [origin])

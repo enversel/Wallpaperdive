@@ -51,14 +51,14 @@ Remove-Item Env:WALLPAPERDIVE_LOG -ErrorAction SilentlyContinue
 
 1. 문제가 생긴 화면과 현지 시각을 확인하세요.
 2. 가능하면 같은 작업을 한 번 재현한 뒤 최신 로그를 확인하세요.
-3. `Wallpaperdive.log` 파일(필요할 때만 가장 최근 이전 로그 `.log.1`)과 간단한 재현 절차를 보내주세요.
+3. `Wallpaperdive.log` 파일(필요할 때만 같은 실행의 `.log.1` 또는 직전 실행의 `.log.previous`)과 간단한 재현 절차를 보내주세요.
 4. 문제의 요청 식별자(`request`)가 같으면 시작, 주요 단계, 종료를 연결해 분석할 수 있습니다.
 
 로그는 고정된 진단 필드만 허용하며 사용자 프롬프트, AI 전체 응답, API 키·인증 토큰, 요청 헤더/본문, 실제 이미지 바이트, 이미지/프로젝트 식별자나 이름, 오류 전문/스택, 개인 절대 경로를 기록하지 않습니다. 로그/스크린샷을 공유하기 전에는 언제나 공개를 원하는 정보만 들어 있는지 확인해 주세요. 로그를 생성하거나 보내기 위한 자동 외부 전송 기능은 없습니다.
 
 ---
 
-The logfile is local to the selected storage directory; it is not uploaded. It retains an active file and three bounded rotated files. Set `WALLPAPERDIVE_LOG` before server startup to `errors`, `normal` (default), `debug`, or `off`. Logs omit prompts, model messages, tokens, paths, identifiers and image bytes. Share the most recent file plus a short reproduction sequence if you want help diagnosing an issue.
+The logfile is local to the selected storage directory; it is not uploaded. Each successful server start begins a fresh active log, keeping the newest previous-session chunk as Wallpaperdive.log.previous. Within a run it retains an active file and three bounded rotated files. Set `WALLPAPERDIVE_LOG` before server startup to `errors`, `normal` (default), `debug`, or `off`. Logs omit prompts, model messages, tokens, paths, identifiers and image bytes. Share the most recent file plus a short reproduction sequence if you want help diagnosing an issue.
 
 ## 편집 화면 오류 및 복원 초안
 
@@ -71,3 +71,6 @@ The logfile is local to the selected storage directory; it is not uploaded. It r
 `provider-answer`는 AI 응답의 글자 수(`outputCount`)와 바이트 수만 기록합니다. 분석 응답은 최대 180,000자이며, 한도를 넘으면 명시적으로 중단합니다(이전처럼 32,000자에서 JSON을 잘라내지 않습니다). `decomposition-plan`에서 `DECOMPOSITION_JSON_SYNTAX`, `DECOMPOSITION_SCHEMA`, `DECOMPOSITION_GEOMETRY`, `PROVIDER_ANSWER_LIMIT` 등의 오류 코드(응답 크기 초과는 `provider-answer`)와 허용된 필드 분류·0부터 시작하는 파트/점 인덱스 등을 확인할 수 있습니다. 실제로 반환된 잘못된 계획은 현재 로컬 편집기의 JSON 입력란에만 표시하며, 로그에는 기록하지 않습니다. 분석 실패 시 예시 윤곽은 자동 승인될 수 없으며, 유효한 분석 결과 또는 사용자가 수정하고 명시적으로 적용한 계획으로 다시 진행합니다.
 
 - 모델 응답의 JSON 숫자 위치에 벵골어·전각 숫자 등 Unicode 십진 숫자가 들어간 경우 숫자의 값을 보존한 ASCII로 변환하고 다시 엄격하게 검증합니다. 문자열 안의 문자는 변경하지 않습니다. 로그는 변환한 숫자 개수(`normalizedDigits`)와 파싱 오류 위치(`jsonOffset`)만 남기며 응답 원문은 남기지 않습니다. 잘린 응답이나 불완전한 파트는 자동으로 채우거나 재요청하지 않습니다.
+
+## 실행 회차별 초기화
+서버 시작(배치파일 또는 런처 실행)이 성공하면 새 Wallpaperdive.log를 시작합니다. 직전 회차 최신 로그는 Wallpaperdive.log.previous 한 개로 보관하고 이전 회차의 회전 파일을 정리합니다. 이번 회차 중에는 기존 1 MiB 회전 제한(.1~.3)을 유지합니다. 포트 충돌로 서버가 시작되지 않으면 기존 활성 로그를 초기화하지 않습니다. 프로젝트/에셋에는 영향을 주지 않습니다.

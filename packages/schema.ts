@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import {RIG_MAX_PARTS} from './rig-limits.ts'
+import {RIG_MAX_PARTS,RIG_MAX_IMAGES} from './rig-limits.ts'
 import { semanticPlan } from './decomposition.ts'
 import { assemblyPlan } from './assembly.ts'
 const num = (min: number, max: number) => z.number().min(min).max(max)
@@ -51,7 +51,7 @@ export const boneRig = z.strictObject({
   engineVersion: z.literal('0.6.0'),
   width: z.int().min(1).max(4096),
   height: z.int().min(1).max(4096),
-  assetIds: z.array(hash).min(1).max(RIG_MAX_PARTS),
+  assetIds: z.array(hash).min(1).max(RIG_MAX_IMAGES),
   document: z.record(z.string(), z.unknown()),
   stateMachine: z.string().min(1).max(80),
   enabled: flag,

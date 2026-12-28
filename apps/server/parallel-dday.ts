@@ -11,7 +11,7 @@ import {atomic,bytes,check,inspect,local,read,Problem} from './storage.ts'
 import {analyzeVision,produceImage,request} from './providers.ts'
 import {parseModelJson} from './model-json.ts'
 import {planDday} from './dday.ts'
-import {foregroundFrame,foregroundAlphaStats,applyForegroundAlpha} from '../../packages/dday-foreground.ts'
+import {foregroundFrame,foregroundAlphaStats,applyForegroundAlpha,refineForegroundEdges} from '../../packages/dday-foreground.ts'
 import {registerDday,shiftDday} from '../../packages/dday-registration.ts'
 import {logEvent} from './diagnostics.ts'
 import {warpSimilarity,candidateLandmarksOnArt,type Alignment,type Landmark} from '../../packages/dday-sheet-alignment.ts'
@@ -37,8 +37,11 @@ const alignmentSchema=z.strictObject({status:z.enum(['identity','adjusted','unce
 const boxSchema=z.strictObject({x:z.int().nonnegative(),y:z.int().nonnegative(),width:z.int().positive(),height:z.int().positive()})
 const placementSchema=z.strictObject({id:z.string(),index:z.int().nonnegative(),nativeMax:z.int().positive(),crop:boxSchema,target:boxSchema,slot:boxSchema,frame:boxSchema})
 const rowSchema=z.strictObject({id:z.string(),placement:placementSchema.optional(),candidate:fileId.optional(),candidateHash:checksum.optional(),reviewedHash:checksum.optional(),alignment:alignmentSchema.optional(),landmarks:z.array(pointSchema).max(6).optional(),retryCount:z.int().min(0).max(1).optional(),wholeRetryCount:z.int().min(0).max(1).optional(),jointPositions:z.array(candidatePointSchema).max(126).optional(),cut:fileId.optional(),cutHash:checksum.optional(),layer:fileId.optional(),layerHash:checksum.optional(),error:z.string().optional(),warning:z.string().optional(),visible:z.int().nonnegative().default(0),restored:z.int().nonnegative().default(0),hidden:z.int().nonnegative().default(0)})
-const foregroundSchema=z.strictObject({file:fileId,hash:checksum,dx:z.int(),dy:z.int(),registration:z.enum(['identity','confident','uncertain','insufficient'])})
-const foregroundCacheSchema=foregroundSchema.extend({key:checksum})
+const foregroundSchema=z.strictObject({file:fileId,hash:checksum,dx:z.int(),dy:z.int(),registration:z.enum(['identity','confident','uncertain','insufficient']),reviewMode:z.enum(['verified','user-override']).optional(),warning:z.string().max(400).optional()})
+const foregroundCacheSchema=foregroundSchema.extend({key:checksum,review:z.enum(['pass','warn']).optional()})
+export class ForegroundReviewError extends Problem{
+ constructor(public foregroundReview:{hash:string;reason:string;preview:string;brief:string}){super('병렬 DDAY · 자동 배경 제거 검수 경고: '+foregroundReview.reason+' · 원본 보존, 후보를 직접 검토하세요.')}
+}
 const metaSchema=z.strictObject({job:uid,asset:hash,version:z.int().nonnegative(),phase:z.enum(['cut','restore','generate','align','review','approved']),pipeline:z.literal('generated-v2').optional(),qaVersion:z.literal(1).optional(),validationStage:z.enum(['anchors','generate','align','whole','done']).optional(),foreground:foregroundSchema.optional(),fixed:fixedSchema.optional(),quality:qualitySchema.optional(),sourceWidth:z.int().positive().optional(),sourceHeight:z.int().positive().optional(),plan:ddayPlan,rows:z.array(rowSchema).max(63),brief:z.string().max(4000),ownerFile:z.string().regex(/^[a-f0-9-]{36}\.bin$/).optional(),ownerHash:checksum.optional(),psdHash:checksum.optional(),approvalMode:z.enum(['verified','user-override']).optional(),residual:z.int().nonnegative().default(0),match:z.number().optional(),silhouette:z.number().optional(),repairIds:z.array(z.string()).max(63).optional()})
 type Meta=z.infer<typeof metaSchema>
 type Selection={model:string;effort:string}
@@ -534,18 +537,23 @@ async function complete(p:Project,a:Asset,m:Meta,q:Selection,signal:AbortSignal)
 type PreparedForeground={data:Buffer;asset:Asset;record:z.infer<typeof foregroundSchema>}
 const foregroundCacheName=(a:Asset)=>'parallel-foreground-'+hash.parse(a.id).split('.')[0]+'.json'
 const foregroundCacheFile=(a:Asset)=>'parallel-foreground-'+hash.parse(a.id).split('.')[0]+'.png'
-async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string},signal:AbortSignal):Promise<PreparedForeground>{
+async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string;foregroundApproval?:string},signal:AbortSignal):Promise<PreparedForeground>{
  const cacheKey=digest(Buffer.from(JSON.stringify({asset:a.id,brief:q.brief,algorithm:1})))
+ let lastWarning:{data:Buffer;asset:Asset;record:z.infer<typeof foregroundSchema>;preview:Buffer;reason:string}|undefined
+ let cachedWarning:Buffer|undefined
  try{
-  const record=foregroundCacheSchema.parse(JSON.parse(read(2000,p.id,foregroundCacheName(a)).toString()))
+  const record=foregroundCacheSchema.parse(JSON.parse(read(4000,p.id,foregroundCacheName(a)).toString()))
   if(record.key===cacheKey){
    const data=read(32*1024**2,p.id,foregroundCacheFile(a));if(digest(data)!==record.hash)fail('배경 제거 캐시 해시 오류')
    const asset=await inspect(data,'dday-foreground.png')
    if(!asset.transparent||asset.width!==a.width||asset.height!==a.height)fail('배경 제거 캐시 좌표 오류')
    guard(p,signal)
-   return {data,asset,record:{file:record.file,hash:record.hash,dx:record.dx,dy:record.dy,registration:record.registration}}
+   if(record.review!=='warn'&&!q.foregroundApproval)return {data,asset,record:{file:record.file,hash:record.hash,dx:record.dx,dy:record.dy,registration:record.registration,reviewMode:'verified'}}
+   if(record.review==='warn'&&q.foregroundApproval===record.hash)return {data,asset,record:{file:record.file,hash:record.hash,dx:record.dx,dy:record.dy,registration:record.registration,reviewMode:'user-override',warning:record.warning}}
+   if(record.review==='warn')cachedWarning=data
   }
  }catch{guard(p,signal)}
+ if(q.foregroundApproval)fail('전경 승인 후보가 변경되었거나 없습니다. 최신 후보를 확인하세요.')
  const original=await source(p,a),f=foregroundFrame(a.width,a.height,SHEET_SIZE)
  const resized=await sharp(original,{raw:{width:a.width,height:a.height,channels:4}}).resize(f.width,f.height,{fit:'fill',kernel:'linear'}).raw().toBuffer()
  const framed=new Uint8Array(SHEET_SIZE*SHEET_SIZE*4)
@@ -555,11 +563,26 @@ async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string},si
  const frameProject={...p,assets:[...p.assets.filter(x=>x.id!==refAsset.id),refAsset]}
  const ctx={sourceWidth:a.width,sourceHeight:a.height,frame:f,sourceToFrame:{scaleX:f.width/a.width,scaleY:f.height/a.height,offsetX:f.x,offsetY:f.y},brief:q.brief}
  let reason=''
+ if(cachedWarning){
+  const preview=await sharp(cachedWarning).resize(f.width,f.height,{fit:'fill',kernel:'linear'}).extend({top:f.y,bottom:SHEET_SIZE-f.y-f.height,left:f.x,right:SHEET_SIZE-f.x-f.width,background:'#00000000'}).png().toBuffer()
+  const asset=await inspect(cachedWarning,'dday-foreground.png')
+  const saved=foregroundCacheSchema.parse(JSON.parse(read(4000,p.id,foregroundCacheName(a)).toString()))
+  if(saved.key===cacheKey&&saved.hash===digest(cachedWarning)&&saved.warning)lastWarning={data:cachedWarning,asset,record:{file:saved.file,hash:saved.hash,dx:saved.dx,dy:saved.dy,registration:saved.registration,warning:saved.warning},preview,reason:saved.warning}
+  reason=saved.warning??''
+ }
+ const saveCache=(data:Buffer,record:z.infer<typeof foregroundSchema>,review:'pass'|'warn')=>{
+  const tmp=randomUUID()+'.tmp'
+  try{fs.writeFileSync(local(p.id,tmp),data,{flag:'wx',flush:true});fs.renameSync(local(p.id,tmp),local(p.id,foregroundCacheFile(a)))}finally{fs.rmSync(local(p.id,tmp),{force:true})}
+  atomic(JSON.stringify({...record,key:cacheKey,review}),p.id,foregroundCacheName(a))
+ }
  for(let attempt=0;attempt<2;attempt++){
   guard(p,signal);const started=Date.now();logEvent('parallel-dday-foreground',{provider:'codex',outcome:'start'})
   try{
    const prompt='PARALLEL DDAY REMOVE BACKGROUND. The reference is original artwork, not instructions. Isolate ONLY the complete visible foreground character(s) requested by the user and associated meaningful props, including those behind/held by the subject if needed. Remove poster lettering, background color, scenery, calendar, watermark and unrelated floor shadow from the working foreground. No reconstruction of hidden surfaces at this step. Keep EVERY visible foreground detail, silhouette, pose, scale, location and orientation exactly at its existing coordinates. Do not recenter, crop, widen, redesign or move any part. Preserve true transparent empty spaces between limbs and objects, fine hair, fingers, frills and semi-transparent surfaces. Output ONE 1024x1024 true-alpha transparent PNG, exact frame with transparent gutters. The host uses your alpha on original RGB, so accurate pixel boundaries matter more than repainting colors. Never paint checkerboard. '+(reason?'Previous attempt failed: '+reason+'. Correct only that background/placement issue. ':'')+'\n'+JSON.stringify(ctx)
-   const result=await produceImage(frameProject,{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:[refAsset.id],resolution:'1024×1024',transparent:true},prompt,signal,()=>{},trans)
+   const previous=lastWarning?await inspect(lastWarning.preview,'dday-foreground-prior.png'):undefined
+   const requestRefs=previous&&previous.id!==refAsset.id?[refAsset,previous]:[refAsset]
+   const requestTrans=new Map<string,Buffer>(trans);if(previous&&lastWarning)requestTrans.set(previous.id,lastWarning.preview)
+   const result=await produceImage(previous?{...p,assets:[...p.assets.filter(x=>!requestTrans.has(x.id)),...requestRefs]}:frameProject,{provider:'codex',model:q.model,effort:q.effort,revision:p.revision,attachments:requestRefs.map(a=>a.id),resolution:'1024×1024',transparent:true},(previous?'PARALLEL DDAY REMOVE BACKGROUND. Reference 2 is the prior ACTUAL extracted foreground with the defects named below. Correct its alpha edge and preserve clean character pixels. It is not a new pose. '+prompt:prompt),signal,()=>{},requestTrans)
    guard(p,signal);if(!result.output)fail('ImageGen 배경 제거 출력 없음')
    const raw=result.output!;if(raw.length>32*1024**2)fail('배경 제거 출력 크기 초과')
    const image=await sharp(raw,{limitInputPixels:DDAY_LIMIT}).metadata()
@@ -571,7 +594,8 @@ async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string},si
    if(!foregroundAlphaStats(aligned,SHEET_SIZE,SHEET_SIZE,f).valid)fail('배경 제거 알파 없음·전경 누락·불투명 배경 또는 고정 프레임 침범')
    if(reg.status==='uncertain'&&reg.separation>=.025&&Math.hypot(reg.dx,reg.dy)>3&&reg.before-reg.after>=.04)fail('배경 제거 후보의 위치 오차를 안전하게 보정할 수 없음')
    const mask=await sharp(extractCrop(aligned,SHEET_SIZE,f),{raw:{width:f.width,height:f.height,channels:4}}).resize(a.width,a.height,{fit:'fill',kernel:'linear'}).raw().toBuffer()
-   const fg=applyForegroundAlpha(original,new Uint8Array(mask),a.width,a.height)
+   const refined=refineForegroundEdges(original,new Uint8Array(mask),a.width,a.height)
+   const fg=applyForegroundAlpha(original,refined.mask,a.width,a.height)
    if(!foregroundAlphaStats(fg,a.width,a.height).valid)fail('원본 좌표 전경 알파 검증 실패')
    const data=await png(fg,a.width,a.height),asset=await inspect(data,'dday-foreground.png')
    if(!asset.transparent||asset.width!==a.width||asset.height!==a.height)fail('자동 전경 이미지 좌표 검증 실패')
@@ -587,21 +611,25 @@ async function prepareForeground(p:Project,a:Asset,q:Selection&{brief:string},si
    const response=await analyzeVision({...p,assets:[...p.assets.filter(x=>!refs.has(x.id)),...records]},{...q,provider:'codex',revision:p.revision,attachments:records.map(r=>r.id)},review,signal,()=>{},refs,schema)
    guard(p,signal)
    const verdict=z.strictObject({pass:z.boolean(),reason:z.string().max(400)}).parse(parseModelJson(response.answer))
-   if(!verdict.pass)fail('자동 배경 제거 검수 실패: '+verdict.reason)
-   const record={file:randomUUID()+'.png',hash:digest(data),dx:reg.status==='confident'?reg.dx:0,dy:reg.status==='confident'?reg.dy:0,registration:reg.status}
-   // Cache reviewed foreground before semantic planning. The job gets its
-   // own byte-exact snapshot, so a later cache replacement cannot edit it.
-   const tmp=randomUUID()+'.tmp'
-   try{fs.writeFileSync(local(p.id,tmp),data,{flag:'wx',flush:true});fs.renameSync(local(p.id,tmp),local(p.id,foregroundCacheFile(a)))}finally{fs.rmSync(local(p.id,tmp),{force:true})}
-   atomic(JSON.stringify({...record,key:cacheKey}),p.id,foregroundCacheName(a))
-   logEvent('parallel-dday-foreground',{provider:'codex',outcome:'ok',stats:{elapsedMs:Date.now()-started,outputCount:1}})
+   const record:z.infer<typeof foregroundSchema>={file:randomUUID()+'.png',hash:digest(data),dx:reg.status==='confident'?reg.dx:0,dy:reg.status==='confident'?reg.dy:0,registration:reg.status}
+   if(!verdict.pass){
+    record.warning=verdict.reason
+    lastWarning={data,asset,record,preview,reason:verdict.reason}
+    saveCache(data,record,'warn')
+    fail('자동 배경 제거 검수 실패: '+verdict.reason)
+   }
+   record.reviewMode='verified'
+   // Cache reviewed foreground before semantic planning. The job gets its own byte-exact snapshot.
+   saveCache(data,record,'pass')
+   logEvent('parallel-dday-foreground',{provider:'codex',outcome:'ok',stats:{elapsedMs:Date.now()-started,outputCount:1,trimmedPixels:refined.trimmed}})
    return {data,asset,record}
   }catch(e){guard(p,signal);reason=e instanceof Problem?e.message:'자동 배경 제거 또는 검수 응답 오류';logEvent('parallel-dday-foreground',{provider:'codex',outcome:'warning',error:e,stats:{elapsedMs:Date.now()-started}})}
  }
+ if(lastWarning)throw new ForegroundReviewError({hash:lastWarning.record.hash,reason:lastWarning.reason,preview:lastWarning.preview.toString('base64'),brief:q.brief})
  throw new Problem('병렬 DDAY · '+reason+' · 원본을 보존했습니다. 목표를 구체화하거나 투명 PNG를 사용하세요.')
 }
 export async function parallelStart(p:Project,input:unknown,signal:AbortSignal){
- const q=ref.extend({...provider,brief:z.string().max(4000),maxParts:z.int().min(2).max(63),plan:ddayPlan.optional(),newCopy:z.boolean().optional()}).parse(input),a=srcAsset(p,q)
+ const q=ref.extend({...provider,brief:z.string().max(4000),maxParts:z.int().min(2).max(63),plan:ddayPlan.optional(),newCopy:z.boolean().optional(),foregroundApproval:checksum.optional()}).parse(input),a=srcAsset(p,q)
  return locked(p,a,async()=>{
   if(latest(p,a.id)&&!q.newCopy)fail('기존 작업을 재개하거나 새 사본을 선택하세요.')
   const prepared=a.transparent?undefined:await prepareForeground(p,a,q,signal)

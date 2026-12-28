@@ -17,7 +17,7 @@ const phases = [
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
- 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-review','rig-prepare','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
+ 'dday-checkpoint','dday-candidate','parallel-dday-cut','parallel-dday-restore','parallel-dday-generate','parallel-dday-foreground','parallel-dday-align','parallel-dday-review','rig-prepare','motion-plan','motion-review','motion-variant','rig-validation','rig-approved','rig-composite','draft-approved','draft-rejected',
  'storage-save','export-complete','cancelled','unknown',
 ] as const
 export type LogPhase = typeof phases[number]
@@ -124,7 +124,7 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
  let warned=false
  let canonicalRoot:string|undefined
  const activeName='Wallpaperdive.log'
- const pathFor=(directory:string,i=0)=>path.join(directory,activeName+(i?'.'+i:''))
+ const pathFor=(directory:string,i:number|'previous'=0)=>path.join(directory,activeName+(i?'.'+i:''))
  function validateDir(name:string){
   const stat=fs.lstatSync(name)
   if(stat.isSymbolicLink()||!stat.isDirectory()||path.relative(name,fs.realpathSync.native(name))!=='')throw Error('diagnostic directory unavailable')
@@ -146,7 +146,7 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
   validateDir(directory)
   return directory
  }
- function safeFile(directory:string,index=0){
+ function safeFile(directory:string,index:number|'previous'=0){
   validateDir(directory)
   const file=pathFor(directory,index),stat=fs.lstatSync(file,{throwIfNoEntry:false})
   if(stat&&(stat.isSymbolicLink()||!stat.isFile()||stat.nlink!==1||path.relative(file,fs.realpathSync.native(file))!==''))throw Error('diagnostic file unavailable')
@@ -159,6 +159,21 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
   const oldest=entries[backups]
   if(oldest.stat)fs.unlinkSync(oldest.file)
   for(let i=backups-1;i>=0;i--)if(entries[i].stat)fs.renameSync(entries[i].file,entries[i+1].file)
+ }
+ // Called only after the server successfully binds and confirms storage.
+ // Keep the newest previous-session chunk separately; reset in-session
+ // rotation files so a fresh active log describes this run alone.
+ let started=false
+ function startDiagnosticSession(){
+  if(started||level==='off')return
+  started=true
+  try{
+   const directory=readyDirectory()
+   const entries=Array.from({length:6},(_,i)=>safeFile(directory,i)),previous=safeFile(directory,'previous')
+   const source=entries.find(e=>e.stat&&e.stat.size>0)
+   if(source){if(previous.stat)fs.unlinkSync(previous.file);fs.renameSync(source.file,previous.file)}
+   for(const e of entries)if(e!==source&&e.stat)fs.unlinkSync(e.file)
+  }catch{if(!warned&&options.warn!==false){warned=true;try{console.warn('[Wallpaperdive] Diagnostic log reset unavailable; editor continues.')}catch{}}}
  }
  function append(record:object){
   try{
@@ -219,7 +234,7 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
   const outcome=cancelled?'cancelled':state.failed||code===undefined||code>=400?'error':'ok'
   record('request-end',{outcome,stats:{status:code,elapsedMs:Math.max(0,Math.round(performance.now()-state.started))}},state)
  }
- return {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest}
+ return {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest,startDiagnosticSession}
 }
 const diagnostics=createDiagnostics(root,{level:levelOf(process.env.WALLPAPERDIVE_LOG)})
-export const {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest}=diagnostics
+export const {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest,startDiagnosticSession}=diagnostics

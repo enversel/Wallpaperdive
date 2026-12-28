@@ -26,7 +26,7 @@ const png=(shapes:string)=>sharp(Buffer.from('<svg width="128" height="128">'+sh
 const region=(d:typeof defs[number])=>[d.box[0]/size,d.box[1]/size,(d.box[0]+d.box[2])/size,(d.box[1]+d.box[3])/size]
 const plan={parts:defs.map(d=>{const lower=defs.find(x=>x.id===d.reveal);return {id:d.id,name:d.name,role:d.role,side:'center',region:region(d),contextRegion:null,revealTarget:lower?{name:lower.name,region:region(lower)}:null}})}
 const source=join(dir,'source.png'),transparentArt=await png(defs.slice().reverse().map(rect).join(''))
-const opaqueMode=process.argv.includes('--opaque')
+const foregroundWarning=process.argv.includes('--foreground-warning'),opaqueMode=process.argv.includes('--opaque')||foregroundWarning
 writeFileSync(source,opaqueMode?await png('<rect width="128" height="128" fill="#ff77aa"/><rect x="4" y="4" width="17" height="8" fill="#222222"/>'+defs.slice().reverse().map(rect).join('')):transparentArt)
 
 const fillPng=Object.fromEntries(await Promise.all(defs.map(async d=>[d.id,(await png(rect(d))).toString('base64')])))
@@ -61,7 +61,8 @@ else if(args[0]==='app-server'){
    const f=ctx.frame,logFile=${JSON.stringify(join(dir,'requests.log'))},attempt=fs.existsSync(logFile)&&fs.readFileSync(logFile,'utf8').includes('background:start')
    fs.appendFileSync(logFile,'background:start\\n')
    let result
-   if(!attempt)result=await sharp({create:{width:1024,height:1024,channels:3,background:'#ff77aa'}}).png().toBuffer()
+   if(attempt&&${foregroundWarning})assert(text.includes('prior ACTUAL extracted foreground'));
+   if(!attempt&&!${foregroundWarning})result=await sharp({create:{width:1024,height:1024,channels:3,background:'#ff77aa'}}).png().toBuffer()
    else{
     const original=Buffer.from(transparentArt,'base64'),raw=await sharp(original).ensureAlpha().raw().toBuffer()
     // Deliberately redraw one opaque RGB pixel. Host must use original RGB.
@@ -73,7 +74,7 @@ else if(args[0]==='app-server'){
    event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
   }else if(text.startsWith('PARALLEL DDAY BACKGROUND REVIEW')){
    fs.appendFileSync(${JSON.stringify(join(dir,'requests.log'))},'background:review\\n')
-   event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({pass:true,reason:'fixture source-position foreground'})}})
+   event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({pass:!${foregroundWarning},reason:${foregroundWarning}?'fixture halo warning':'fixture source-position foreground'})}})
   }else if(text.startsWith('Select ONLY')){
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ids:['face']})}})
   }else if(text.startsWith('PARALLEL DDAY SOURCE ANCHORS')){
@@ -159,6 +160,20 @@ try{
     await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
    }else{await target('psd-create').click();await target('dday-entry').click()}
    await target('dday-plan').click()
+   if(foregroundWarning){
+    await dialog.getByAltText('자동 배경 제거 경고 후보').waitFor({timeout:90000})
+    await page.waitForFunction(()=>!!document.querySelector('[data-agent-dday-parallel][data-agent-job="idle"]'))
+    assert(await dialog.getByText('배경 검수 경고: fixture halo warning',{exact:true}).count())
+    assert.equal(readFileSync(join(dir,'requests.log'),'utf8').split('\n').filter(v=>v==='background:start').length,2)
+    assert(!readFileSync(join(dir,'requests.log'),'utf8').includes('start:generate:'))
+    const auth={Origin:origin,'X-WD':(await page.locator('meta[name=session]').getAttribute('content'))!}
+    const list=await page.request.post(origin+'/list',{headers:auth,data:'{}'}),pid=(await list.json()).projects[0].id
+    const project=(await (await page.request.post(origin+'/open',{headers:auth,data:JSON.stringify({id:pid})})).json()).project
+    const sourceAsset=project.assets.find((x:any)=>x.name==='source.png')!
+    const bad=await page.request.post(origin+'/parallel-dday/start',{headers:auth,data:JSON.stringify({id:pid,revision:project.revision,asset:sourceAsset.id,provider:'codex',model:'test-model',effort:'ultra',confirmed:true,brief:await dialog.getByLabel('병렬 DDAY 제작 목표').inputValue(),maxParts:63,foregroundApproval:'0'.repeat(64)})})
+    assert(!bad.ok(),'stale/unverified candidate hash refused')
+    await dialog.getByRole('button',{name:'경고 확인 · 현재 전경으로 계속'}).click()
+   }
    if(process.argv.includes('--resume')){
     await dialog.getByText(/완성 파츠 생성 4\/6/).waitFor({timeout:90000})
     await dialog.getByRole('button',{name:'중지',exact:true}).click()
@@ -202,7 +217,7 @@ try{
    const readMeta=()=>JSON.parse(readFileSync(metaPath,'utf8'))
    const before=readMeta();assert.equal(before.phase,'review');assert.equal(before.rows.length,6);assert.equal(before.pipeline,'generated-v2');assert.equal(before.sourceWidth,128);assert.equal(before.sourceHeight,128);assert(before.rows.every((r:any,i:number)=>r.placement.id===r.id&&r.placement.index===i&&r.placement.crop&&r.placement.frame));assert(!before.ownerFile);assert(before.silhouette>.93);assert.equal(before.quality.status,'pass');assert.equal(before.fixed.parts.length,6);assert(before.fixed.joints.length===1)
    if(opaqueMode){
-    assert(before.foreground);assert.equal(readFileSync(join(dir,'requests.log'),'utf8').split('\n').filter(v=>v==='background:start').length,2);assert.equal(readFileSync(join(dir,'requests.log'),'utf8').split('\n').filter(v=>v==='background:review').length,1)
+    assert(before.foreground);assert.equal(readFileSync(join(dir,'requests.log'),'utf8').split('\n').filter(v=>v==='background:start').length,2);assert.equal(readFileSync(join(dir,'requests.log'),'utf8').split('\n').filter(v=>v==='background:review').length,foregroundWarning?2:1);if(foregroundWarning){assert.equal(before.foreground.reviewMode,'user-override');assert.equal(before.foreground.warning,'fixture halo warning')}
     const file=join(dir,'projects',files().find(f=>f.endsWith(before.foreground.file))!)
     const prepared=await sharp(readFileSync(file)).ensureAlpha().raw().toBuffer({resolveWithObject:true})
     assert.equal(prepared.info.width,128);assert.equal(prepared.info.height,128)
@@ -259,11 +274,12 @@ try{
     writeFileSync(join(dir,'requests.log'),requestsBefore.split('\n').filter(v=>v.startsWith('background:')).join('\n')+'\n')
     await page.locator('.saved').click();await page.locator('.saved').filter({hasText:'저장됨'}).waitFor()
     const latestProject=(await (await page.request.post(origin+'/open',{headers:auth,data:JSON.stringify({id:pid})})).json()).project
-    const retry=await page.request.post(origin+'/parallel-dday/start',{headers:auth,timeout:90000,data:JSON.stringify({id:pid,revision:latestProject.revision,asset:before.asset,provider:'codex',model:'test-model',effort:'ultra',confirmed:true,brief:before.brief,maxParts:63,newCopy:true})})
+    const retry=await page.request.post(origin+'/parallel-dday/start',{headers:auth,timeout:90000,data:JSON.stringify({id:pid,revision:latestProject.revision,asset:before.asset,provider:'codex',model:'test-model',effort:'ultra',confirmed:true,brief:before.brief,maxParts:63,newCopy:true,...(foregroundWarning?{foregroundApproval:before.foreground.hash}:{})})})
     assert(retry.ok(),await retry.text())
     const newState=await retry.json();assert.equal(newState.foreground.hash,before.foreground.hash);assert.equal(newState.quality.status,'pass')
     const requestsAfter=readFileSync(join(dir,'requests.log'),'utf8')
     assert.equal(requestsAfter.split('\n').filter(v=>v==='background:start').length,requestsBefore.split('\n').filter(v=>v==='background:start').length)
+    if(foregroundWarning)console.log('Foreground warning: two visual failures, actual candidate preview, stale hash refusal, explicit approval without background regeneration, PSD/rig pass')
     console.log('Opaque DDAY: automatic retry, alpha-only fixed source, original preserved, foreground reused, PSD rig passed')
    }
    console.log('Parallel DDAY '+(agentMode?'agent':'manual')+': 6 layers, two concurrent complete RGBA sheets, native-point review, numerical shift, large-error targeted retry, final-only approval, protected unrelated layers and PSD reattachment')
