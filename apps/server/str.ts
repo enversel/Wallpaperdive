@@ -22,12 +22,12 @@ const id64=z.string().regex(/^[a-f0-9]{64}$/)
 const layerId=z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
 const startSchema=ref.extend({engineId:z.string().refine(isSeeThroughEngineId),resolution:z.union([z.literal(1024),z.literal(1280)]).default(1280),groupOffload:z.boolean().default(false),brief:z.string().trim().max(4000).default(''),confirmed:z.literal(true)})
 const reviewSchema=ref.extend({document:wpdlSchema})
-const exportSchema=ref.extend({job:id64,review:id64,confirmed:z.literal(true),allowMissing:z.boolean().default(false)})
+const exportSchema=ref.extend({job:id64,review:id64,confirmed:z.literal(true),allowMissing:z.boolean().default(false),allowExcluded:z.boolean().default(false),allowIncomplete:z.boolean().default(false)})
 const metaSchema=z.strictObject({document:wpdlSchema,candidates:z.array(layerId).min(1),engineId:z.string(),resolution:z.number(),groupOffload:z.boolean()})
-const resultSchema=z.strictObject({document:wpdlSchema,parts:z.array(layerId).min(1),missing:z.int().nonnegative(),empty:z.array(z.string()),unfinished:z.array(z.string())})
+const resultSchema=z.strictObject({document:wpdlSchema,parts:z.array(layerId).min(1),usable:z.array(layerId).optional(),missing:z.int().nonnegative(),empty:z.array(z.string()),unfinished:z.array(z.string())})
 type Meta=z.infer<typeof metaSchema>
-export type StrRow={id:string,name:string,role:string,visible:number,hidden:number,missing:number,weak:number,candidate:boolean,candidateId?:string,changed:boolean,repaired:boolean,width:number,height:number}
-export type StrReview={job:string,review:string,rows:StrRow[],unassigned:number,foreground:number,empty:string[],unfinished:string[],missing:number,partial:number,ready:boolean}
+export type StrRow={id:string,name:string,role:string,visible:number,hidden:number,missing:number,excluded:number,weak:number,candidate:boolean,candidateId?:string,changed:boolean,repaired:boolean,width:number,height:number}
+export type StrReview={job:string,review:string,rows:StrRow[],unassigned:number,foreground:number,empty:string[],unfinished:string[],missing:number,excluded:number,partial:number,ready:boolean}
 const err=(s:string):never=>{throw new Problem('STR · '+s)}
 const dir=(job:string)=>'str-'+id64.parse(job)
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
@@ -114,14 +114,17 @@ async function build(p:Project,a:Asset,d:Wpdl,m:Meta,includeCandidatePreview=fal
    if(raw){const rgba=new Uint8Array(c!.length);for(let k=0;k<x.visible.length;k++)if(x.visible[k]||x.hidden[k])rgba.set(c!.subarray(k*4,k*4+4),k*4);candidateParts.push({...r.part,rgba})}
    else candidateParts.push(r.part)
   }
-  rows.push({id:x.layer.id,name:x.layer.name,role:x.layer.role,visible:x.visibleCount,hidden:x.hiddenCount,missing:requiredMissing,weak,candidate:!!raw,candidateId:candidateId(m,x),changed:!!baseline&&changedMask(x,baseline.parts.find(v=>v.layer.id===x.layer.id)),repaired:!!patch,width:x.box.width,height:x.box.height})
+  rows.push({id:x.layer.id,name:x.layer.name,role:x.layer.role,visible:x.visibleCount,hidden:x.hiddenCount,missing:requiredMissing,excluded:x.invalidHidden,weak,candidate:!!raw,candidateId:candidateId(m,x),changed:!!baseline&&changedMask(x,baseline.parts.find(v=>v.layer.id===x.layer.id)),repaired:!!patch,width:x.box.width,height:x.box.height})
  }
  return {source,plan,parts,candidateParts,rows,missing,partial}
 }
 export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
  const q=reviewSchema.parse(input),a=asset(p,q),document=wpdlSchema.parse({...q.document,excludeUnassigned:true}),m=verifyDoc(p,a,document),job=document.strJob!
  const review=digest(JSON.stringify(document)),r=await build(p,a,document,m,true)
- const empty=[...r.plan.empty,...r.plan.parts.filter(p=>p.invalidHidden>0).map(p=>p.layer.name+' (가림 범위 오류 '+p.invalidHidden+'px)'),...r.parts.filter(p=>!p.visiblePixels&&!p.repairFilledPixels).map(p=>p.name)]
+ // makeUecoPlan already excludes strokes that have no valid upper owner. They are
+ // warnings, not empty layers; the valid mask remains safe for inpainting and export.
+ const empty=[...r.plan.empty,...r.parts.filter(p=>!p.visiblePixels&&!p.repairFilledPixels).map(p=>p.name)]
+ const excluded=r.rows.reduce((n,x)=>n+x.excluded,0),usable=r.parts.filter(p=>p.visiblePixels||p.repairFilledPixels).map(p=>p.id)
  if(!r.parts.length)err('유효 레이어가 없습니다. 편집 범위를 확인하세요.')
  if(r.parts.length>MAX_SEMANTIC_PARTS)err('PSD·OpenBone 안전 한도 '+MAX_SEMANTIC_PARTS+'개를 초과했습니다.')
  // Keep only the most recent computed review; immutable raw candidates and WPDL remain.
@@ -130,11 +133,11 @@ export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
   write(p,job,'review-'+review+'.png',await png(compositeParts(a.width,a.height,r.parts),a.width,a.height))
   fs.writeFileSync(pathFor(p,job,'review-'+review,'_candidate-composite.png'),await png(compositeParts(a.width,a.height,r.candidateParts),a.width,a.height))
   for(const v of r.parts)fs.writeFileSync(pathFor(p,job,'review-'+review,v.id+'.png'),await png(v.rgba,v.box.width,v.box.height))
-  atomic(JSON.stringify({document,parts:r.parts.map(p=>p.id),missing:r.missing,empty,unfinished:r.plan.unfinished}),p.id,dir(job),'review-'+review+'.json')
+  atomic(JSON.stringify({document,parts:r.parts.map(p=>p.id),usable,missing:r.missing,empty,unfinished:r.plan.unfinished}),p.id,dir(job),'review-'+review+'.json')
   for(const f of fs.readdirSync(pathFor(p,job)))if(/^review-[a-f0-9]{64}(\.(json|png))?$/.test(f)&&!f.startsWith('review-'+review))fs.rmSync(pathFor(p,job,f),{recursive:true,force:true})
  }catch(e){throw e}
- logEvent('str-review',{outcome:'ok',stats:{parts:r.parts.length,sourcePixels:r.plan.foreground,unassignedPixels:r.plan.unassigned,repairPixels:r.rows.reduce((n,x)=>n+x.hidden,0),repairFilledPixels:r.rows.reduce((n,x)=>n+x.hidden-x.missing,0)}})
- return {job,review,rows:r.rows,unassigned:r.plan.unassigned,foreground:r.plan.foreground,empty,unfinished:r.plan.unfinished,missing:r.missing,partial:r.partial,ready:!empty.length&&!r.plan.unfinished.length}
+ logEvent('str-review',{outcome:'ok',stats:{parts:r.parts.length,sourcePixels:r.plan.foreground,unassignedPixels:r.plan.unassigned,repairPixels:r.rows.reduce((n,x)=>n+x.hidden,0),repairFilledPixels:r.rows.reduce((n,x)=>n+x.hidden-x.missing,0),invalidHiddenPixels:excluded}})
+ return {job,review,rows:r.rows,unassigned:r.plan.unassigned,foreground:r.plan.foreground,empty,unfinished:r.plan.unfinished,missing:r.missing,excluded,partial:r.partial,ready:usable.length>0}
 }
 /** One confirmed call for one changed layer. Bind it to the reviewed snapshot. */
 export async function repairStr(p:Project,input:unknown,signal:AbortSignal){
@@ -142,7 +145,10 @@ export async function repairStr(p:Project,input:unknown,signal:AbortSignal){
  const snapshot=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(q.job),'review-'+q.review+'.json').toString())),d=snapshot.document,m=verifyDoc(p,a,d)
  if(d.strJob!==q.job||digest(JSON.stringify(d))!==q.review)err('검수본 불일치')
  const r=await build(p,a,d,m,true),row=r.rows.find(v=>v.id===q.layer),part=r.plan.parts.find(v=>v.layer.id===q.layer)
- if(!row?.changed||!row.missing||!part||part.invalidHidden)err('변경된 레이어의 미복원 가림만 추가 복원할 수 있습니다.')
+ if(!part||!row)err('검수본에 해당 레이어가 없습니다.')
+ if(!row!.changed)err('변경된 레이어만 추가 복원할 수 있습니다.')
+ if(!row!.missing)err('유효한 미복원 가림이 없습니다.')
+ if(row!.excluded)logEvent('str-repair-excluded',{outcome:'ok',stats:{invalidHiddenPixels:row!.excluded,repairPixels:row!.missing}})
  const prior=mergeRepair(await candidate(p,q.job,m,part!),await readRepair(p,q.job,a,part!),part!)
  // Every request explicitly authorizes exactly one call. No automatic retry.
  const patch=await generateStrRepair(p,a,q.job,part!,r.source,prior,{model:q.model,effort:q.effort},signal)
@@ -164,10 +170,14 @@ export async function exportStr(p:Project,input:unknown){
  const q=exportSchema.parse(input),a=asset(p,q),saved=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(q.job),'review-'+q.review+'.json').toString())),d=saved.document,m=verifyDoc(p,a,d)
  if(d.strJob!==q.job||digest(JSON.stringify(d))!==q.review)err('검수본 불일치')
  const r=await build(p,a,d,m)
- if(saved.empty.length||saved.unfinished.length||r.plan.empty.length||r.plan.parts.some(p=>p.invalidHidden>0)||r.plan.unfinished.length||!r.parts.length||r.parts.some(p=>!p.visiblePixels&&!p.repairFilledPixels))err('빈 또는 미완성 레이어를 먼저 편집하세요.')
+ const usable=r.parts.filter(p=>p.visiblePixels||p.repairFilledPixels)
+ if(!usable.length)err('내보낼 유효한 레이어가 없습니다.')
+ if(saved.usable&&JSON.stringify(saved.usable)!==JSON.stringify(usable.map(p=>p.id)))err('검수본의 유효 레이어가 변경되었습니다. 다시 검수하세요.')
+ if((saved.empty.length||saved.unfinished.length||r.plan.empty.length||r.plan.unfinished.length||usable.length!==r.parts.length)&&!q.allowIncomplete)err('빈 또는 미완성 레이어를 제외한 결과를 승인하세요.')
  if(r.missing&&!q.allowMissing)err('복원되지 않은 픽셀을 검토하고 명시적으로 승인하세요.')
- const plan=semanticPlan.parse({parts:r.parts.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,pivot:p.pivot,points:[[p.box.x/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,(p.box.y+p.box.height)/a.height],[p.box.x/a.width,(p.box.y+p.box.height)/a.height]]}))})
- return writeLayeredPsd(a.width,a.height,a.id,plan,r.parts,true)
+ if(r.rows.some(x=>x.excluded>0)&&!q.allowExcluded)err('가림 범위 밖의 칠을 제외한 검수 결과를 승인하세요.')
+ const plan=semanticPlan.parse({parts:usable.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,pivot:p.pivot,points:[[p.box.x/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,(p.box.y+p.box.height)/a.height],[p.box.x/a.width,(p.box.y+p.box.height)/a.height]]}))})
+ return writeLayeredPsd(a.width,a.height,a.id,plan,usable,true)
 }
 
 /** Link approved native masks and immutable Marigold maps to the exact PSD
@@ -175,11 +185,13 @@ export async function exportStr(p:Project,input:unknown){
 export async function strRigMasks(p:Project,a:Asset,reference:{job:string;review:string},layers:{id:string;box:DecomposedPart['box'];rgba:Uint8Array}[],signal:AbortSignal){
  const job=id64.parse(reference.job),review=id64.parse(reference.review)
  const saved=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(job),'review-'+review+'.json').toString())),d=saved.document,m=verifyDoc(p,a,d)
- if(d.strJob!==job||digest(JSON.stringify(d))!==review||saved.empty.length||saved.unfinished.length)err('관절 분석용 STR 검수본 불일치')
+ if(d.strJob!==job||digest(JSON.stringify(d))!==review)err('관절 분석용 STR 검수본 불일치')
  const source=await src(p,a),plan=makeUecoPlan(d,source,null)
- if(plan.parts.length!==layers.length||saved.parts.length!==layers.length)err('PSD 레이어와 STR 검수본 불일치')
+ const included=saved.usable??saved.parts
+ const masks=plan.parts.filter(x=>included.includes(x.layer.id))
+ if(masks.length!==layers.length||included.length!==layers.length||masks.some((x,i)=>x.layer.id!==included[i]))err('PSD 레이어와 STR 검수본 불일치')
  const byId=new Map(layers.map(l=>[l.id,l])),evidence:RigEvidenceLayer[]=[]
- for(const x of plan.parts){
+ for(const x of masks){
   signal.throwIfAborted()
   const l=byId.get(x.layer.id),b=x.box
   if(!l||!saved.parts.includes(x.layer.id)||JSON.stringify(l.box)!==JSON.stringify(b)||l.rgba.length!==b.width*b.height*4)err('PSD 파트와 STR 원본 좌표 불일치')
@@ -197,8 +209,11 @@ export async function strRigMasks(p:Project,a:Asset,reference:{job:string;review
   }
   evidence.push({id:x.layer.id,box:b,rgba:l!.rgba,visible:x.visible,hidden:x.hidden,depth,depthValid,candidateId:cid})
  }
- // Ownership is indexed by original document order. Review-ready means no
- // skipped/unclosed layers; verify rather than assuming a correspondence.
- if(d.layers.length!==evidence.length||d.layers.some((l,i)=>l.id!==evidence[i].id))err('STR 소유권 레이어 순서 불일치')
- return {layers:evidence,owner:plan.owner}
+ // Map document indices to the exported nonempty layer order, without moving
+ // pixels. A skipped layer must not own any visible source pixels.
+ const indices=new Map(evidence.map((l,i)=>[l.id,i+1])),remap=new Uint32Array(d.layers.length+1)
+ for(const [i,l] of d.layers.entries())remap[i+1]=indices.get(l.id)??0
+ const owner=new Uint32Array(plan.owner.length)
+ for(let j=0;j<owner.length;j++){const old=plan.owner[j];if(old&&!remap[old])err('제외 레이어에 원본 소유 픽셀이 있습니다.');owner[j]=remap[old]}
+ return {layers:evidence,owner}
 }

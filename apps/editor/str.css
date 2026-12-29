@@ -25,3 +25,6 @@
 .str-split-divider{position:absolute;left:50%;height:100%;width:2px;background:#fff;pointer-events:none}
 .str-split-label{position:absolute;top:10px;background:#0e1722d9;color:white;padding:5px 10px;border-radius:5px;pointer-events:none}.str-split-label.left{left:10px}.str-split-label.right{right:10px}
 .str-split-reset{position:absolute;bottom:10px;left:50%;transform:translateX(-50%)}
+
+/* Quality checks are advisory yellow text in STR review. */
+.dive-workshop .part-tools .warn,.dive-workshop .str-sheet .warn{color:#ffcf70}
