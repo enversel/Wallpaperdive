@@ -120,6 +120,39 @@ try{
  await dialog.getByText('02　복원본 검수').waitFor()
  assert.equal(readFileSync(calls,'utf8').trim(),'inference')
  await dialog.getByText(/미지정 배경 64px 제외/).waitFor()
+ // Deliberately unlinked candidate: identify missing layer, allow reconnect
+ // without rerunning physical inference.
+ await dialog.getByRole('button',{name:'레이어·가림 영역 다시 편집'}).click()
+ await dialog.locator('.ueco-select').filter({hasText:'back hair'}).click()
+ await dialog.getByLabel('복원 후보 연결').selectOption('')
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
+ await dialog.getByLabel('미복원 파츠 목록').getByRole('button',{name:/back hair.*후보 미연결/}).waitFor()
+ await dialog.getByRole('button',{name:'레이어·가림 영역 다시 편집'}).click()
+ await dialog.locator('.ueco-select').filter({hasText:'back hair'}).click()
+ await dialog.getByLabel('복원 후보 연결').selectOption('st_back')
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+ // Actual browser overflow regression at a short viewport.
+ await page.setViewportSize({width:1100,height:620})
+ const scroll=dialog.getByLabel('파츠 시트와 조립본 스크롤 영역')
+ const dimensions=await scroll.evaluate(e=>({height:e.clientHeight,content:e.scrollHeight,overflow:getComputedStyle(e).overflowY}))
+ assert.equal(dimensions.overflow,'auto');assert(dimensions.content>dimensions.height)
+ await scroll.hover();await page.mouse.wheel(0,1000)
+ await page.waitForFunction(()=>document.querySelector('.str-canvas')!.scrollTop>0)
+ const bottom=dialog.locator('.str-sheet figure').last().getByRole('button',{name:'깊이'});await bottom.scrollIntoViewIfNeeded()
+ assert(await bottom.isVisible())
+ await page.setViewportSize({width:1440,height:900})
+ // Generated colors must actually be rendered from the candidate, while the
+ // legacy/actual composite and output PSD keep visible source pixels exact.
+ async function compositeAt(x:number,y:number){const url=await dialog.getByAltText('조립본',{exact:true}).getAttribute('src');const data=await (await page.request.get(origin+url)).body();const rgba=await sharp(data).ensureAlpha().raw().toBuffer();return Array.from(rgba.subarray((y*w+x)*4,(y*w+x)*4+4))}
+ assert.deepEqual(await compositeAt(25,25),[220,55,55,255])
+ await dialog.getByRole('button',{name:'실제 PSD 조립본',exact:true}).click()
+ assert.deepEqual(await compositeAt(25,25),[180,40,60,255])
+ await dialog.getByRole('button',{name:'복원 후보 조립본',exact:true}).click()
+ assert.deepEqual(await compositeAt(25,25),[220,55,55,255])
+
  const psdEvent=page.waitForEvent('download');await dialog.getByRole('button',{name:'PSD 저장',exact:true}).click()
  const psd=join(dir,'result.psd');await (await psdEvent).saveAs(psd)
  const result=readLayeredPsd(readFileSync(psd),w,h,d.asset);assert.equal(result.parts.length,2)

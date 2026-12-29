@@ -84,8 +84,8 @@ async function candidate(p:Project,j:string,m:Meta,part:UMask){
  const b=part.box,file=read(MAX_CANDIDATES,p.id,dir(j),id+'-raw.png')
  return sharp(file,{limitInputPixels:12_000_000}).extract({left:b.x,top:b.y,width:b.width,height:b.height}).ensureAlpha().raw().toBuffer()
 }
-async function build(p:Project,a:Asset,d:Wpdl,m:Meta){
- const source=await src(p,a),plan=makeUecoPlan({...d,excludeUnassigned:true},source,null),parts:DecomposedPart[]=[],rows:StrRow[]=[]
+async function build(p:Project,a:Asset,d:Wpdl,m:Meta,includeCandidatePreview=false){
+ const source=await src(p,a),plan=makeUecoPlan({...d,excludeUnassigned:true},source,null),parts:DecomposedPart[]=[],candidateParts:DecomposedPart[]=[],rows:StrRow[]=[]
  let missing=0,partial=0
  for(const [i,x] of plan.parts.entries()){
   const c=await candidate(p,d.strJob!,m,x),r=uecoRaster(source,a.width,x,plan.parts.length-i,c?{rgba:c,box:x.box}:undefined)
@@ -94,13 +94,20 @@ async function build(p:Project,a:Asset,d:Wpdl,m:Meta){
   // No accidental source pixel graft into hidden regions; actual alpha and RGBA are preserved.
   let requiredMissing=0;for(let k=0;k<x.hidden.length;k++)if(x.hidden[k]&&!x.padding?.[k]&&r.part.rgba[k*4+3]===0)requiredMissing++
   parts.push(r.part);missing+=requiredMissing;partial+=x.partialHidden
+  if(includeCandidatePreview){
+   // Diagnostic only: use the generated RGBA (including its real alpha) in
+   // the approved visible/hidden region. An explicitly unlinked manual layer
+   // remains original-only. Never feed these preview pixels to PSD/export.
+   if(c){const rgba=new Uint8Array(c.length);for(let k=0;k<x.visible.length;k++)if(x.visible[k]||x.hidden[k])rgba.set(c.subarray(k*4,k*4+4),k*4);candidateParts.push({...r.part,rgba})}
+   else candidateParts.push(r.part)
+  }
   rows.push({id:x.layer.id,name:x.layer.name,role:x.layer.role,visible:x.visibleCount,hidden:x.hiddenCount,missing:requiredMissing,weak,candidate:!!c,candidateId:candidateId(m,x),width:x.box.width,height:x.box.height})
  }
- return {source,plan,parts,rows,missing,partial}
+ return {source,plan,parts,candidateParts,rows,missing,partial}
 }
 export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
  const q=reviewSchema.parse(input),a=asset(p,q),document=wpdlSchema.parse({...q.document,excludeUnassigned:true}),m=verifyDoc(p,a,document),job=document.strJob!
- const review=digest(JSON.stringify(document)),r=await build(p,a,document,m)
+ const review=digest(JSON.stringify(document)),r=await build(p,a,document,m,true)
  const empty=[...r.plan.empty,...r.plan.parts.filter(p=>p.invalidHidden>0).map(p=>p.layer.name+' (가림 범위 오류 '+p.invalidHidden+'px)'),...r.parts.filter(p=>!p.visiblePixels&&!p.repairFilledPixels).map(p=>p.name)]
  if(!r.parts.length)err('유효 레이어가 없습니다. 편집 범위를 확인하세요.')
  if(r.parts.length>MAX_SEMANTIC_PARTS)err('PSD·OpenBone 안전 한도 '+MAX_SEMANTIC_PARTS+'개를 초과했습니다.')
@@ -108,6 +115,7 @@ export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
  const out=pathFor(p,job,'review-'+review);fs.mkdirSync(out,{recursive:true})
  try{
   write(p,job,'review-'+review+'.png',await png(compositeParts(a.width,a.height,r.parts),a.width,a.height))
+  fs.writeFileSync(pathFor(p,job,'review-'+review,'_candidate-composite.png'),await png(compositeParts(a.width,a.height,r.candidateParts),a.width,a.height))
   for(const v of r.parts)fs.writeFileSync(pathFor(p,job,'review-'+review,v.id+'.png'),await png(v.rgba,v.box.width,v.box.height))
   atomic(JSON.stringify({document,parts:r.parts.map(p=>p.id),missing:r.missing,empty,unfinished:r.plan.unfinished}),p.id,dir(job),'review-'+review+'.json')
   for(const f of fs.readdirSync(pathFor(p,job)))if(/^review-[a-f0-9]{64}(\.(json|png))?$/.test(f)&&!f.startsWith('review-'+review))fs.rmSync(pathFor(p,job,f),{recursive:true,force:true})
@@ -120,6 +128,7 @@ export function strPreview(p:Project,aId:string,job:string,review:string,kind:st
  if(kind.startsWith('raw-')||kind.startsWith('depth-')){const depth=kind.startsWith('depth-'),id=layerId.parse(kind.slice(depth?6:4));if(!m.candidates.includes(id))err('후보 없음');return read(MAX_CANDIDATES,p.id,dir(job),id+(depth?'-depth.png':'-raw.png'))}
  const r=id64.parse(review),v=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(job),'review-'+r+'.json').toString()))
  if(kind==='composite')return read(MAX_CANDIDATES,p.id,dir(job),'review-'+r+'.png')
+ if(kind==='_candidate-composite')return read(MAX_CANDIDATES,p.id,dir(job),'review-'+r,'_candidate-composite.png')
  if(!v.parts.includes(kind))err('레이어 없음')
  return read(MAX_CANDIDATES,p.id,dir(job),'review-'+r,layerId.parse(kind)+'.png')
 }
