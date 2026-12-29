@@ -4,6 +4,7 @@ import type {OpenBoneDocument} from '@openbone/core'
 import type {Asset,Project,BoneRig} from '../../packages/schema.ts'
 import {motionAnatomy,type MotionExtras} from '../../packages/motion-plan.ts'
 import {foregroundFrame} from '../../packages/dday-foreground.ts'
+import type {Box} from '../../packages/decomposition.ts'
 import {RIG_MAX_IMAGES} from '../../packages/rig-limits.ts'
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
 import {inspect,store,check,Problem} from './storage.ts'
@@ -43,6 +44,31 @@ export async function decodeVariant(output:Buffer,width:number,height:number){
  if(Math.abs((l+r)/2-(f.x+(f.width-1)/2))>f.width*.36||Math.abs((t+b)/2-(f.y+(f.height-1)/2))>f.height*.36)throw new Problem('ImageGen 파츠 중심이 크게 어긋났습니다.')
  return await sharp(raw,{raw:{width:1024,height:1024,channels:4}}).extract({left:f.x,top:f.y,width:f.width,height:f.height}).resize(width,height,{fit:'fill',kernel:'linear'}).png().toBuffer()
 }
+/** Focus a facial replacement on its real alpha footprint, never move the
+ * slot or enlarge the texture. Tiny guarded corner remnants do not determine
+ * the zoom. The original pixels outside this rectangle remain byte-identical. */
+export function facialVariantBox(rgba:Uint8Array,w:number,h:number):Box{
+ const full={x:0,y:0,width:w,height:h};if(rgba.length!==w*h*4)return full
+ const mask=new Uint8Array(w*h);for(let i=0;i<mask.length;i++)mask[i]=rgba[i*4+3]>=16?1:0
+ // The corner rule here affects only the focus rectangle, not the actual
+ // texture. Preserve even ignored islands exactly outside the patch.
+ if(Math.min(w,h)>=64){
+  const size=Math.ceil(Math.min(w,h)*.045),near=size+Math.ceil(Math.min(w,h)*.08),cs=[[0,0],[w-1,0],[0,h-1],[w-1,h-1]],counts=[0,0,0,0],protectedCorners=new Set<number>();let core=0
+  for(let i=0;i<mask.length;i++)if(mask[i]){const x=i%w,y=Math.floor(i/w),c=cs.findIndex(([a,b])=>Math.abs(x-a)<size&&Math.abs(y-b)<size);if(c>=0){counts[c]++;continue}core++;cs.forEach(([a,b],j)=>{if(Math.abs(x-a)<near&&Math.abs(y-b)<near)protectedCorners.add(j)})}
+  if(core>=16&&counts.reduce((a,b)=>a+b,0)<=Math.max(2,Math.floor(core*.1)))for(let i=0;i<mask.length;i++)if(mask[i]){const x=i%w,y=Math.floor(i/w),j=cs.findIndex(([a,b])=>Math.abs(x-a)<size&&Math.abs(y-b)<size);if(j>=0&&!protectedCorners.has(j)&&counts[j]<=Math.max(2,Math.floor(w*h*.001)))mask[i]=0}
+ }
+ let l=w,r=-1,t=h,b=-1
+ for(let i=0;i<mask.length;i++)if(mask[i]){const x=i%w,y=Math.floor(i/w);l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y)}
+ if(r<l||b<t)return full
+ const pad=Math.max(3,Math.ceil(Math.max(r-l+1,b-t+1)*.15));l=Math.max(0,l-pad);r=Math.min(w-1,r+pad);t=Math.max(0,t-pad);b=Math.min(h-1,b+pad)
+ const box={x:l,y:t,width:r-l+1,height:b-t+1};return box.width>=2&&box.height>=2&&box.width*box.height<w*h*.75?box:full
+}
+export async function insertFacialVariant(source:Buffer,patch:Buffer,box:Box,w:number,h:number){
+ const [base,next]=await Promise.all([sharp(source).ensureAlpha().raw().toBuffer(),sharp(patch).ensureAlpha().raw().toBuffer()])
+ if(base.length!==w*h*4||next.length!==box.width*box.height*4||box.x<0||box.y<0||box.x+box.width>w||box.y+box.height>h)throw new Problem('표정 파츠 원본 좌표 오류')
+ for(let y=0;y<box.height;y++)next.copy(base,((box.y+y)*w+box.x)*4,y*box.width*4,(y+1)*box.width*4)
+ return sharp(base,{raw:{width:w,height:h,channels:4}}).png().toBuffer()
+}
 export async function generateMotionVariants(p:Project,d:OpenBoneDocument,pngs:Map<string,Buffer>,extras:MotionExtras,options:MotionImageOptions|undefined,signal:AbortSignal,parts:BoneRig['parts']=[]){
  if(!extras.variants.length)return {document:d,assets:[] as Asset[]}
  if(!options)throw new Problem('새 파츠 그림이 필요한 동작입니다. ImageGen 혼합 제작을 켜고 다시 요청하세요.')
@@ -59,28 +85,32 @@ export async function generateMotionVariants(p:Project,d:OpenBoneDocument,pngs:M
  let document=d
  for(const v of extras.variants){
   signal.throwIfAborted();check(p)
-  const {img,base,slot}=slotBase(d,v.slot),f=foregroundFrame(img.width,img.height,1024,48),src=pngs.get(img.src)!
-  const resized=await sharp(src).resize(f.width,f.height,{fit:'fill',kernel:'linear'}).png().toBuffer()
+  const {img,base,slot}=slotBase(d,v.slot),src=pngs.get(img.src)!
+  const part=parts[Number(v.slot.replace('slot_part_',''))],role=part?.role,box=role==='eye'||role==='mouth'||role==='brow'?facialVariantBox(await sharp(src).ensureAlpha().raw().toBuffer(),img.width,img.height):{x:0,y:0,width:img.width,height:img.height}
+  const focused=box.width!==img.width||box.height!==img.height,f=foregroundFrame(box.width,box.height,1024,48)
+  const resized=await sharp(src).extract({left:box.x,top:box.y,width:box.width,height:box.height}).resize(f.width,f.height,{fit:'fill',kernel:'linear'}).png().toBuffer()
   const frame=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).composite([{input:resized,left:f.x,top:f.y}]).png().toBuffer()
   const refs:Asset[]=[],trans=new Map<string,Buffer>()
   for(const [data,label] of [[frame,'motion-fixed-slot.png'],[context,'motion-character-reference.png']] as const){const a=await inspect(data,label);if(!trans.has(a.id)){refs.push(a);trans.set(a.id,data)}}
-  const prompt='WALLPAPERDIVE MOTION VARIANT. Reference 1 is a physically fixed 1024x1024 transparent canvas with the approved original part texture. Reference 2 is the character context ONLY; never draw surrounding parts. Create ONLY one alternate complete RGBA drawing of the exact same slot for the requested motion, same anchor, orientation, identity, texture scale, material and lighting. Keep it inside the given frame on the original coordinate system; do not recenter, free-resize, add guides, labels, checkerboard or unrelated pixels. True transparent PNG with transparent gutters. No background. The candidate is swapped into the exact existing rig geometry, so never change placement. Target: '+JSON.stringify({slot:v.slot,variant:v.name,description:v.description,sourcePixelSize:[img.width,img.height],originalArtboard:[d.width,d.height],originalPartBox:parts[Number(v.slot.replace('slot_part_',''))]?.box??null,originalJoint:motionAnatomy(d).find(b=>b.id===slot.bone)?.artboard??null,frame:f,sourcePixelToFrame:{x:f.x,y:f.y,scaleX:f.width/img.width,scaleY:f.height/img.height}})
+  const prompt='WALLPAPERDIVE MOTION VARIANT. Reference 1 is a physically fixed 1024x1024 transparent canvas with the approved original part texture. Reference 2 is the character context ONLY; never draw surrounding parts. Create ONLY one alternate complete RGBA drawing of the exact same slot for the requested motion, same anchor, orientation, identity, texture scale, material and lighting. Keep it inside the given frame on the original coordinate system; do not recenter, free-resize, add guides, labels, checkerboard or unrelated pixels. True transparent PNG with transparent gutters. No background. The candidate is swapped into the exact existing rig geometry, so never change placement. The reference may zoom an exact source texture crop; generate only within that crop, without shifting or scaling the features relative to reference 1. For closed eyes draw closed eyelid/lash lines, not open pupils or whites. Target: '+JSON.stringify({slot:v.slot,variant:v.name,description:v.description,sourcePixelSize:[img.width,img.height],originalArtboard:[d.width,d.height],originalPartBox:parts[Number(v.slot.replace('slot_part_',''))]?.box??null,originalJoint:motionAnatomy(d).find(b=>b.id===slot.bone)?.artboard??null,frame:f,sourceTextureCrop:box,sourcePixelToFrame:{x:f.x-box.x*f.width/box.width,y:f.y-box.y*f.height/box.height,scaleX:f.width/box.width,scaleY:f.height/box.height}})
   const generate=(suffix:string)=>produceImage({...p,assets:[...p.assets.filter(a=>!trans.has(a.id)),...refs]},{...options,revision:p.revision,attachments:refs.map(a=>a.id),resolution:'1024×1024',transparent:true},prompt+suffix,signal,()=>{},trans)
   let result=await generate(''),png:Buffer
   const decode=async()=>{
    if(!result.output)throw new Problem('ImageGen 모션 파츠 출력 없음')
    signal.throwIfAborted();check(p)
-   const data=await decodeVariant(result.output,img.width,img.height)
+   const patch=await decodeVariant(result.output,box.width,box.height)
+   const data=focused?await insertFacialVariant(src,patch,box,img.width,img.height):patch
    const [rgba,original]=await Promise.all([sharp(data).ensureAlpha().raw().toBuffer(),sharp(src).ensureAlpha().raw().toBuffer()])
-   const n=img.width*img.height,alpha=new Uint8Array(n);let oldVisible=0,newVisible=0
-   for(let i=0;i<n;i++){alpha[i]=rgba[i*4+3];if(original[i*4+3]>16)oldVisible++;if(alpha[i]>16)newVisible++}
-   if(oldVisible/n<.8&&newVisible/n>.98)throw new Problem('ImageGen 교체 파츠 안쪽의 배경이 불투명합니다.')
+   const n=img.width*img.height,alpha=new Uint8Array(n),area=box.width*box.height;let oldVisible=0,newVisible=0
+   for(let i=0;i<n;i++){alpha[i]=rgba[i*4+3];const x=i%img.width,y=Math.floor(i/img.width);if(x>=box.x&&x<box.x+box.width&&y>=box.y&&y<box.y+box.height){if(original[i*4+3]>16)oldVisible++;if(alpha[i]>16)newVisible++}}
+   if(oldVisible/area<.8&&newVisible/area>.98)throw new Problem('ImageGen 교체 파츠 안쪽의 배경이 불투명합니다.')
    if(base.type==='mesh'&&!coversAlpha(base,alpha,img.width,img.height))throw new Problem('새 그림이 기존 메쉬의 UV 범위를 넘었습니다. 파츠 자체의 재리깅이 필요합니다.')
    if(createHash('sha256').update(data).digest('hex')+'.png'===img.src)throw new Problem('ImageGen이 원본 파츠를 그대로 반환했습니다.')
    return data
   }
   try{png=await decode()}catch(err){
    signal.throwIfAborted();check(p)
+   if(role==='eye'||role==='mouth'||role==='brow')throw new Problem('표정 파츠 '+v.name+' 검증 실패 · '+(err instanceof Error?err.message:'프레임 오류')+' · 자동 재생성 없이 기존 모션 유지')
    // Only retry this texture once, never the previously accepted variants.
    result=await generate(' Prior attempt did not pass true-alpha/fixed-frame/alternate-art validation. Correct only this slot, with transparent gutters and a visible requested variant. ')
    png=await decode().catch(()=>{throw new Problem('ImageGen 교체 파츠 '+v.name+' 검증 실패 · '+(err instanceof Error?err.message:'프레임 오류')+' · 기존 모션 유지')})

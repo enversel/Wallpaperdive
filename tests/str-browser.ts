@@ -11,6 +11,7 @@ import {readLayeredPsd} from '../apps/server/psd.ts'
 import {compositeParts} from '../packages/decomposition.ts'
 import {wpdlSchema,layerMask} from '../packages/ueco.ts'
 import {installCli} from './fakeCodex'
+import {facialBrowserFixture} from './facial-browser-fixture.ts'
 const dir=mkdtempSync(join(tmpdir(),'STR fixture ')),port=process.env.WD_STR_TEST_PORT||'47889',origin='http://127.0.0.1:'+port
 const w=128,h=128,raw=new Uint8Array(w*h*4),expected=new Uint8Array(raw.length),front=new Uint8Array(raw.length),back=new Uint8Array(raw.length),depth=new Uint8Array(w*h).fill(128)
 function paint(dst:Uint8Array,x0:number,y0:number,x1:number,y1:number,rgba:number[]){for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)dst.set(rgba,(y*w+x)*4)}
@@ -66,8 +67,19 @@ else if(args[0]==='app-server'){
   event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
   event('turn/completed',{turn:{id:turnId,status:'completed'}});return
  }
+ if(text.includes('WALLPAPERDIVE MOTION VARIANT')){
+  const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert(c.variant==='closed_lash');assert.equal(p.input.filter(v=>v.type==='localImage').length,2)
+  const f=c.frame,svg='<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><g stroke="#302030" stroke-width="14" fill="none"><path d="M '+(f.x+f.width*.11)+' '+(f.y+f.height*.5)+' Q '+(f.x+f.width*.27)+' '+(f.y+f.height*.8)+' '+(f.x+f.width*.43)+' '+(f.y+f.height*.5)+' M '+(f.x+f.width*.57)+' '+(f.y+f.height*.5)+' Q '+(f.x+f.width*.73)+' '+(f.y+f.height*.8)+' '+(f.x+f.width*.89)+' '+(f.y+f.height*.5)+'"/></g></svg>'
+  const sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default,output=await sharp(Buffer.from(svg)).png().toBuffer()
+  fs.appendFileSync(${JSON.stringify(calls)},'closed-lash\\n');const item={id:'closed-lash',type:'imageGeneration',status:'completed',result:output.toString('base64')};event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
  if(text.includes('You are a motion director for an existing OpenBone rig')){
   const assert=require('node:assert/strict'),c=JSON.parse(text.split('\\n').at(-1)),refs=p.input.filter(v=>v.type==='localImage')
+  if(c.user.includes('깜빡')){
+   assert(c.facialIntent);const a=c.animations[0],eye=c.anatomy.find(x=>x.name==='eyelash'),white=c.anatomy.find(x=>x.name==='eyewhite'),iris=c.anatomy.find(x=>x.name==='irides');assert(eye&&white&&iris)
+   const old=eye.attachments[0],closed='closed_lash',exists=eye.attachments.includes(closed),keys=(part,value)=>[{time:0,attachment:part.attachments[0]},{time:1,attachment:value},{time:1.15,attachment:part.attachments[0]},{time:a.duration,attachment:part.attachments[0]}]
+   fs.appendFileSync(${JSON.stringify(calls)},'face-plan\\n');event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ops:[],summary:'눈 감고 뜨기',phases:[{time:0,label:'open'},{time:1,label:'closed'},{time:1.15,label:'open'}],ik:[],variants:exists?[]:[{slot:eye.slot,name:closed,description:'closed eyes, only closed lash outlines'}],swaps:[{slot:eye.slot,keys:keys(eye,closed)},{slot:white.slot,keys:keys(white,null)},{slot:iris.slot,keys:keys(iris,null)}],drawOrder:[]})}});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+  }
   assert.equal(refs.length,1);assert(fs.statSync(refs[0].path).size>0);assert.equal(c.motionIntent.kind,'hair');assert(c.anatomicalConstraints);assert.equal(c.motionIntent.chains.length,0)
   assert.equal(c.anatomy.filter(v=>v.verified).length,2);assert(c.sideConvention.includes('SCREEN'))
   const part=c.anatomy.find(x=>x.role==='front_hair'),bone=c.bones.find(x=>x.id===part.bone),a=c.animations[0]
@@ -256,6 +268,7 @@ try{
  await dialog.getByRole('button',{name:'관절 계획 승인'}).click()
  await dialog.getByRole('button',{name:'캐릭터 생성 · OpenBone 프리뷰'}).click()
  await dialog.getByText('05　리깅 검수').waitFor()
+ await dialog.getByText(/최초 검수는 기본 자세입니다/).waitFor()
  await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click()
  await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint')
  await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor();await page.getByRole('button',{name:'원본 텍스처로 되돌리기'}).click();await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor({state:'detached'})
@@ -279,6 +292,11 @@ try{
  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
  await page.getByText(/모션 계획 중단.*CLI 호출 없음/).waitFor()
  assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
+ // Facial request on the hair-only model: acknowledged deficiency before any CLI/ImageGen call.
+ await page.getByLabel('OpenBone 모션 요청').fill('화면 왼쪽 눈을 윙크하고 기본 자세로 돌아오기')
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
+ await page.getByText(/표정.*계획 중단.*CLI 호출 없음|모션 계획 중단.*표정.*CLI 호출 없음/).waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
  const logfile=join(dir,'projects','logs','Wallpaperdive.log')
  // Decision logging is asynchronous and deliberately cannot block the editor.
  const until=Date.now()+5000;while(!readFileSync(logfile,'utf8').includes('"phase":"motion-decision"')&&Date.now()<until)await new Promise(r=>setTimeout(r,50))
@@ -292,7 +310,37 @@ try{
  const denied=events.find(e=>e.phase==='motion-preflight'&&e.reason==='motion-missing-chain'&&e.stats.blocked===1)
  assert(denied?.motionTrace);assert(!events.some(e=>e.phase==='motion-planner'&&e.motionTrace===denied.motionTrace))
  assert(!logText.includes(d.asset)&&!logText.includes('st_front')&&!logText.includes('source.png')&&!logText.includes('앞머리를 부드럽게'))
+ // Native STR browser and Codex broker: create just a closed-lash alternate, persist once, then reuse for Hover with hybrid disabled.
+ const facial=await facialBrowserFixture(),backupFile=join(dir,'face-fixture.wallpaperdive');writeFileSync(backupFile,JSON.stringify(facial))
+ await page.locator('header button.project').click()
+ await page.locator('input[type=file][accept=".wallpaperdive"]').setInputFiles(backupFile)
+ await page.locator('header button.project').getByText('STR facial fixture',{exact:true}).waitFor()
+ if(await page.locator('.modal').isVisible())await page.keyboard.press('Escape')
+ await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+ await page.getByLabel('OpenBone 모션 요청').waitFor()
+ const auth={Origin:origin,'X-WD':(await page.locator('meta[name=session]').getAttribute('content'))!}
+ const call=async(route:string,body:unknown={})=>{const res=await page.request.post(origin+'/'+route,{headers:auth,data:JSON.stringify(body)});const result=await res.json();if(!res.ok)throw Error(route+': '+result.error);return result}
+ const projectId=(await call('list')).projects.find((p:any)=>p.title==='STR facial fixture').id
+ const readRig=async()=>{const p=(await call('open',{id:projectId})).project;return p.layers.find((l:any)=>l.boneRig).boneRig}
+ const originalRig=await readRig()
+ await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click();await page.getByLabel('대화 제공자').selectOption('codex');await page.getByLabel('이미지 제공자').selectOption('codex');await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+ await page.getByLabel('ImageGen 혼합 제작 (새 표정/파츠 그림, 이미지 전송)').check()
+ await page.getByLabel('OpenBone 모션 요청').fill('양쪽 눈을 자연스럽게 한 번 깜빡이기')
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
+ await page.getByText(/표정 의도 검수:/).waitFor();assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
+ await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click();await page.getByText('저장됨',{exact:true}).waitFor()
+ const firstRig=await readRig();assert.equal(firstRig.assetIds.length,originalRig.assetIds.length+1);assert.deepEqual(firstRig.parts,originalRig.parts)
+ const lash=firstRig.document.skeleton.slots.find((s:any)=>s.name==='eye 3');assert(lash);assert(firstRig.document.skeleton.skins[0].attachments[lash.id].closed_lash)
+ const firstIdle=firstRig.document.animations.find((a:any)=>a.name==='Idle');assert.equal(firstIdle.timelines.filter((t:any)=>t.property==='attachment'&&t.keys.some((k:any)=>k.value===null)).length,2)
+ assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1)
+ await page.getByLabel('ImageGen 혼합 제작 (새 표정/파츠 그림, 이미지 전송)').uncheck()
+ await page.getByLabel('대상 애니메이션').selectOption(firstRig.document.animations.find((a:any)=>a.name==='Hover').id)
+ await page.getByLabel('OpenBone 모션 요청').fill('양쪽 눈을 자연스럽게 한 번 깜빡이기')
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click();await page.getByText(/표정 의도 검수:/).waitFor();assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
+ await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click();await page.getByText('저장됨',{exact:true}).waitFor()
+ const secondRig=await readRig();assert.deepEqual(secondRig.assetIds,firstRig.assetIds);assert.deepEqual(secondRig.document.animations.find((a:any)=>a.name==='Idle'),firstIdle);assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1)
+ const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-face-qa'&&e.faceKind==='blink'&&e.stats.completedTargets===1).length>=2);assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
  assert.deepEqual(errors,[])
- console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard and correlated privacy-safe rig diagnostics.')
+ console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

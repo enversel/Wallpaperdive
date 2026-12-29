@@ -8,7 +8,7 @@ const coord=z.number().finite().min(-32768).max(32768)
 export const phaseSchema=z.strictObject({time:t,label:z.string().trim().min(1).max(160)})
 export const ikSchema=z.strictObject({upper:id,middle:id,end:id,bend:z.enum(['rest','positive','negative']),targets:z.array(z.strictObject({time:t,x:coord,y:coord,planted:z.boolean(),angle:z.number().finite().min(-360).max(360).nullable().optional()})).min(2).max(24)})
 export const variantSchema=z.strictObject({slot:id,name:id,description:z.string().trim().min(1).max(500)})
-export const swapSchema=z.strictObject({slot:id,keys:z.array(z.strictObject({time:t,attachment:id})).min(1).max(24)})
+export const swapSchema=z.strictObject({slot:id,keys:z.array(z.strictObject({time:t,attachment:id.nullable()})).min(1).max(24)})
 export const orderSchema=z.strictObject({time:t,order:z.array(id).min(1).max(65)})
 export const motionExtras={summary:z.string().max(500).default(''),phases:z.array(phaseSchema).max(16).default([]),ik:z.array(ikSchema).max(4).default([]),variants:z.array(variantSchema).max(4).default([]),swaps:z.array(swapSchema).max(12).default([]),drawOrder:z.array(orderSchema).max(24).default([])}
 export type MotionIK=z.infer<typeof ikSchema>
@@ -139,7 +139,7 @@ export function applyMotionSwitches(input:OpenBoneDocument,clipId:string,extras:
  if(!timesOk(extras.phases,clip.duration))fail('동작 단계 시각 오류')
  for(const swap of extras.swaps){
   const attachments=d.skeleton.skins[0].attachments[swap.slot]
-  if(!slots.includes(swap.slot)||seen.has(swap.slot)||!timesOk(swap.keys,clip.duration)||swap.keys.some(k=>!attachments?.[k.attachment]))fail('표정/파츠 교체 슬롯 또는 시간 오류')
+  if(!slots.includes(swap.slot)||seen.has(swap.slot)||!timesOk(swap.keys,clip.duration)||swap.keys.some(k=>k.attachment!==null&&!attachments?.[k.attachment]))fail('표정/파츠 교체 슬롯 또는 시간 오류')
   seen.add(swap.slot)
   setTimeline(clip,{target:'slot',id:swap.slot,property:'attachment',keys:swap.keys.map(k=>({time:k.time,value:k.attachment,curve:'stepped'}))})
  }

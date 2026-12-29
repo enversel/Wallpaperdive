@@ -7,10 +7,11 @@ import {validateRigDocument} from '../../packages/openbone-contract.ts'
 import {createHash} from 'node:crypto'
 import {motionAnatomy,type IKReport,type MotionExtras} from '../../packages/motion-plan.ts'
 import type {MotionConstraints} from '../../packages/motion-anatomy.ts'
+import type {FacialIntentQA} from '../../packages/facial-intent.ts'
 import type {MotionIntentQA} from '../../packages/motion-intent.ts'
 import type {JointSeamReport,JointSeamCoverage} from './motion-joint-review.ts'
 
-export type MotionQA={times:number[];warnings:string[];maxChange:number;seam:number;ik:IKReport[];anatomy?:{warnings:string[];samples:number};intent?:MotionIntentQA;jointSeams?:JointSeamReport[];jointCoverage?:JointSeamCoverage;meshFolds?:{slot:string;time:number;flips:number}[];visual?:{status:'pass'|'warn'|'unavailable';findings:string[]}}
+export type MotionQA={times:number[];warnings:string[];maxChange:number;seam:number;ik:IKReport[];anatomy?:{warnings:string[];samples:number};intent?:MotionIntentQA;face?:FacialIntentQA;jointSeams?:JointSeamReport[];jointCoverage?:JointSeamCoverage;meshFolds?:{slot:string;time:number;flips:number}[];visual?:{status:'pass'|'warn'|'unavailable';findings:string[]}}
 /** Same official native renderer as the live wallpaper. Seek exact times without loop wrapping. */
 async function frames(d:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:string,times:number[],size=384){
  const checked=validateRigDocument(d,[...pngs.keys()]),clip=checked.animations.find(a=>a.id===clipId)

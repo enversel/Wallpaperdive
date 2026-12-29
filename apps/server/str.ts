@@ -62,7 +62,9 @@ export function strInitialDocument(a:Asset,job:string,brief:string,parts:Awaited
   let xx=0,count=0
   for(let i=0;i<n;i++)if(mask[i]){xx+=i%w;count++}
   if(!count)continue
-  const side=['eye','brow','upper_arm','forearm','hand','leg','thigh','shin','foot','boot','sleeve'].includes(part.role)?xx/count<w/2?'left':'right':'center'
+  // See-through predicts semantic eye/brow classes, not one eye per side.
+  // A centroid of the pair is not evidence of left/right; the editor can split and label them.
+  const side=['upper_arm','forearm','hand','leg','thigh','shin','foot','boot','sleeve'].includes(part.role)?xx/count<w/2?'left':'right':'center'
   layers.push({id:layerId.parse(part.id),name:part.name.slice(0,80),strCandidate:part.id,role:part.role,side,...layerFromMask(mask,w,h),strokes:[]})
  }
  if(!layers.length)err('See-through가 유효한 복원 레이어를 생성하지 못했습니다.')

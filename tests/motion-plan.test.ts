@@ -68,3 +68,24 @@ test('Fixed ImageGen frame decodes controlled alternate art, rejects gutter and 
  const overflow=await sharp(png).composite([{input:Buffer.from('<svg width="180" height="180"><rect width="180" height="180" fill="#f00"/></svg>'),left:0,top:0}]).png().toBuffer()
  await assert.rejects(decodeVariant(overflow,30,20),/여백/)
 })
+
+test('Native slot visibility keys hide eye components without new transparent textures, then restore the original',async()=>{
+ const f=await fixture(),d=f.document,slot=f.manifest.roles.find(v=>v.role==='eye')!.slot,s=d.skeleton.slots.find(s=>s.id===slot)!,clip=d.animations.find(a=>a.name==='Idle')!
+ const extras:MotionExtras={...empty,swaps:[{slot,keys:[{time:0,attachment:s.attachment!},{time:2,attachment:null},{time:2.15,attachment:s.attachment!},{time:clip.duration,attachment:s.attachment!}]}]}
+ const result=validateRigDocument(applyMotionSwitches(d,clip.id,extras),[...f.pngs.keys()]),inst=new OpenBoneInstance(result)
+ try{const a=result.animations.find(a=>a.id===clip.id)!;seekAnimation(inst.skeleton,a,2.05);assert.equal(inst.skeleton.slots.find(s=>s.data.id===slot)!.attachmentName,null);assert(!inst.skeleton.drawList().some(v=>v.slot.data.id===slot));seekAnimation(inst.skeleton,a,2.15);assert.equal(inst.skeleton.slots.find(s=>s.data.id===slot)!.attachmentName,s.attachment);assert(inst.skeleton.drawList().some(v=>v.slot.data.id===slot));seekAnimation(inst.skeleton,a,0);assert.equal(inst.skeleton.slots.find(s=>s.data.id===slot)!.attachmentName,s.attachment)}finally{inst.dispose()}
+ assert.deepEqual(result.skeleton,d.skeleton);assert.deepEqual(result.images,d.images);assert.deepEqual(result.animations.filter(a=>a.id!==clip.id),d.animations.filter(a=>a.id!==clip.id))
+ const qa=await inspectMotion(d,result,f.pngs,clip.id,extras,[]);assert(qa.qa.times.includes(2));assert(qa.qa.maxChange>0)
+ assert.throws(()=>applyMotionSwitches(d,clip.id,{...empty,swaps:[{slot:'unknown_slot',keys:[{time:0,attachment:null}]}]}),/교체/)
+})
+
+test('Facial variant crop enlarges only actual eye area and restores exact texture coordinates',async()=>{
+ const {facialVariantBox,insertFacialVariant}=await import('../apps/server/motion-variants.ts')
+ const w=256,h=256,raw=Buffer.alloc(w*h*4);for(let y=90;y<115;y++)for(let x=100;x<150;x++)raw.set([20,30,40,255],(y*w+x)*4)
+ raw.set([255,0,255,255],0) // preserved outside the crop; noise does not determine zoom
+ const src=await sharp(raw,{raw:{width:w,height:h,channels:4}}).png().toBuffer(),box=facialVariantBox(raw,w,h)
+ assert(box.x>0&&box.y>0&&box.width<100&&box.height<80)
+ const patch=await sharp({create:{width:box.width,height:box.height,channels:4,background:'#887766'}}).png().toBuffer()
+ const result=await insertFacialVariant(src,patch,box,w,h),after=await sharp(result).ensureAlpha().raw().toBuffer()
+ for(let y=0;y<h;y++)for(let x=0;x<w;x++){const i=(y*w+x)*4;if(x<box.x||x>=box.x+box.width||y<box.y||y>=box.y+box.height)assert.deepEqual(after.subarray(i,i+4),raw.subarray(i,i+4));else assert.deepEqual([...after.subarray(i,i+4)],[136,119,102,255])}
+})

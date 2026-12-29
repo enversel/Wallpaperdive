@@ -204,3 +204,11 @@ test('rig diagnostics correlate only server-minted traces, retain signed safe ge
  assert.equal(lines.find(x=>x.phase==='motion-seam-skipped').reason,'motion-seam-rest-gap')
  assert.equal(lines.find(x=>x.phase==='rig-chain-incomplete').rigTrace,undefined)
 })
+
+test('expression diagnostics record typed intent and bounded counts, not raw labels',t=>{
+ const root=fixture(t),d=createDiagnostics(root,{warn:false}),secret='private-face-raw'
+ d.logEvent('motion-face-preflight',{faceKind:'wink',reason:'motion-face-unavailable',outcome:'error',stats:{requiredTargets:3,blocked:1}})
+ d.logEvent('motion-face-qa',{faceKind:'blink',outcome:'ok',stats:{requiredTargets:3,completedTargets:3,sampleCount:180}})
+ d.logEvent('motion-face-qa',{faceKind:secret,reason:secret,stats:{unknown:123} as LogDetails['stats']})
+ const lines=rows(root);assert.equal(lines[0].faceKind,'wink');assert.equal(lines[0].reason,'motion-face-unavailable');assert.equal(lines[0].stats.requiredTargets,3);assert.equal(lines[1].faceKind,'blink');assert.equal(lines[1].stats.completedTargets,3);assert.equal(lines[1].stats.sampleCount,180);assert(!fs.readFileSync(filename(root),'utf8').includes(secret))
+})

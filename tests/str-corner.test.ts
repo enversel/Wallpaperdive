@@ -65,3 +65,12 @@ test('STR initial document cleans masks before contour tracing and preserves RGB
  assert.deepEqual(rgba,original)
  assert.deepEqual(depth,originalDepth)
 })
+
+test('STR semantic eye/brow class never acquires an invented screen side from pair centroid',async()=>{
+ const {strInitialDocument}=await import('../apps/server/str.ts'),{asset}=await import('../packages/schema.ts')
+ const a=asset.parse({id:'a'.repeat(64)+'.png',name:'fixture',source:'fixture.png',width:w,height:h,alpha:true,bytes:1})
+ const mask=new Uint8Array(n);rect(mask,95,62,14,9);rect(mask,150,68,25,12)
+ const rgba=Buffer.alloc(n*4);for(let i=0;i<n;i++)if(mask[i])rgba.set([40,40,40,255],4*i)
+ const depth=Buffer.alloc(n,128),d=strInitialDocument(a,'b'.repeat(64),'',[{id:'st_eyelash',name:'eyelash',role:'eye',rgba,depth,meanDepth:.5},{id:'st_eyebrow',name:'eyebrow',role:'brow',rgba,depth,meanDepth:.5}])
+ assert(d.layers.every(l=>l.side==='center'));for(const l of d.layers)assert.deepEqual(layerMask(w,h,l),mask)
+})
