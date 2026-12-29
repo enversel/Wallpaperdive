@@ -12,9 +12,11 @@ import { semanticPlan,decompositionRoles } from '../../packages/decomposition.ts
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
 import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, decompositionCompositeBytes,psdMetadataPlan,mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
-import { createRig, exportRigHtml } from './openbone.ts'
+import { createRig, exportRigHtml,renderRigPreview } from './openbone.ts'
 import {buildRigEvidence,type RigEvidenceLayer} from './rig-evidence.ts'
 import {strRigMasks} from './str.ts'
+import {getDraftUpscale} from './rig-upscale.ts'
+import {remapRigTextures} from '../../packages/rig-textures.ts'
 import { bytes, check, inspect, Problem } from './storage.ts'
 
 const source=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
@@ -207,7 +209,7 @@ export async function approveRepair(p:Project,input:unknown){
  return result
 }
 
-type RigDraft={id:string;project:string;revision:number;job:string;fingerprint:string;bone:BoneRig;preview:Buffer;stats:unknown;warnings:string[];expires:number;roles:unknown}
+type RigDraft={id:string;project:string;revision:number;job:string;fingerprint:string;bone:BoneRig;preview:Buffer;stats:unknown;warnings:string[];expires:number;roles:unknown;upscaleAssets?:Asset[]}
 const pending=new Map<string,RigDraft>()
 const fingerprint=(parts:{id:string;asset:Asset}[])=>parts.map(x=>x.id+':'+x.asset.id).join('|')
 function lookup(id:string,job:string){
@@ -219,12 +221,14 @@ export function rigPreview(id:string,job:string){ return lookup(id,job).preview 
 export function rigPartBytes(id:string,job:string,assetId:string){
   const draft=lookup(id,job),current=getDecompositionDraft(id,draft.job)
   if(fingerprint(current.parts)!==draft.fingerprint)throw new Problem('파트가 변경되었습니다. 다시 리깅하세요.')
-  const part=current.parts.find(x=>x.asset.id===hash.parse(assetId))
+  const valid=hash.parse(assetId)
+  if(draft.upscaleAssets?.some(x=>x.id===valid))return bytes(id,valid)
+  const part=current.parts.find(x=>x.asset.id===valid)
   if(!part)throw new Problem('리깅 텍스처 누락')
   return decompositionBytes(id,draft.job,part.id,'image')
 }
 export async function prepareRig(p:Project,input:unknown){
-  const q=jobRequest.extend({motion,pixel:z.boolean().default(false),confirmed:z.literal(true),allowIncompleteRestoration:z.literal(true).optional()}).parse(input)
+  const q=jobRequest.extend({motion,pixel:z.boolean().default(false),confirmed:z.literal(true),allowIncompleteRestoration:z.literal(true).optional(),upscaleToken:uid.optional()}).parse(input)
   if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다')
   const draft=getDecompositionDraft(p.id,q.job),a=p.assets.find(x=>x.id===draft.source.id)
   if(!a)throw new Problem('원본 누락')
@@ -239,13 +243,15 @@ export async function prepareRig(p:Project,input:unknown){
   check(p)
   if(fingerprint(getDecompositionDraft(p.id,q.job).parts)!==mark)throw new Problem('복원 파트가 변경되었습니다. 다시 리깅하세요.')
   // The document uses verified asset IDs, not external or local filesystem paths.
-  const bone=boneRig.parse({engine:'openbone',engineVersion:'0.6.0',width:a.width,height:a.height,assetIds:[...new Set(chosen.map(part=>part.asset.id))],document:result.document,stateMachine:result.manifest.stateMachine,enabled:true,plan:draft.plan,assembly:draft.assembly?{sheetAssetId:draft.assembly.sheet.id,plan:draft.assembly.plan}:undefined,parts:chosen.map(part=>({id:part.id,name:part.name,role:part.role,assetId:part.asset.id,box:part.box,restored:part.repairFilledPixels,repairSource:part.repairSource,generation:(()=>{const r=repairProvenance.get(p.id+':'+q.job+':'+part.id);return r&&r.expires>Date.now()&&r.generation.output===part.repairSource?r.generation:undefined})()}))})
+  let bone=boneRig.parse({engine:'openbone',engineVersion:'0.6.0',width:a.width,height:a.height,assetIds:[...new Set(chosen.map(part=>part.asset.id))],document:result.document,stateMachine:result.manifest.stateMachine,enabled:true,plan:draft.plan,assembly:draft.assembly?{sheetAssetId:draft.assembly.sheet.id,plan:draft.assembly.plan}:undefined,parts:chosen.map(part=>({id:part.id,name:part.name,role:part.role,assetId:part.asset.id,box:part.box,restored:part.repairFilledPixels,repairSource:part.repairSource,generation:(()=>{const r=repairProvenance.get(p.id+':'+q.job+':'+part.id);return r&&r.expires>Date.now()&&r.generation.output===part.repairSource?r.generation:undefined})()}))})
+  const up=q.upscaleToken?getDraftUpscale(p,q.job,q.upscaleToken):undefined
+  if(up){bone=remapRigTextures(bone,up.map,2);result.preview=await renderRigPreview(bone.document,new Map(up.assets.map(a=>[a.id,bytes(p.id,a.id)])),0,'Idle',2)}
   if(incomplete.length)result.manifest.warnings.unshift('미복원·부분복원 '+incomplete.length+'개 · 사용자가 미완료 상태로 진행을 승인했습니다.')
   const id=randomUUID(),expires=Date.now()+900_000
   if(pending.size>=3)pending.delete(pending.keys().next().value!)
-  pending.set(id,{id,project:p.id,revision:p.revision,job:q.job,fingerprint:mark,bone,preview:result.preview,stats:result.manifest.stats,warnings:result.manifest.warnings,expires,roles:result.manifest.roles})
+  pending.set(id,{id,project:p.id,revision:p.revision,job:q.job,fingerprint:mark,bone,preview:result.preview,stats:result.manifest.stats,warnings:result.manifest.warnings,expires,roles:result.manifest.roles,upscaleAssets:up?.assets})
   setTimeout(()=>pending.delete(id),900_000).unref()
-  return {job:id,bone,stats:result.manifest.stats,warnings:result.manifest.warnings,roles:result.manifest.roles}
+  return {job:id,bone,stats:result.manifest.stats,warnings:result.manifest.warnings,roles:result.manifest.roles,assets:up?.assets??[]}
 }
 export async function decideRig(p:Project,input:unknown){
   const q=jobRequest.extend({accept:z.boolean()}).parse(input),d=lookup(p.id,q.job)
@@ -256,7 +262,7 @@ export async function decideRig(p:Project,input:unknown){
   const finished=await finishDecomposition(p,d.job,true)
   if(!finished.ok||!finished.assets)throw new Problem('파트 승인 실패')
   pending.delete(d.id)
-  return {ok:true,bone:d.bone,assets:finished.assets,source:current.source,qa:current.qa}
+  return {ok:true,bone:d.bone,assets:[...finished.assets,...d.upscaleAssets??[]],source:current.source,qa:current.qa}
 }
 
 // Native single-file OpenBone review export; the production WE folder uses its

@@ -1,3 +1,5 @@
+import {realcuganEngine} from './realcugan.mjs';
+import {anime6bEngine} from './anime6b.mjs';
 import {seeEngine,seeBF16Engine} from './see-through-catalog.mjs';
 // Immutable data-only ONNX exports. HF LFS oids are SHA-256 hashes of these exact bytes.
 // EfficientSAM: author's Space linked by yformer/EfficientSAM; conversion by Kentaro Wada.
@@ -34,7 +36,7 @@ export const engines = [
   sam("sam2-1-small","Small","small",142896844,"7c232acd0a95053704aa2ae9f9a3e8f9e93899fa51335b14d38e34bb7267973d","RAM 8–16 GB / DirectX 12 GPU 4 GB 권장 · CPU 가능"),
   sam("sam2-1-base-plus","Base+","base_plus",271998747,"389a2b0ba3209e4352887651d794a79e7518b186d85bd640b032ad6d5bee089a","RAM 16 GB / DirectX 12 GPU 6 GB 권장 · CPU 가능"),
   sam("sam2-1-large","Large","large",805244997,"07c8a5e445414529f0120f5d1c5699f3a70c38b217c249d699fa1308ef1645af","RAM 16 GB 이상 / DirectX 12 GPU 8 GB 권장 · CPU 느림"),
-  seeEngine,seeBF16Engine,
+  seeEngine,seeBF16Engine,anime6bEngine,realcuganEngine,
 ];
 export const downloadBytes = engine => engine.archive?.size ?? engine.files.reduce((s,f)=>s+f.size,0);
 

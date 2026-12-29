@@ -23,6 +23,7 @@ const engineScript = "segmentation-engine.mjs"
 
 type engineModel struct {
 	ID            string `json:"id"`
+	Kind          string `json:"kind"`
 	Name          string `json:"name"`
 	Requirements  string `json:"requirements"`
 	SourceURL     string `json:"sourceUrl"`

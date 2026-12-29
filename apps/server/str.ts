@@ -5,6 +5,7 @@ import sharp from 'sharp'
 import {z} from 'zod'
 import {hash,uid,type Project,type Asset} from '../../packages/schema.ts'
 import {wpdlSchema,makeUecoPlan,uecoRaster,layerFromMask,type Wpdl,type UMask} from '../../packages/ueco.ts'
+import {pruneStrCornerMask,strCornerGuard} from '../../packages/str-corner.ts'
 import {compositeParts,semanticPlan,type DecomposedPart} from '../../packages/decomposition.ts'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import {runStrSeeThrough} from './sam.ts'
@@ -12,6 +13,8 @@ import {isSeeThroughEngineId} from '../../packages/see-through.ts'
 import {writeLayeredPsd} from './psd.ts'
 import {bytes,local,atomic,read,check,Problem} from './storage.ts'
 import {logEvent} from './diagnostics.ts'
+import {changedMask,readRepair,mergeRepair,generateStrRepair} from './str-repair.ts'
+import {request} from './providers.ts'
 import type {RigEvidenceLayer} from './rig-evidence.ts'
 
 const ref=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
@@ -23,7 +26,7 @@ const exportSchema=ref.extend({job:id64,review:id64,confirmed:z.literal(true),al
 const metaSchema=z.strictObject({document:wpdlSchema,candidates:z.array(layerId).min(1),engineId:z.string(),resolution:z.number(),groupOffload:z.boolean()})
 const resultSchema=z.strictObject({document:wpdlSchema,parts:z.array(layerId).min(1),missing:z.int().nonnegative(),empty:z.array(z.string()),unfinished:z.array(z.string())})
 type Meta=z.infer<typeof metaSchema>
-export type StrRow={id:string,name:string,role:string,visible:number,hidden:number,missing:number,weak:number,candidate:boolean,candidateId?:string,width:number,height:number}
+export type StrRow={id:string,name:string,role:string,visible:number,hidden:number,missing:number,weak:number,candidate:boolean,candidateId?:string,changed:boolean,repaired:boolean,width:number,height:number}
 export type StrReview={job:string,review:string,rows:StrRow[],unassigned:number,foreground:number,empty:string[],unfinished:string[],missing:number,partial:number,ready:boolean}
 const err=(s:string):never=>{throw new Problem('STR · '+s)}
 const dir=(job:string)=>'str-'+id64.parse(job)
@@ -40,17 +43,24 @@ function write(p:Project,j:string,file:string,data:Buffer){const dest=pathFor(p,
 export function strInitialDocument(a:Asset,job:string,brief:string,parts:Awaited<ReturnType<typeof runStrSeeThrough>>['parts']):Wpdl{
  const w=a.width,h=a.height,n=w*h
  const layers:Wpdl['layers']=[]
- for(const part of parts){
+ const masks=parts.map(part=>{
   if(part.rgba.length!==n*4||part.depth.length!==n)err('복원 후보 해상도 불일치')
-  const mask=new Uint8Array(n);let xx=0,count=0
+  const mask=new Uint8Array(n)
   for(let i=0;i<n;i++){
    const alpha=part.rgba[i*4+3];if(!alpha)continue
    const x=i%w,y=Math.floor(i/w)
    // Preserve a one-pixel antialiased fringe alongside real alpha support,
    // but do not allocate isolated near-transparent diffusion noise to a layer.
    const supported=alpha>=16||[[x-1,y],[x+1,y],[x,y-1],[x,y+1]].some(([u,v])=>u>=0&&u<w&&v>=0&&v<h&&part.rgba[(v*w+u)*4+3]>=16)
-   if(supported){mask[i]=1;xx+=x;count++}
+   if(supported)mask[i]=1
   }
+  return mask
+ })
+ const guard=strCornerGuard(masks,w,h)
+ for(const [j,part] of parts.entries()){
+  const mask=masks[j];pruneStrCornerMask(mask,w,h,guard)
+  let xx=0,count=0
+  for(let i=0;i<n;i++)if(mask[i]){xx+=i%w;count++}
   if(!count)continue
   const side=['eye','brow','upper_arm','forearm','hand','leg','thigh','shin','foot','boot','sleeve'].includes(part.role)?xx/count<w/2?'left':'right':'center'
   layers.push({id:layerId.parse(part.id),name:part.name.slice(0,80),strCandidate:part.id,role:part.role,side,...layerFromMask(mask,w,h),strokes:[]})
@@ -68,12 +78,13 @@ export async function startStr(p:Project,input:unknown,signal:AbortSignal){
  fs.mkdirSync(pathFor(p,job),{recursive:false})
  try{
   let used=0
-  for(const part of result.parts){signal.throwIfAborted();if(!document.layers.some(l=>l.id===part.id))continue
+  for(const part of result.parts){signal.throwIfAborted()
+   // Keep the untouched raw candidate even if its initial mask was all corner noise.
    const data=await png(part.rgba,a.width,a.height);used+=data.length;if(used>MAX_CANDIDATES)err('후보 저장 용량 512 MiB 초과');write(p,job,part.id+'-raw.png',data)
    // Keep depth evidence for inspection; editing never reruns inference.
    const depth=await sharp(part.depth,{raw:{width:a.width,height:a.height,channels:1}}).png().toBuffer();used+=depth.length;if(used>MAX_CANDIDATES)err('후보 저장 용량 512 MiB 초과');write(p,job,part.id+'-depth.png',depth)
   }
-  atomic(JSON.stringify({document,candidates:document.layers.map(l=>l.id),engineId:q.engineId,resolution:q.resolution,groupOffload:q.groupOffload}),p.id,dir(job),'meta.json')
+  atomic(JSON.stringify({document,candidates:result.parts.map(l=>l.id),engineId:q.engineId,resolution:q.resolution,groupOffload:q.groupOffload}),p.id,dir(job),'meta.json')
  }catch(e){fs.rmSync(pathFor(p,job),{recursive:true,force:true});throw e}
  logEvent('str-inference',{outcome:'ok',stats:{parts:document.layers.length}})
  return {document,engineId:q.engineId,candidates:document.layers.map(({id,name,role,side})=>({id,name,role,side}))}
@@ -85,10 +96,10 @@ async function candidate(p:Project,j:string,m:Meta,part:UMask){
  return sharp(file,{limitInputPixels:12_000_000}).extract({left:b.x,top:b.y,width:b.width,height:b.height}).ensureAlpha().raw().toBuffer()
 }
 async function build(p:Project,a:Asset,d:Wpdl,m:Meta,includeCandidatePreview=false){
- const source=await src(p,a),plan=makeUecoPlan({...d,excludeUnassigned:true},source,null),parts:DecomposedPart[]=[],candidateParts:DecomposedPart[]=[],rows:StrRow[]=[]
+ const source=await src(p,a),plan=makeUecoPlan({...d,excludeUnassigned:true},source,null),baseline=includeCandidatePreview?makeUecoPlan(m.document,source,null):undefined,parts:DecomposedPart[]=[],candidateParts:DecomposedPart[]=[],rows:StrRow[]=[]
  let missing=0,partial=0
  for(const [i,x] of plan.parts.entries()){
-  const c=await candidate(p,d.strJob!,m,x),r=uecoRaster(source,a.width,x,plan.parts.length-i,c?{rgba:c,box:x.box}:undefined)
+  const raw=await candidate(p,d.strJob!,m,x),patch=await readRepair(p,d.strJob!,a,x),c=mergeRepair(raw,patch,x),r=uecoRaster(source,a.width,x,plan.parts.length-i,c?{rgba:c,box:x.box}:undefined)
   let weak=0
   if(c)for(let k=0;k<x.hidden.length;k++)if(x.hidden[k]&&!x.padding?.[k]&&c[k*4+3]>=32&&c[k*4+3]<224)weak++
   // No accidental source pixel graft into hidden regions; actual alpha and RGBA are preserved.
@@ -98,10 +109,10 @@ async function build(p:Project,a:Asset,d:Wpdl,m:Meta,includeCandidatePreview=fal
    // Diagnostic only: use the generated RGBA (including its real alpha) in
    // the approved visible/hidden region. An explicitly unlinked manual layer
    // remains original-only. Never feed these preview pixels to PSD/export.
-   if(c){const rgba=new Uint8Array(c.length);for(let k=0;k<x.visible.length;k++)if(x.visible[k]||x.hidden[k])rgba.set(c.subarray(k*4,k*4+4),k*4);candidateParts.push({...r.part,rgba})}
+   if(raw){const rgba=new Uint8Array(c!.length);for(let k=0;k<x.visible.length;k++)if(x.visible[k]||x.hidden[k])rgba.set(c!.subarray(k*4,k*4+4),k*4);candidateParts.push({...r.part,rgba})}
    else candidateParts.push(r.part)
   }
-  rows.push({id:x.layer.id,name:x.layer.name,role:x.layer.role,visible:x.visibleCount,hidden:x.hiddenCount,missing:requiredMissing,weak,candidate:!!c,candidateId:candidateId(m,x),width:x.box.width,height:x.box.height})
+  rows.push({id:x.layer.id,name:x.layer.name,role:x.layer.role,visible:x.visibleCount,hidden:x.hiddenCount,missing:requiredMissing,weak,candidate:!!raw,candidateId:candidateId(m,x),changed:!!baseline&&changedMask(x,baseline.parts.find(v=>v.layer.id===x.layer.id)),repaired:!!patch,width:x.box.width,height:x.box.height})
  }
  return {source,plan,parts,candidateParts,rows,missing,partial}
 }
@@ -122,6 +133,20 @@ export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
  }catch(e){throw e}
  logEvent('str-review',{outcome:'ok',stats:{parts:r.parts.length,sourcePixels:r.plan.foreground,unassignedPixels:r.plan.unassigned,repairPixels:r.rows.reduce((n,x)=>n+x.hidden,0),repairFilledPixels:r.rows.reduce((n,x)=>n+x.hidden-x.missing,0)}})
  return {job,review,rows:r.rows,unassigned:r.plan.unassigned,foreground:r.plan.foreground,empty,unfinished:r.plan.unfinished,missing:r.missing,partial:r.partial,ready:!empty.length&&!r.plan.unfinished.length}
+}
+/** One confirmed call for one changed layer. Bind it to the reviewed snapshot. */
+export async function repairStr(p:Project,input:unknown,signal:AbortSignal){
+ const q=ref.extend({job:id64,review:id64,layer:layerId,confirmed:z.literal(true),provider:z.literal('codex'),model:request.shape.model,effort:request.shape.effort}).parse(input),a=asset(p,q)
+ const snapshot=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(q.job),'review-'+q.review+'.json').toString())),d=snapshot.document,m=verifyDoc(p,a,d)
+ if(d.strJob!==q.job||digest(JSON.stringify(d))!==q.review)err('검수본 불일치')
+ const r=await build(p,a,d,m,true),row=r.rows.find(v=>v.id===q.layer),part=r.plan.parts.find(v=>v.layer.id===q.layer)
+ if(!row?.changed||!row.missing||!part||part.invalidHidden)err('변경된 레이어의 미복원 가림만 추가 복원할 수 있습니다.')
+ const prior=mergeRepair(await candidate(p,q.job,m,part!),await readRepair(p,q.job,a,part!),part!)
+ // Every request explicitly authorizes exactly one call. No automatic retry.
+ const patch=await generateStrRepair(p,a,q.job,part!,r.source,prior,{model:q.model,effort:q.effort},signal)
+ const document=wpdlSchema.parse({...d,layers:d.layers.map(v=>v.id===q.layer?{...v,strRepair:patch.id}:v)})
+ const status=await reviewStr(p,{id:q.id,revision:q.revision,asset:q.asset,document})
+ return {document,status,filled:patch.filled}
 }
 export function strPreview(p:Project,aId:string,job:string,review:string,kind:string){
  const a=asset(p,{id:p.id,revision:p.revision,asset:aId}),m=meta(p,job);if(m.document.asset!==a.id)err('원본 불일치')

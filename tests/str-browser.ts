@@ -9,7 +9,7 @@ import {once} from 'node:events'
 import sharp from 'sharp'
 import {readLayeredPsd} from '../apps/server/psd.ts'
 import {compositeParts} from '../packages/decomposition.ts'
-import {wpdlSchema} from '../packages/ueco.ts'
+import {wpdlSchema,layerMask} from '../packages/ueco.ts'
 import {installCli} from './fakeCodex'
 const dir=mkdtempSync(join(tmpdir(),'STR fixture ')),port=process.env.WD_STR_TEST_PORT||'47889',origin='http://127.0.0.1:'+port
 const w=128,h=128,raw=new Uint8Array(w*h*4),expected=new Uint8Array(raw.length),front=new Uint8Array(raw.length),back=new Uint8Array(raw.length),depth=new Uint8Array(w*h).fill(128)
@@ -23,13 +23,16 @@ const src=join(dir,'source.png'),alphaFront=join(dir,'front.png'),alphaBack=join
 writeFileSync(src,await toPng(raw));writeFileSync(alphaFront,await toPng(front));writeFileSync(alphaBack,await toPng(back));writeFileSync(depthFile,await sharp(depth,{raw:{width:w,height:h,channels:1}}).png().toBuffer())
 mkdirSync(join(dir,'scripts'));cpSync(resolve('dist'),join(dir,'dist'),{recursive:true});cpSync(resolve('samples'),join(dir,'samples'),{recursive:true})
 writeFileSync(join(dir,'scripts','segmentation-engine.mjs'),`
-import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict'
+import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict';import sharp from ${JSON.stringify(import.meta.resolve('sharp'))}
 const args=process.argv.slice(2)
 if(args[0]==='list'){console.log(JSON.stringify({selected:'see-through-v3-bf16',engines:[
  {id:'see-through-v3-bf16',name:'See-through BF16',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:true,kind:'see-through',provider:'cuda'},
  {id:'see-through-v3-nf4',name:'See-through NF4',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:false,kind:'see-through'},
+ {id:'realesrgan-anime6b',name:'Anime6B',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:true,kind:'upscale',provider:'vulkan'},
+ {id:'realcugan-2x',name:'Real-CUGAN 2x',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:true,kind:'upscale',provider:'vulkan'},
  {id:'sam2-1-large',name:'SAM',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:true,kind:'sam'}
 ]}));process.exit(0)}
+if(['anime6b','realcugan'].includes(args[0])){const q=JSON.parse(fs.readFileSync(args[1],'utf8')),dir=path.dirname(args[2]),png=path.join(dir,'input.png'),m=await sharp(png).metadata(),scale=args[0]==='anime6b'?4:2;await sharp(png).resize(m.width*scale,m.height*scale,{kernel:'nearest'}).png().toFile(path.join(dir,'output.png'));fs.writeFileSync(args[2],JSON.stringify({engineId:q.engineId,width:m.width*scale,height:m.height*scale}));process.exit(0)}
 assert.equal(args[0],'see-through')
 const q=JSON.parse(fs.readFileSync(args[1],'utf8')),out=path.dirname(args[2])
 assert.equal(q.engineId,'see-through-v3-bf16');assert.equal(q.resolution,1024);assert.equal(q.groupOffload,true);assert.equal(q.restored,true)
@@ -38,6 +41,7 @@ const parts=[{id:'st_front',name:'front hair',role:'front_hair',rgbaFile:'st_fro
 for(const [i,p] of parts.entries()){fs.copyFileSync(i?${JSON.stringify(alphaBack)}:${JSON.stringify(alphaFront)},path.join(out,p.rgbaFile));fs.copyFileSync(${JSON.stringify(depthFile)},path.join(out,p.depthFile))}
 fs.writeFileSync(args[2],JSON.stringify({width:${w},height:${h},engineId:q.engineId,provider:'cuda',parts}));console.log('ok')
 `)
+const repaired=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).composite([{input:await sharp({create:{width:896,height:896,channels:4,background:'#00ff00'}}).png().toBuffer(),left:64,top:64}]).png().toBuffer()
 installCli(dir,`const args=process.argv.slice(2),fs=require('node:fs'),send=x=>console.log(JSON.stringify(x))
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
@@ -53,6 +57,15 @@ else if(args[0]==='app-server'){
  if(method==='account/read')reply({account:{type:'chatgpt'}})
  if(method==='thread/start')reply({thread:{id:threadId},modelProvider:'openai',model:p.model,approvalPolicy:p.approvalPolicy,cwd:p.cwd,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}})
  if(method==='turn/start'){reply({turn:{id:turnId}});const text=p.input[0].text
+ if(text.includes('STR SELECTED LAYER MASKED INPAINT')){
+  const assert=require('node:assert/strict')
+  assert.equal(p.input.filter(v=>v.type==='localImage').length,3)
+  assert(text.includes('back hair'))
+  fs.appendFileSync(${JSON.stringify(calls)},'repair\\n')
+  const item={id:'repair',type:'imageGeneration',status:'completed',result:'${repaired.toString('base64')}'}
+  event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
+  event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
  if(!text.includes('Infer rigging roles'))throw Error('Unexpected AI call: '+text.slice(0,120))
  fs.appendFileSync(${JSON.stringify(calls)},'joint\\n')
  const c=JSON.parse(text.split('\\n').at(-1));const assert=require('node:assert/strict')
@@ -111,6 +124,26 @@ try{
  await page.mouse.click(edgeTo.x,edgeTo.y,{button:'right'});assert.equal(await dialog.locator('.ueco-node').count(),4)
  const saveEdited=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
  const edited=join(dir,'edited.wpdl');await (await saveEdited).saveAs(edited);assert.notDeepEqual(JSON.parse(readFileSync(edited,'utf8')).layers[0].points,d.layers[0].points)
+ // Knife uses native coordinates, preserves the model candidate, and saves two
+ // disjoint masks whose union equals the edited original. Right-click cancels a draft point.
+ const preKnife=wpdlSchema.parse(JSON.parse(readFileSync(edited,'utf8')))
+ await dialog.getByRole('button',{name:'칼 · 레이어 나누기'}).click()
+ for(const [x,y] of [[10,10],[45,10],[45,70],[10,70],[5,70]]){const p=await coord(x,y);await page.mouse.click(p.x,p.y)}
+ const last=await coord(5,70);await page.mouse.click(last.x,last.y,{button:'right'})
+ assert.equal(await dialog.locator('.ueco-knife-node').count(),4)
+ const first=await coord(10,10);await page.mouse.click(first.x,first.y)
+ await page.waitForFunction(()=>document.querySelectorAll('.ueco-row').length===3)
+ const saveKnife=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const knifeFile=join(dir,'knife.wpdl');await (await saveKnife).saveAs(knifeFile)
+ const knife=wpdlSchema.parse(JSON.parse(readFileSync(knifeFile,'utf8')))
+ assert.equal(knife.layers[0].id,preKnife.layers[0].id)
+ assert.equal(knife.layers[1].name,preKnife.layers[0].name+'*1')
+ assert.equal(knife.layers[1].strCandidate,preKnife.layers[0].strCandidate)
+ const was=layerMask(w,h,preKnife.layers[0]),inside=layerMask(w,h,knife.layers[0]),outside=layerMask(w,h,knife.layers[1])
+ for(let j=0;j<was.length;j++)assert.equal(inside[j]+outside[j],was[j])
+ await dialog.getByRole('button',{name:'최근 레이어 나누기 취소',exact:true}).click()
+ await page.waitForFunction(()=>document.querySelectorAll('.ueco-row').length===2)
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
  // Reopen original WPDL without running physical inference again.
  await dialog.getByRole('button',{name:'닫기',exact:true}).click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
@@ -128,12 +161,38 @@ try{
  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
  await dialog.getByText('02　복원본 검수').waitFor()
  await dialog.getByLabel('미복원 파츠 목록').getByRole('button',{name:/back hair.*후보 미연결/}).waitFor()
+ await dialog.getByRole('button',{name:'back hair만 추가 복원 (1회)',exact:true}).click()
+ await dialog.getByText('가림 미복원 0px',{exact:true}).waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair')
+ const saveRepair=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const repairedWpdl=join(dir,'repaired.wpdl');await (await saveRepair).saveAs(repairedWpdl)
+ const rd=wpdlSchema.parse(JSON.parse(readFileSync(repairedWpdl,'utf8')))
+ assert(rd.layers[1].strRepair);assert.equal(rd.layers[1].strCandidate,null);assert.deepEqual(rd.layers.map(x=>x.id),d.layers.map(x=>x.id))
+ const saveRepairPsd=page.waitForEvent('download');await dialog.getByRole('button',{name:'PSD 저장',exact:true}).click()
+ const repairedPsd=join(dir,'repaired.psd');await (await saveRepairPsd).saveAs(repairedPsd)
+ const repairedResult=readLayeredPsd(readFileSync(repairedPsd),w,h,d.asset);assert.deepEqual(compositeParts(w,h,repairedResult.parts),expected)
+ const filled=repairedResult.parts.find(p=>p.id==='st_back')!,fi=((50-filled.box.y)*filled.box.width+50-filled.box.x)*4
+ assert.deepEqual(Array.from(filled.rgba.subarray(fi,fi+4)),[0,255,0,255])
+ // Reopen the older WPDL and ensure it does not implicitly mutate.
+ await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(repairedWpdl)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('가림 미복원 0px',{exact:true}).waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair')
+ await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(wpdl)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
  await dialog.getByRole('button',{name:'레이어·가림 영역 다시 편집'}).click()
  await dialog.locator('.ueco-select').filter({hasText:'back hair'}).click()
  await dialog.getByLabel('복원 후보 연결').selectOption('st_back')
  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
  await dialog.getByText('02　복원본 검수').waitFor()
- assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair')
  // Actual browser overflow regression at a short viewport.
  await page.setViewportSize({width:1100,height:620})
  const scroll=dialog.getByLabel('파츠 시트와 조립본 스크롤 영역')
@@ -159,13 +218,30 @@ try{
  assert.deepEqual(compositeParts(w,h,result.parts),expected)
  const lower=result.parts.find(p=>p.id==='st_back')!,idx=((50-lower.box.y)*lower.box.width+50-lower.box.x)*4;assert.deepEqual([...lower.rgba.slice(idx,idx+4)],[0,255,0,255])
  await dialog.getByRole('button',{name:'리깅 시작',exact:true}).click()
- await dialog.getByText('03　PSD 레이어 첨부 완료').waitFor()
+ await dialog.getByText('03　리깅 전 텍스처 업스케일 (선택)').waitFor()
+ const upscale=dialog.getByLabel('업스케일 모델')
+ await upscale.locator('option[value="realesrgan-anime6b"]').waitFor({state:"attached"})
+ await upscale.selectOption('realesrgan-anime6b')
+ await dialog.getByRole('button',{name:'업스케일링 실행',exact:true}).click()
+ const compare=dialog.getByLabel('업스케일 좌우 비교')
+ await compare.waitFor()
+ await compare.hover();await page.mouse.wheel(0,-120)
+ const cbox=await compare.boundingBox();assert(cbox)
+ await page.mouse.move(cbox.x+cbox.width/2,cbox.y+cbox.height/2);await page.mouse.down();await page.mouse.move(cbox.x+cbox.width/2+25,cbox.y+cbox.height/2+20);await page.mouse.up()
+ await dialog.getByRole('button',{name:'업스케일링 실행 취소'}).click()
+ await compare.waitFor({state:'detached'})
+ await upscale.selectOption('realcugan-2x')
+ await dialog.getByRole('button',{name:'업스케일링 실행',exact:true}).click()
+ await compare.waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('04　PSD 레이어 첨부 완료').waitFor()
  await dialog.getByRole('button',{name:'AI 관절·부모 추론'}).click()
  await dialog.getByRole('button',{name:'관절 계획 승인'}).click()
  await dialog.getByRole('button',{name:'캐릭터 생성 · OpenBone 프리뷰'}).click()
- await dialog.getByText('04　리깅 검수').waitFor()
+ await dialog.getByText('05　리깅 검수').waitFor()
  await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click()
- await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\njoint')
+ await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint')
+ await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor();await page.getByRole('button',{name:'원본 텍스처로 되돌리기'}).click();await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor({state:'detached'})
  assert.deepEqual(errors,[])
  console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone rig.')
  }finally{await browser.close()}

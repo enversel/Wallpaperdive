@@ -12,7 +12,7 @@ import {SEE_THROUGH_ID,SEE_THROUGH_BF16_ID,isSeeThroughEngineId} from '../../pac
 import {MAX_SEMANTIC_PARTS,SAM_MAX_TOTAL_PIXELS} from '../../packages/rig-limits.ts'
 const engineId=z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
 export const samEngineId=engineId
-const engineStatus=z.object({id:engineId,name:z.string().min(1).max(100),requirements:z.string().max(400),sourceUrl:z.string().url(),downloadBytes:z.int().nonnegative(),installed:z.boolean(),kind:z.enum(['sam','see-through']).default('sam'),provider:z.enum(['cpu','dml','cuda']).optional(),reason:z.string().max(1000).optional()})
+const engineStatus=z.object({id:engineId,name:z.string().min(1).max(100),requirements:z.string().max(400),sourceUrl:z.string().url(),downloadBytes:z.int().nonnegative(),installed:z.boolean(),kind:z.enum(['sam','see-through','upscale']).default('sam'),provider:z.enum(['cpu','dml','cuda','vulkan']).optional(),reason:z.string().max(1000).optional()})
 const engineList=z.object({engines:z.array(engineStatus).max(32),selected:engineId.nullable(),storePath:z.string().max(4096).optional()})
 export type SegmentationEngines=z.infer<typeof engineList>
 export const samAudit=z.strictObject({engine:engineId,engineName:z.string().max(100),provider:z.enum(['cpu','dml','cuda']),kind:z.literal('see-through').optional(),depthAsset:hash.optional(),refinementEngine:engineId.optional(),overlapPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),unassignedPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),nearOpaquePixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),parts:z.array(z.strictObject({id:z.string().max(48),score:z.number().min(0).max(1),depth:z.number().min(0).max(1).optional(),refined:z.boolean().optional(),pixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS)})).min(1).max(MAX_SEMANTIC_PARTS)})
@@ -20,7 +20,7 @@ export type SamAudit=z.infer<typeof samAudit>
 const fixedCli=()=>path.resolve('scripts','segmentation-engine.mjs')
 // No API parameter is a command, file path or URL. The fixed script is part
 // of this checkout. Abort kills its process tree, including the Python worker.
-async function invoke(args:string[],signal:AbortSignal,stdoutLimit=256_000):Promise<string>{
+export async function invoke(args:string[],signal:AbortSignal,stdoutLimit=256_000):Promise<string>{
  signal.throwIfAborted()
  return new Promise((resolve,reject)=>{
   const group=process.platform!=='win32'

@@ -136,7 +136,7 @@ func (d *engineDialog) updateControls() {
 	enabled.Call(d.refresh, boolParam(!d.busy))
 	enabled.Call(d.close, boolParam(!d.busy))
 	enabled.Call(d.install, boolParam(!d.busy && ok && !m.Installed))
-	enabled.Call(d.selectModel, boolParam(!d.busy && ok && m.Installed && m.ID != d.catalog.Selected))
+	enabled.Call(d.selectModel, boolParam(!d.busy && ok && m.Installed && m.Kind != "upscale" && m.ID != d.catalog.Selected))
 }
 func (d *engineDialog) showSelection() {
 	m, ok := d.selectedModel()
@@ -203,7 +203,7 @@ func (a *app) engineBegin(action, id string) {
 	if action != "list" && action != "set-store" {
 		m, ok := d.selectedModel()
 		if !ok || id != m.ID || (action != "install" && action != "select") ||
-			(action == "install" && m.Installed) || (action == "select" && (!m.Installed || id == d.catalog.Selected)) {
+			(action == "install" && m.Installed) || (action == "select" && (!m.Installed || m.Kind == "upscale" || id == d.catalog.Selected)) {
 			return
 		}
 	}

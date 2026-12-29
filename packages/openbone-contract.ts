@@ -5,6 +5,7 @@ import { z } from 'zod'
 export const OPENBONE_VERSION = '0.6.0' as const
 export const RIG_MAX_DIMENSION = 4096
 export const RIG_MAX_PIXELS = 24_000_000
+export const RIG_MAX_TEXTURE_PIXELS = RIG_MAX_PIXELS*4
 import {RIG_MAX_PARTS,RIG_MAX_BONES,RIG_MAX_IMAGES} from './rig-limits.ts'
 export {RIG_MAX_PARTS} from './rig-limits.ts'
 const identifier = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).refine(s => !['__proto__','prototype','constructor'].includes(s))
@@ -46,7 +47,7 @@ const unique = (list:readonly {id:string}[]) => new Set(list.map(o=>o.id)).size=
 /** Parse, budget, and check all references; throws instead of sanitizing an invalid rig silently. */
 export function validateRigDocument(document:unknown,assetIds:readonly string[]):OpenBoneDocument {
   const d=documentSchema.parse(document)
-  if(d.width*d.height>12_000_000 || d.images.reduce((s,a)=>s+a.width*a.height,0)>RIG_MAX_PIXELS ||
+  if(d.width*d.height>12_000_000 || d.images.reduce((s,a)=>s+a.width*a.height,0)>RIG_MAX_TEXTURE_PIXELS ||
       d.originX<0||d.originX>d.width||d.originY<0||d.originY>d.height) throw Error('리깅 이미지 크기 제한')
   const assets=new Set(assetIds), images=new Set(d.images.map(a=>a.id)), bones=new Set(d.skeleton.bones.map(b=>b.id)), slots=new Set(d.skeleton.slots.map(s=>s.id))
   if(!unique(d.images)||!unique(d.skeleton.bones)||!unique(d.skeleton.slots)||!unique(d.animations)||d.images.some(a=>!assets.has(a.src))) throw Error('리깅 ID/이미지 참조 오류')

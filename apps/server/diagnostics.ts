@@ -15,7 +15,7 @@ import { root, resolveStorageRoot, Problem } from './storage.ts'
  */
 export type LogLevel = 'off'|'errors'|'normal'|'debug'
 const phases = [
- 'str-inference','str-review','ueco-mask','ueco-image','ueco-hidden-review','server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
+ 'rig-upscale','str-inference','str-review','ueco-mask','ueco-image','ueco-hidden-review','server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
@@ -28,7 +28,7 @@ const providers = new Set(['codex','api','gemini-api','claude','gemini','grok','
 const routes = new Set([
  '/', '/list','/delete-project','/create','/import','/save','/detect','/upload','/inspect-image','/open','/restore','/duplicate','/export','/backup',
  '/chat','/generate','/suggest','/split','/decide','/parts/decide','/draft/key','/draft/reset',
- '/str/start','/str/open','/str/review','/str/export','/dive/engines','/dive/see-through','/dive/see-refine','/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
+ '/dive/rig-upscale','/str/start','/str/open','/str/review','/str/repair','/str/export','/dive/engines','/dive/see-through','/dive/see-refine','/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
  '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
  '/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/parallel-dday/reassemble','/parallel-dday/recover-sheet','/parallel-dday/open','/parallel-dday/approve','/parallel-dday/export',
@@ -55,7 +55,7 @@ const knownErrorCodes = new Set([
 const allowedStats = [
  'width','height','bytes','inputBytes','outputBytes','sourceWidth','sourceHeight','sheetWidth','sheetHeight',
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
- 'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','sourceEligible','sourceEdges','matches','inliers','assignedPixels',
+ 'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','outputPixels','sourceEligible','sourceEdges','matches','inliers','assignedPixels',
  'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent','imageCallsUsed','imageCallsCap','maskClosed','samScore','coverage',
  'normalizedDigits','jsonOffset','partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate','anchors','registrationBefore','registrationAfter','registrationDxAbs','registrationDyAbs','registrationDxNegative','registrationDyNegative',
 ] as const

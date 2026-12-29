@@ -14,13 +14,14 @@ import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from 
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
-import {startStr,reviewStr,openStr,exportStr,strPreview} from './str.ts'
+import {startStr,reviewStr,openStr,exportStr,strPreview,repairStr} from './str.ts'
 import {prepareUeco,uecoStatus,restoreUeco,uecoPreview,exportUeco} from './ueco.ts'
 import {parallelOpen,parallelStart,parallelResume,parallelReassemble,parallelRecoverSheet,parallelRepair,parallelApprove,parallelExport,parallelImage,ForegroundReviewError} from './parallel-dday.ts'
 import {DdayPlanError,planDday,remaskSamday,extendSamday,approveSamdayForeground,reviewSamdayFinal,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,reuseDday,deleteDdayCandidate,undoDdayCut,exportDday,ddayImage} from './dday.ts'
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
+import {prepareDraftUpscale} from './rig-upscale.ts'
 import {inferAnchoredOcclusion,anchoredOwnershipMap,AnchorOrderError} from './anchored.ts'
 import { reviewAssemblySheet } from './assembly-review.ts'
 import { planDiveAgent } from './dive-agent.ts'
@@ -212,18 +213,19 @@ const server = http.createServer(async (req, res) => {
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
     if (route === '/dive/engines') return send(await listSegmentationEngines())
-    if (['/str/start','/ueco/restore','/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/start','/dday/candidate','/dday/sam-remask','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
+    if (['/dive/rig-upscale','/str/start','/str/repair','/ueco/restore','/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/start','/dday/candidate','/dday/sam-remask','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
-      const modelRequest=!(route==='/dday/candidate'&&input?.samStage==='local-cut')&&['/ueco/restore','/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
+      const modelRequest=!(route==='/dday/candidate'&&input?.samStage==='local-cut')&&['/str/repair','/ueco/restore','/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
-        signal = requestSignal(job.signal,(route==='/dive/prepare'&&input?.samEngine||route==='/dive/see-through'||route==='/dive/see-refine'||route==='/str/start')?undefined:requestDeadline(route,input?.provider,modelRequest))
+        signal = requestSignal(job.signal,(route==='/dive/prepare'&&input?.samEngine||route==='/dive/see-through'||route==='/dive/see-refine'||route==='/str/start'||route==='/dive/rig-upscale')?undefined:requestDeadline(route,input?.provider,modelRequest))
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
         if(route==='/str/start')return send(await startStr(p,input,signal))
+        if(route==='/str/repair')return send(await repairStr(p,input,signal))
         if(route==='/ueco/restore')return send(await restoreUeco(p,input,signal))
         if (route === '/suggest') return send(await suggest(p, input, signal))
         if (route === '/dive/sheet-generate') return send(await generateAssemblySheet(p,input,signal))
@@ -244,6 +246,7 @@ const server = http.createServer(async (req, res) => {
         if (route === '/dive/agent-plan') return send(await planDiveAgent(p,input,signal))
         if (route === '/dive/agent-intervene') return send(await interveneDiveAgent(p,input,signal))
         if (route === '/dive/rig-edit') return send(await proposeRigEdit(p,input,signal))
+        if (route === '/dive/rig-upscale') return send(await prepareDraftUpscale(p,input,signal))
         if (route === '/dive/prepare') return send(await prepareDecomposition(p,input,signal))
         if (route === '/dive/see-through') return send(await prepareSeeThrough(p,input,signal))
         if (route === '/dive/see-refine') return send(await refineSeeThrough(p,input,signal))

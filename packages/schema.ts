@@ -52,6 +52,7 @@ export const boneRig = z.strictObject({
   width: z.int().min(1).max(4096),
   height: z.int().min(1).max(4096),
   assetIds: z.array(hash).min(1).max(RIG_MAX_IMAGES),
+  textureScale: z.literal(2).optional(),
   document: z.record(z.string(), z.unknown()),
   stateMachine: z.string().min(1).max(80),
   enabled: flag,
@@ -190,7 +191,7 @@ export const project = z
       }
       if (l.boneRig) {
         if (!a || l.rig || l.frames !== 1 || l.boneRig.width !== a.width || l.boneRig.height !== a.height ||
-            l.boneRig.parts.some(part=>!p.assets.some(x=>x.id===part.assetId && x.width===part.box.width && x.height===part.box.height)))
+            l.boneRig.parts.some(part=>!p.assets.some(x=>x.id===part.assetId && x.width===part.box.width*(l.boneRig!.textureScale??1) && x.height===part.box.height*(l.boneRig!.textureScale??1))))
           error('OpenBone 리깅 에셋 연결 오류')
         if(l.boneRig.assembly&&!p.assets.some(x=>x.id===l.boneRig!.assembly!.sheetAssetId))error('원본 복원 시트 누락')
         if (l.boneRig.assetIds.some(id=>!p.assets.some(x=>x.id===id))) error('OpenBone 이미지 누락')

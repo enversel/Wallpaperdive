@@ -12,6 +12,8 @@ import { Transform, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { engines, downloadBytes, extractedModels } from "./segmentation-runtime/catalog.mjs";
 import { smokeModel, runModel, writeMasks } from "./segmentation-runtime/inference.mjs";
+import {anime6bEngine,installAnime6b,validateAnimeFiles,animeInference} from "./segmentation-runtime/anime6b.mjs";
+import {realcuganEngine,installRealcugan,validateRealcuganFiles,realcuganInference} from "./segmentation-runtime/realcugan.mjs";
 import {seeEngine} from "./segmentation-runtime/see-through-catalog.mjs";
 import {installSeeRuntime,inspectSeeRuntime,predictSeeRuntime,ensureSeeSupported} from "./segmentation-runtime/see-through-install.mjs";
 
@@ -20,7 +22,9 @@ const runtimeLock=await fs.readFile(path.join(runtimeSource,"package-lock.json")
 const runtimeVersion="v1-"+createHash("sha256").update(runtimeLock).digest("hex").slice(0,16);
 const installSchema=1;
 const seeRuntimeVersion="see-through-v3-1";
-const versionOf=engine=>engine?.family==="see-through"?seeRuntimeVersion:runtimeVersion;
+const animeVersion="anime6b-vulkan-1";
+const realcuganVersion="realcugan-vulkan-1";
+const versionOf=engine=>engine?.family==="upscale"?(engine.id===realcuganEngine.id?realcuganVersion:animeVersion):engine?.family==="see-through"?seeRuntimeVersion:runtimeVersion;
 // The launcher and a directly-started server resolve the same durable
 // preference. An explicit chooser selection takes precedence over the legacy
 // environment override; existing installations keep using the environment or
@@ -94,7 +98,7 @@ async function atomicJson(file,json){
   try{await fs.writeFile(temp,JSON.stringify(json),{flag:"wx"});await fs.rename(temp,file)}finally{await fs.rm(temp,{force:true})}
 }
 async function selectedId(){
-  try{const s=await readJson(selectionFile);return engines.some(e=>e.id===s.selected)?s.selected:null}catch{return null}
+  try{const s=await readJson(selectionFile);return engines.some(e=>e.id===s.selected&&e.family!=="upscale")?s.selected:null}catch{return null}
 }
 function runtimeModules(dir){
   const req=createRequire(path.join(dir,"package.json"));
@@ -124,11 +128,16 @@ const chosenProviders=(engine,ort)=>{
 };
 async function inspectEngine(engine,runtimeReady){
   const base={id:engine.id,name:engine.name,requirements:engine.requirements,sourceUrl:engine.sourceUrl,
-    officialUrl:engine.officialUrl,license:engine.license,kind:engine.family==="see-through"?"see-through":"sam",downloadBytes:downloadBytes(engine),installed:false};
+    officialUrl:engine.officialUrl,license:engine.license,kind:engine.family==="upscale"?"upscale":engine.family==="see-through"?"see-through":"sam",downloadBytes:downloadBytes(engine),installed:false};
   try {
     const dir=modelDir(engine.id);
     await dirCheck(path.join(store,"models"));await dirCheck(dir);
     const marker=await readJson(path.join(dir,"verified.json"));
+    if(engine.family==="upscale"){
+      if(marker.schema!==installSchema||marker.engineId!==engine.id||marker.runtimeVersion!==versionOf(engine)||marker.catalogFingerprint!==fingerprint(engine)||marker.provider!=="vulkan")throw Error("Upscaler verification is outdated");
+      await (engine.id===realcuganEngine.id?validateRealcuganFiles:validateAnimeFiles)(dir,verifiedFile,dirCheck);
+      return {...base,installed:true,provider:"vulkan"};
+    }
     if(engine.family==="see-through"){
       if(marker.schema!==installSchema||marker.engineId!==engine.id||marker.runtimeVersion!==seeRuntimeVersion||marker.catalogFingerprint!==fingerprint(engine)||marker.provider!=="cuda")throw Error("See-through verification is outdated");
       await inspectSeeRuntime(dir,engine,marker,verifiedFile,fileStat,false);
@@ -150,7 +159,7 @@ async function list(){
   let runtimeReady=false;try{await checkedRuntime();runtimeReady=true}catch{}
   const models=[];
   for(const e of engines)models.push(await inspectEngine(e,runtimeReady));
-  const wanted=await selectedId(),selected=models.find(m=>m.installed&&m.id===wanted)?.id??models.find(m=>m.installed)?.id??null;
+  const wanted=await selectedId(),selected=models.find(m=>m.installed&&m.kind!=="upscale"&&m.id===wanted)?.id??models.find(m=>m.installed&&m.kind!=="upscale")?.id??null;
   return {engines:models,selected,storePath:store};
 }
 function processAlive(pid){
@@ -230,7 +239,7 @@ async function ensureRuntime(){
   }finally{await fs.rm(stage,{recursive:true,force:true}).catch(()=>{})}
 }
 async function download(artifact,dest){
-  if(!artifact.url.startsWith("https://huggingface.co/")&&![seeEngine.python.url,seeEngine.upstream.url].includes(artifact.url))throw Error("Untrusted model source");
+  if(!artifact.url.startsWith("https://huggingface.co/")&&![seeEngine.python.url,seeEngine.upstream.url,anime6bEngine.archive.url,realcuganEngine.archive.url].includes(artifact.url))throw Error("Untrusted model source");
   let failure;
   for(let attempt=0;attempt<3;attempt++){
     const controller=new AbortController();
@@ -291,16 +300,21 @@ async function install(id){
   return await withInstallLock(async()=>{
     const current=await list();
     if(current.engines.find(e=>e.id===id)?.installed){
-      if(!current.selected)await atomicJson(selectionFile,{selected:id});
+      if(!current.selected&&engine.family!=="upscale")await atomicJson(selectionFile,{selected:id});
       progress("✅ Engine already installed and verified.");return;
     }
     await assertManagedTarget(modelDir(id),engine);
-    const modules=engine.family==="see-through"?undefined:await ensureRuntime();
+    const modules=engine.family==="see-through"||engine.family==="upscale"?undefined:await ensureRuntime();
     const stage=await fs.mkdtemp(path.join(store,".model-stage-"));
     try{
       let provider=null;
       const files={};
-      if(engine.family==="see-through"){
+      if(engine.family==="upscale"){
+        progress(`Downloading pinned ${engine.name} Windows runtime and verifying actual inference...`);
+        await (engine.id===realcuganEngine.id?installRealcugan:installAnime6b)(stage,download,verifiedFile,dirCheck,fileStat);
+        provider="vulkan";
+        for(const f of engine.files)files[f.name]={size:f.size,sha256:f.sha256};
+      }else if(engine.family==="see-through"){
         ensureSeeSupported();
         await installSeeRuntime(stage,store,engine,download,verifiedFile,dirCheck);
         provider="cuda";
@@ -339,13 +353,13 @@ async function install(id){
       const status=await list();
       if(!status.engines.find(e=>e.id===id)?.installed)throw Error("Installed model failed final integrity validation");
       const persisted=await selectedId();
-      if(!status.engines.some(e=>e.id===persisted&&e.installed))await atomicJson(selectionFile,{selected:current.selected??id});
-      progress(`✅ Installed and verified: ${engine.name} (${provider==="cuda"?"NVIDIA CUDA":provider==="dml"?"DirectML requested + CPU fallback":"CPU"})`);
+      if(engine.family!=="upscale"&&!status.engines.some(e=>e.id===persisted&&e.installed))await atomicJson(selectionFile,{selected:current.selected??id});
+      progress(`✅ Installed and verified: ${engine.name} (${provider==="vulkan"?"Vulkan":provider==="cuda"?"NVIDIA CUDA":provider==="dml"?"DirectML requested + CPU fallback":"CPU"})`);
     }finally{await fs.rm(stage,{recursive:true,force:true}).catch(()=>{})}
   });
 }
 async function select(id){
-  catalog(id);
+  if(catalog(id).family==="upscale")throw Error("Upscaler is an optional texture engine, not a segmentation selection");
   const status=await list();
   if(!status.engines.some(e=>e.id===id&&e.installed))throw Error("Select an installed and verified segmentation engine first");
   await atomicJson(selectionFile,{selected:id});progress(`Selected: ${id}`);
@@ -356,7 +370,7 @@ async function predict(requestFile,responseFile){
   const id=request.engineId??(await list()).selected;
   if(!id)throw Error("Install a segmentation engine in the launcher first");
   const engine=catalog(id),status=await inspectEngine(engine,true);
-  if(engine.family==="see-through")throw Error("Use the See-through semantic extraction pipeline, not SAM prompts.");
+  if(engine.family==="upscale"||engine.family==="see-through")throw Error("Selected engine is not a SAM segmentation engine.");
   if(!status.installed)throw Error("Selected engine is not installed or verified: "+status.reason);
   const out=path.resolve(responseFile);
   await dirCheck(path.dirname(out));
@@ -380,12 +394,24 @@ try{
   else if(cmd==="install"&&arg&&!extra)await install(arg);
   else if(cmd==="select"&&arg&&!extra)await select(arg);
   else if(cmd==="predict"&&arg&&extra)await predict(arg,extra);
+  else if((cmd==="anime6b"||cmd==="realcugan")&&arg&&extra){
+    const upscaler=cmd==="realcugan"?realcuganEngine:anime6bEngine;
+    const requestFile=path.resolve(arg),responseFile=path.resolve(extra),folder=path.dirname(requestFile);
+    if(path.dirname(responseFile)!==folder||path.basename(requestFile)!=="request.json"||path.basename(responseFile)!=="response.json")throw Error("Invalid upscaler local request");
+    await dirCheck(folder);
+    const request=await readJson(requestFile);
+    if(request.engineId!==upscaler.id||![64,128].includes(request.tile))throw Error("Invalid upscaler parameters");
+    const dir=modelDir(upscaler.id),status=await inspectEngine(upscaler,false);
+    if(!status.installed)throw Error("Upscaler not installed or verified: "+status.reason);
+    const result=await (cmd==="realcugan"?realcuganInference:animeInference)(dir,path.join(folder,"input.png"),path.join(folder,"output.png"),fileStat,request.tile);
+    await atomicJson(responseFile,{width:result.w,height:result.h,engineId:upscaler.id});
+  }
   else if(cmd==="see-through"&&arg&&extra){
     const request=await readJson(path.resolve(arg)),engine=catalog(request.engineId);
     if(engine.family!=="see-through")throw Error("Invalid See-through model");
     const status=await inspectEngine(engine,false);if(!status.installed)throw Error("See-through is not installed or verified: "+status.reason);
     await predictSeeRuntime(modelDir(engine.id),store,engine,path.resolve(arg),path.resolve(extra),readJson,dirCheck,verifiedFile,fileStat);
   }
-  else throw Error("Usage: segmentation-engine.mjs list | set-store <folder> | install <id> | select <id> | predict <requestFile> <responseFile> | see-through <requestFile> <responseFile>");
+  else throw Error("Usage: segmentation-engine.mjs list | set-store <folder> | install <id> | select <id> | predict <requestFile> <responseFile> | see-through <requestFile> <responseFile> | anime6b <requestFile> <responseFile> | realcugan <requestFile> <responseFile>");
   }
 }catch(error){console.error("Segmentation engine: "+(error?.message||String(error)));process.exitCode=1}

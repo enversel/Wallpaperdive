@@ -4,7 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import sharp from 'sharp'
 import { assetUsage } from '../../packages/library.ts'
-import { validateRigDocument } from '../../packages/openbone-contract.ts'
+import { validateRigDocument,RIG_MAX_PIXELS } from '../../packages/openbone-contract.ts'
 import {playableClips} from '../../packages/rig-clips.ts'
 import {
   asset,
@@ -91,6 +91,7 @@ export function validateProjectRigs(p:Project) {
       const d=validateRigDocument(rig.document,rig.assetIds)
       if(d.width!==rig.width||d.height!==rig.height||!d.stateMachines.some(m=>m.name===rig.stateMachine))throw Error('rig artboard or state machine mismatch')
       if(layer.rigClickRegions?.some(r=>!playableClips(d).some(a=>a.id===r.animation)))throw Error('unplayable click animation')
+      if(d.images.reduce((n,a)=>n+a.width*a.height,0)>RIG_MAX_PIXELS*(rig.textureScale??1)**2)throw Error('rig texture pixel budget')
       const ids=new Set(d.images.map(a=>a.src))
       if(ids.size!==rig.assetIds.length||rig.assetIds.some(id=>!ids.has(id))||d.images.some(a=>!p.assets.some(x=>x.id===a.src&&x.width===a.width&&x.height===a.height)))throw Error('rig texture metadata mismatch')
     }catch(error){throw new Problem('OpenBone 데이터 검증 실패 · '+(error as Error).message.slice(0,180))}

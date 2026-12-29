@@ -23,12 +23,12 @@ test('local engine catalog is standalone, pinned, and no downloads are started b
     const result=JSON.parse(s.invoke('list'))
     assert.equal(result.selected,null)
     assert.deepEqual(result.engines.map((e:{id:string})=>e.id),[
-      'efficientsam-ti','sam2-1-tiny','sam2-1-small','sam2-1-base-plus','sam2-1-large','see-through-v3-nf4','see-through-v3-bf16'])
+      'efficientsam-ti','sam2-1-tiny','sam2-1-small','sam2-1-base-plus','sam2-1-large','see-through-v3-nf4','see-through-v3-bf16','realesrgan-anime6b','realcugan-2x'])
     for(const engine of result.engines){
       assert.equal(engine.installed,false)
       assert.equal(typeof engine.requirements,'string')
       assert.match(engine.sourceUrl,/^https:/)
-      if(engine.id.startsWith('see-through-')){assert.equal(engine.kind,'see-through');assert.match(engine.license,/OpenRAIL/);assert(engine.downloadBytes>(engine.id.endsWith('bf16')?13e9:5e9))}else assert.equal(engine.license,'Apache-2.0')
+      if(engine.id.startsWith('see-through-')){assert.equal(engine.kind,'see-through');assert.match(engine.license,/OpenRAIL/);assert(engine.downloadBytes>(engine.id.endsWith('bf16')?13e9:5e9))}else if(engine.id==='realesrgan-anime6b'){assert.equal(engine.kind,'upscale');assert.equal(engine.license,'BSD-3-Clause');assert.equal(engine.downloadBytes,45474481)}else if(engine.id==='realcugan-2x'){assert.equal(engine.kind,'upscale');assert.equal(engine.license,'MIT');assert.equal(engine.downloadBytes,45977449)}else assert.equal(engine.license,'Apache-2.0')
       assert.ok(engine.downloadBytes>0)
     }
   }finally{s.close()}
@@ -111,4 +111,14 @@ test('STR engine command options are translated to literal BF16 group_offload wo
  assert.deepEqual(seeWorkerArgs(seeEngine,{engineId:seeEngine.id,resolution:1280,restored:true}),['--resolution','1280','--precision','nf4','--restored'])
  assert.throws(()=>seeWorkerArgs(seeEngine,{engineId:seeEngine.id,resolution:1280,groupOffload:true}),/Invalid/)
  assert.throws(()=>seeWorkerArgs(seeBF16Engine,{engineId:seeBF16Engine.id,resolution:1024,groupOffload:"--arbitrary"}),/Invalid/)
+})
+
+test('Real-CUGAN uses the pinned native x2 no-denoise model and remains a post-rig-only engine',async()=>{
+ const {realcuganEngine,realcuganArgs}=await import(new URL('../scripts/segmentation-runtime/realcugan.mjs',import.meta.url).href)
+ assert.equal(realcuganEngine.files.filter((f:{name:string})=>f.name.endsWith('.bin')).length,1)
+ const args=realcuganArgs('model','input.png','output.png',64)
+ for(const [flag,value] of [['-s','2'],['-n','-1'],['-t','64'],['-g','0'],['-c','1']])assert.equal(args[args.indexOf(flag)+1],value)
+ assert.throws(()=>realcuganArgs('model','input.png','output.png',-1),/Invalid/)
+ const s=sandbox()
+ try{assert.throws(()=>s.invoke('select','realcugan-2x'),/not a segmentation selection/);assert.throws(()=>s.invoke('realcugan',path.join(s.store,'wrong.json'),path.join(s.store,'response.json')),/Invalid upscaler local request/)}finally{s.close()}
 })

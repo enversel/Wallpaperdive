@@ -9,13 +9,14 @@ export const UECO_MAX_POINTS=250_000
 // The layer count itself is not capped. Bound total rasterization and stored pixels instead.
 const MAX_MASK_WORK=1_200_000_000
 const pt=z.tuple([z.number().min(0).max(4096),z.number().min(0).max(4096)])
-const layer=z.strictObject({id:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),name:z.string().trim().min(1).max(80),strCandidate:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).nullable().optional(),role:z.enum(decompositionRoles),side:z.enum(['left','right','center']),points:z.array(pt).max(UECO_MAX_POINTS),rings:z.array(z.array(pt).min(3).max(UECO_MAX_POINTS)).optional(),closed:z.boolean(),strokes:z.array(z.strictObject({erase:z.boolean(),radius:z.number().min(.5).max(256),points:z.array(pt).min(1).max(4096)})).max(512)})
+const knifeCut=z.strictObject({points:z.array(pt).min(3).max(UECO_MAX_POINTS),inside:z.boolean(),through:z.int().min(0).max(512)})
+const layer=z.strictObject({id:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),name:z.string().trim().min(1).max(80),strRepair:z.string().regex(/^[a-f0-9]{64}$/).optional(),strCandidate:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).nullable().optional(),role:z.enum(decompositionRoles),side:z.enum(['left','right','center']),points:z.array(pt).max(UECO_MAX_POINTS),rings:z.array(z.array(pt).min(3).max(UECO_MAX_POINTS)).optional(),closed:z.boolean(),knifeCuts:z.array(knifeCut).max(512).optional(),strokes:z.array(z.strictObject({erase:z.boolean(),radius:z.number().min(.5).max(256),points:z.array(pt).min(1).max(4096)})).max(512)})
 export const wpdlSchema=z.strictObject({format:z.literal('WPDL'),version:z.literal(1),asset:hash,width:z.int().min(2).max(4096),height:z.int().min(2).max(4096),layers:z.array(layer).min(1),boundaryPx:z.int().min(0).max(10).optional(),strJob:z.string().regex(/^[a-f0-9]{64}$/).optional(),strBrief:z.string().max(4000).optional(),excludeUnassigned:z.boolean().default(false),initialCap:z.int().min(1).max(30).default(11)}).superRefine((d,ctx)=>{
- if(d.width*d.height*d.layers.length>MAX_MASK_WORK)ctx.addIssue({code:'custom',message:'레이어 마스크 연산량 제한'})
+ if(d.width*d.height*(d.layers.length+d.layers.reduce((n,l)=>n+(l.knifeCuts?.length??0),0))>MAX_MASK_WORK)ctx.addIssue({code:'custom',message:'레이어 마스크 연산량 제한'})
  if(d.width*d.height>MAX_SOURCE_PIXELS)ctx.addIssue({code:'custom',message:'원본 픽셀 제한'})
  if(new Set(d.layers.map(l=>l.id)).size!==d.layers.length)ctx.addIssue({code:'custom',message:'중복 레이어 ID'})
  let n=0,brushWork=0
- for(const l of d.layers){for(const p of [l.points,...l.rings??[],...l.strokes.map(s=>s.points)]){n+=p.length;if(p.some(([x,y])=>x>d.width||y>d.height))ctx.addIssue({code:'custom',message:'원본 좌표 밖의 점'})}if(l.closed&&l.points.length<3)ctx.addIssue({code:'custom',message:'올가미 점 3개 필요'})}
+ for(const l of d.layers){for(const p of [l.points,...l.rings??[],...l.strokes.map(s=>s.points),...(l.knifeCuts??[]).map(c=>c.points)]){n+=p.length;if(p.some(([x,y])=>x>d.width||y>d.height))ctx.addIssue({code:'custom',message:'원본 좌표 밖의 점'})}if(l.closed&&l.points.length<3)ctx.addIssue({code:'custom',message:'올가미 점 3개 필요'})}
  for(const l of d.layers)for(const s of l.strokes){let distance=0;for(let i=1;i<s.points.length;i++)distance+=Math.hypot(s.points[i][0]-s.points[i-1][0],s.points[i][1]-s.points[i-1][1]);brushWork+=(1+distance/Math.max(.5,s.radius*.5))*(2*s.radius+1)**2}
  if(brushWork>200_000_000)ctx.addIssue({code:'custom',message:'브러시 작업량 제한'})
  if(n>UECO_MAX_POINTS)ctx.addIssue({code:'custom',message:'편집 점 합계 제한'})
@@ -24,6 +25,7 @@ export type Wpdl=z.infer<typeof wpdlSchema>
 export type ULayer=Wpdl['layers'][number]
 export type UPoint=ULayer['points'][number]
 export type UStroke=ULayer['strokes'][number]
+type UKnifeCut=NonNullable<ULayer['knifeCuts']>[number]
 const defs:[string,string,ULayer['role'],ULayer['side']][]=[
  ['bangs','앞머리','front_hair','center'],['side_hair_1','옆머리1','hair','left'],['side_hair_2','옆머리2','hair','right'],['left_eye','왼쪽눈','eye','left'],['right_eye','오른쪽눈','eye','right'],['face','얼굴','face','center'],['back_hair','뒷머리','back_hair','center'],['upper_torso','upper torso (목~갈비뼈)','torso','center'],['lower_torso','lower torso (배~골반)','hips','center'],['lua','LUA (왼쪽 상완)','upper_arm','left'],['lla','LLA (왼쪽 전완)','forearm','left'],['rua','RUA (오른쪽 상완)','upper_arm','right'],['rla','RLA (오른쪽 전완)','forearm','right'],['left_hand','왼쪽 손','hand','left'],['right_hand','오른쪽 손','hand','right'],['lul','LUL (왼쪽 허벅지)','thigh','left'],['lll','LLL (왼쪽 종아리)','shin','left'],['rul','RUL (오른쪽 허벅지)','thigh','right'],['rll','RLL (오른쪽 종아리)','shin','right'],['left_foot','왼쪽 발','foot','left'],['right_foot','오른쪽 발','foot','right']
 ]
@@ -84,6 +86,29 @@ export function maskContours(mask:Uint8Array,w:number,h:number):UPoint[][]{
 export function layerFromMask(mask:Uint8Array,w:number,h:number):Pick<ULayer,'points'|'rings'|'closed'>{
  const [points,...rings]=maskContours(mask,w,h);return {points:points??[],rings,closed:!!points}
 }
+// Both pieces are exact native-pixel Boolean masks. A cut does not create any
+// new visible pixels, move coordinates, or detach either layer from its candidate.
+export function splitUecoLayer(d:Wpdl,id:string,points:UPoint[],newId:string):Wpdl{
+ const i=d.layers.findIndex(l=>l.id===id),l=d.layers[i]
+ if(!l?.closed||points.length<3)throw Error('닫힌 레이어와 3점 이상의 칼 영역이 필요합니다.')
+ const w=d.width,h=d.height,poly=layerMask(w,h,l),cut=polygonMask(w,h,points)
+ const keep=new Uint8Array(poly.length),rest=new Uint8Array(poly.length)
+ for(let j=0;j<poly.length;j++)if(poly[j])(cut[j]?keep:rest)[j]=1
+ if(!keep.some(Boolean)||!rest.some(Boolean))throw Error('칼 영역 안팎에 원래 레이어 픽셀이 모두 있어야 합니다.')
+ let number=1,name=''
+ do{const suffix='*'+number++;name=l.name.slice(0,80-suffix.length)+suffix}while(d.layers.some(v=>v.name===name))
+ const common={...l,strCandidate:l.strCandidate===undefined?l.id:l.strCandidate}
+ const piece=(inside:boolean,mask:Uint8Array)=>({...common,...layerFromMask(mask,w,h),knifeCuts:[...(l.knifeCuts??[]),{points,inside,through:l.strokes.length}]})
+ const layers=d.layers.slice()
+ layers.splice(i,1,piece(true,keep),{...piece(false,rest),id:newId,name})
+ return wpdlSchema.parse({...d,layers})
+}
+// A cut also partitions pre-existing painted/erased regions (including legitimate
+// paint outside the lasso), but does not restrict later user brush edits.
+function intersectKnife(mask:Uint8Array,c:UKnifeCut,w:number,h:number){
+ const cut=polygonMask(w,h,c.points)
+ for(let j=0;j<mask.length;j++)if(mask[j]&&Boolean(cut[j])!==c.inside)mask[j]=0
+}
 // Square distance band in native pixels, implemented by two separable sliding sums.
 // No generated pixels enter any visible ownership decision.
 function dilate(mask:Uint8Array,w:number,h:number,r:number){
@@ -104,11 +129,21 @@ export function boundaryTrimap(d:Wpdl,id:string,source?:Uint8Array){
  for(let j=0;j<m.length;j++)outer[j]=Number(!!(outer[j]&&inner[j]&&(!source||source[j*4+3])))
  return outer
 }
-export function brushMask(w:number,h:number,strokes:UStroke[],initial?:Uint8Array){
+export function brushMask(w:number,h:number,strokes:UStroke[],initial?:Uint8Array,knifeCuts:UKnifeCut[]=[]){
  const mask=initial?initial.slice():new Uint8Array(w*h)
  if(mask.length!==w*h)throw Error("브러시 마스크 크기 불일치")
- function stamp(x:number,y:number,r:number,value:number){for(let yy=Math.max(0,Math.ceil(y-r-.5));yy<Math.min(h,Math.floor(y+r-.5)+1);yy++){const spread=Math.sqrt(Math.max(0,r*r-(yy+.5-y)**2));const l=Math.max(0,Math.ceil(x-spread-.5)),rr=Math.min(w,Math.floor(x+spread-.5)+1);if(rr>l)mask.fill(value,yy*w+l,yy*w+rr)}}
- for(const s of strokes){const value=s.erase?0:1;let prev=s.points[0];stamp(...prev,s.radius,value)
+ // Last stroke wins. Traverse backward only when historical cuts exist;
+ // the cumulative clip and write mask keep this linear in painted pixels.
+ const reverse=knifeCuts.length>0,clip=reverse?new Uint8Array(w*h).fill(1):undefined,written=reverse?new Uint8Array(w*h):undefined
+ const cuts=knifeCuts.slice().sort((a,b)=>b.through-a.through);let nextCut=0
+ function stamp(x:number,y:number,r:number,value:number){for(let yy=Math.max(0,Math.ceil(y-r-.5));yy<Math.min(h,Math.floor(y+r-.5)+1);yy++){const spread=Math.sqrt(Math.max(0,r*r-(yy+.5-y)**2));const l=Math.max(0,Math.ceil(x-spread-.5)),rr=Math.min(w,Math.floor(x+spread-.5)+1);if(rr>l){
+  if(!clip||!written)mask.fill(value,yy*w+l,yy*w+rr)
+  else for(let j=yy*w+l;j<yy*w+rr;j++)if(clip[j]&&!written[j]){mask[j]=value;written[j]=1}
+ }}}
+ for(let n=0;n<strokes.length;n++){
+  const index=reverse?strokes.length-1-n:n,s=strokes[index]
+  if(clip)while(nextCut<cuts.length&&cuts[nextCut].through>index)intersectKnife(clip,cuts[nextCut++],w,h)
+  const value=s.erase?0:1;let prev=s.points[0];stamp(...prev,s.radius,value)
   for(const p of s.points.slice(1)){const dx=p[0]-prev[0],dy=p[1]-prev[1],steps=Math.ceil(Math.hypot(dx,dy)/Math.max(.5,s.radius*.5));for(let i=1;i<=steps;i++)stamp(prev[0]+dx*i/steps,prev[1]+dy*i/steps,s.radius,value);prev=p}
  }
  return mask
@@ -158,8 +193,10 @@ function hiddenFrom(d:Wpdl,i:number,poly:Uint8Array,owner:Uint32Array){
  // Padding behind a confirmed earlier owner only. Never expand into a visible core
  // or a pixel that has no owner (background). User eraser still wins.
  const expanded=(d.boundaryPx??0)?dilate(poly,d.width,d.height,d.boundaryPx!):poly
+ const cuts=d.layers[i].knifeCuts??[]
+ if(expanded!==poly)for(const cut of cuts)intersectKnife(expanded,cut,d.width,d.height)
  const initial=new Uint8Array(poly.length)
- for(let j=0;j<poly.length;j++)if(expanded[j]&&owner[j]&&owner[j]<i+1)initial[j]=1
+ for(let j=0;j<poly.length;j++)if((poly[j]||expanded[j])&&owner[j]&&owner[j]<i+1)initial[j]=1
  return initial
 }
 export function autoHiddenMask(d:Wpdl,id:string,source?:Uint8Array){
@@ -180,7 +217,7 @@ export function makeUecoPlan(d:Wpdl,source:Uint8Array,cap:number|null=11):UPlan{
  for(const [i,l] of d.layers.entries()){
   if(!l.closed){empty.push(l.name);continue}
   const poly=layerMask(w,h,l),initial=hiddenFrom(d,i,poly,owner)
-  const m=brushMask(w,h,l.strokes,initial),all=new Uint8Array(n);let visibleCount=0,hiddenCount=0,invalidHidden=0,partialHidden=0
+  const m=brushMask(w,h,l.strokes,initial,l.knifeCuts),all=new Uint8Array(n);let visibleCount=0,hiddenCount=0,invalidHidden=0,partialHidden=0
   for(let j=0;j<n;j++){if(owner[j]===i+1){all[j]=1;visibleCount++;m[j]=0}else if(m[j]){if(owner[j]&&owner[j]<i+1){all[j]=1;hiddenCount++;if(source[j*4+3]<255)partialHidden++}else{invalidHidden++;m[j]=0}}}
   const box=extent(all,w,h);if(!box){empty.push(l.name);continue}
   totalArea+=box.width*box.height;if(totalArea>MAX_CROPPED_PIXELS)throw Error('레이어 합계 픽셀 제한')
