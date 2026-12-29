@@ -1,4 +1,6 @@
 import type { Layer, Pose, Project, RigClickRegion } from './schema'
+import {drawClock,clockTickPeriod} from './clock'
+import {clickSprites,sampleClickSprite,MAX_CLICK_SPRITES,type ClickSprite} from './click-image'
 
 // Installed only in the editor and rig-capable export bundle. Ordinary scenes
 // never import OpenBone or start an additional animation loop.
@@ -126,8 +128,9 @@ export function render(
   let burstX = 0,
     burstY = 0,
     burst = -10
-  let minute = -1,
-    clockText = ''
+  let clockStamp=-1,clockUnit=60000,clockDate=new Date()
+  const imageBursts:ClickSprite[]=[]
+  let clickSeed=0
   const active = new Map<string, number>()
   const regionActive=new Map<string,number>()
   const pose = { x: 0, y: 0, opacity: 1, scale: 1, rotation: 0, frame: 0 }
@@ -147,14 +150,18 @@ export function render(
     front = p.layers.findLastIndex((l) => l.visible)
     back = p.layers.findIndex((l) => l.visible)
     design = layout(w, h, p.fit)
-    for (const id of cache.keys())
-      if (!p.layers.some((l) => l.visible && l.assetId === id)) cache.delete(id)
-    for (const l of p.layers) {
-      if (!l.visible || !l.assetId || cache.has(l.assetId)) continue
-      const img = new Image()
-      img.onload = wake
-      img.src = src(l.assetId)
-      cache.set(l.assetId, img)
+    const needed=new Set<string>()
+    for(const l of p.layers)if(l.visible&&(!l.rig||p.layers.some(x=>x.id===l.rig!.parent&&x.visible))){
+      if(l.assetId)needed.add(l.assetId)
+      if(l.trigger!=='off'&&l.action==='image'&&l.clickImage)needed.add(l.clickImage.assetId)
+    }
+    for(const id of cache.keys())if(!needed.has(id))cache.delete(id)
+    for(const id of needed)if(!cache.has(id)){
+      const img=new Image();img.onload=wake;img.src=src(id);cache.set(id,img)
+    }
+    for(let i=imageBursts.length-1;i>=0;i--){
+      const b=imageBursts[i],l=p.layers.find(l=>l.id===b.layer)
+      if(!l?.visible||(l.rig&&!p.layers.some(x=>x.id===l.rig!.parent&&x.visible))||l.action!=='image'||l.trigger==='off'||l.clickImage?.assetId!==b.effect.assetId||!needed.has(b.effect.assetId))imageBursts.splice(i,1)
     }
     for (const id of active.keys()) if (!p.layers.some((l) => l.id === id)) active.delete(id)
     const regionKeys=new Set(p.layers.flatMap(l=>(l.rigClickRegions??[]).map(r=>l.id+':'+r.id)))
@@ -214,6 +221,15 @@ export function render(
   }
   function fire(l: Layer | undefined, x: number, y: number) {
     if (!l || elapsed - (active.get(l.id) ?? -Infinity) < l.cooldown * 1000) return
+    if(l.action==='image'){
+      const effect=l.clickImage,img=effect&&cache.get(effect.assetId)
+      if(!effect||!img?.naturalWidth)return
+      const boundsOf=bounds.get(l.id)
+      const centerX=effect.anchor==='center'&&boundsOf?boundsOf.x+(l.hx-l.ax)*boundsOf.width*boundsOf.a-(l.hy-l.ay)*boundsOf.height*boundsOf.b:x
+      const centerY=effect.anchor==='center'&&boundsOf?boundsOf.y+(l.hx-l.ax)*boundsOf.width*boundsOf.b+(l.hy-l.ay)*boundsOf.height*boundsOf.a:y
+      const sprites=clickSprites(l.id,effect,centerX/w,centerY/h,elapsed,++clickSeed)
+      imageBursts.splice(0,Math.max(0,imageBursts.length+sprites.length-MAX_CLICK_SPRITES));imageBursts.push(...sprites)
+    }
     active.set(l.id, elapsed)
     if (l.action === 'burst') {
       burst = elapsed
@@ -460,22 +476,26 @@ export function render(
       }
     }
     ctx.globalAlpha = 1
+    for(let i=0;i<imageBursts.length;){
+      const b=imageBursts[i],img=cache.get(b.effect.assetId)
+      if(elapsed>=b.start+b.effect.duration*1000||!img?.naturalWidth){imageBursts.splice(i,1);continue}
+      animate=true;i++
+      const sample=sampleClickSprite(b,elapsed,w,h)
+      if(!sample)continue
+      const scale=sample.size/Math.max(img.naturalWidth,img.naturalHeight),ww=img.naturalWidth*scale,hh=img.naturalHeight*scale
+      ctx.save();ctx.globalAlpha=sample.opacity;ctx.imageSmoothingEnabled=true
+      ctx.translate(sample.x,sample.y);ctx.rotate(sample.angle);ctx.drawImage(img,-ww/2,-hh/2,ww,hh);ctx.restore()
+    }
+    const unit=clockTickPeriod(f.clockFormat)
     if (f.clock || f.caption) {
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      if (f.clock) {
-        ctx.font = '600 ' + h * 0.105 + 'px sans-serif'
-        const currentMinute = Math.floor(Date.now() / 60000)
-        if (currentMinute !== minute) {
-          minute = currentMinute
-          clockText = new Date().toTimeString().slice(0, 5)
-        }
-        ctx.fillText(clockText, w * f.cx, h * f.cy)
+      ctx.textAlign='center';ctx.textBaseline='middle'
+      let captionOffset=0
+      if(f.clock){
+        const current=Math.floor(Date.now()/unit)
+        if(current!==clockStamp||unit!==clockUnit){clockStamp=current;clockUnit=unit;clockDate=new Date()}
+        captionOffset=drawClock(ctx,clockDate,w*f.cx,h*f.cy,h,f.clockStyle,f.clockColor??f.tint,f.clockSize,f.clockFormat)
       }
-      if (f.caption) {
-        ctx.font = h * 0.03 + 'px sans-serif'
-        ctx.fillText(f.caption, w * f.cx, h * (f.cy + (f.clock ? 0.085 : 0)), w * 0.95)
-      }
+      if(f.caption){ctx.fillStyle=f.tint;ctx.font=h*.03+'px sans-serif';ctx.fillText(f.caption,w*f.cx,h*f.cy+captionOffset,w*.95)}
     }
     if (outline) {
       const l = p.layers.find((l) => l.id === outline),
@@ -504,7 +524,7 @@ export function render(
     onFrame?.(time)
     clearTimeout(timer)
     if (playing && (animate || (onFrame && (p.loop || time < p.duration)))) wake()
-    else if (f.clock && playing) timer = window.setTimeout(wake, 60005 - (Date.now() % 60000))
+    else if (f.clock && playing) timer = window.setTimeout(wake, unit+5-(Date.now()%unit))
   }
   update(p)
   return {
@@ -554,7 +574,7 @@ export function render(
     seek(t: number) {
       time = t
       elapsed = t * 1000
-      active.clear();regionActive.clear()
+      active.clear();regionActive.clear();imageBursts.length=0
       for(const r of rigs.values()) {if(r.player?.seek)r.player.seek(t);else r.player?.reset?.()}
       burst = -10
       stamp = performance.now()
@@ -575,7 +595,7 @@ export function render(
       alive = false
       cancelAnimationFrame(raf)
       clearTimeout(timer)
-      cache.clear()
+      cache.clear();imageBursts.length=0
       for(const id of rigs.keys()) disposeRig(id)
     },
   }

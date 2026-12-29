@@ -7,6 +7,7 @@ export function assetUsage(p: Project, id: string): string[] {
   const uses = new Set<string>()
   for (const l of p.layers) {
     const r = l.boneRig
+    if (l.clickImage?.assetId===id)uses.add('클릭 이미지 효과: '+(l.name||'이름 없음'))
     if (l.assetId === id || r?.assetIds.includes(id) || r?.assembly?.sheetAssetId === id ||
         r?.parts.some(part => part.assetId === id || part.repairSource === id ||
           part.generation?.source === id || part.generation?.output === id)) {

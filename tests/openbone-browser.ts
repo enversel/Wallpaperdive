@@ -11,7 +11,7 @@ import { fixture } from './openbone-fixture'
 import { exportRigHtml } from '../apps/server/openbone'
 import type { RigPlayer } from '../packages/openbone-runtime'
 import {createRigClip,clipTrigger} from '../packages/rig-clips'
-import {newLayer,blank,type Project} from '../packages/schema'
+import {newLayer,blank,defaultClickImage,type Project} from '../packages/schema'
 import {DocumentStore} from '@openbone/core'
 declare global { interface Window { rig:RigPlayer; rigError?:string } }
 const f=await fixture(),{document:rigDoc,pngs}=f
@@ -30,12 +30,13 @@ try{
  </script>`)
  await writeFile(join(dir,'standalone.html'),await exportRigHtml(rigDoc,pngs))
  const rigLayer=newLayer();rigLayer.pose.scale=1;rigLayer.assetId=f.parts[0].asset.id
+ const effectId=f.parts[1].asset.id;rigLayer.trigger='click';rigLayer.action='image';rigLayer.clickImage={...defaultClickImage(effectId),duration:.8,motion:'still'}
  const scene={...blank('region test'),schemaVersion:2,fit:'stretch',effects:{...blank('region test').effects,weather:'off',clock:false},layers:[{
   ...rigLayer,boneRig:{engine:'openbone',engineVersion:'0.6.0',width:120,height:120,assetIds:[...pngs.keys()],document:customDoc,stateMachine:'Character',enabled:true,parts:[]},
   rigClickRegions:[{id:crypto.randomUUID(),name:'Head',animation:a.id,area:'circle',hx:.5,hy:.25,hw:.2,hh:.2,cooldown:3},{id:crypto.randomUUID(),name:'Hand',animation:b.id,area:'rect',hx:.75,hy:.6,hw:.2,hh:.2,cooldown:.4}]
  }]} as unknown as Project
  await writeFile(join(dir,'host.html'),`<!doctype html><style>body{margin:0}canvas{display:block}</style><canvas></canvas><script src="./runtime.js"></script><script>
- window.scene=${JSON.stringify(scene)};window.rigTextures=${JSON.stringify(Object.fromEntries([...pngs].map(([id,png])=>[id,'data:image/png;base64,'+png.toString('base64')])))};window.startHost()
+ window.scene=${JSON.stringify(scene)};window.rigTextures=${JSON.stringify(Object.fromEntries([...pngs].map(([id,png])=>[id,'data:image/png;base64,'+png.toString('base64')])))};window.effectDraws=0;const originalDraw=CanvasRenderingContext2D.prototype.drawImage;CanvasRenderingContext2D.prototype.drawImage=function(...args){if(this.canvas===document.querySelector('canvas')&&args[0] instanceof HTMLImageElement&&args[0].src===window.rigTextures[${JSON.stringify(effectId)}])window.effectDraws++;return originalDraw.apply(this,args)};window.startHost()
  </script>`)
 
  for(const disabled of [false,true]){
@@ -83,6 +84,8 @@ try{
    const state=()=>page.evaluate(()=>Object.values(window.rig.states)[0])
    await page.mouse.click(200,100)
    await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(a.id))
+   await page.waitForFunction(()=>(window as any).effectDraws>0)
+   assert.equal(await state(),clipTrigger(a.id),'image effect and native clip run together')
    await page.mouse.click(300,240);assert.equal(await state(),clipTrigger(a.id),'running clip cannot be interrupted')
    await page.waitForFunction(()=>['Idle','Hover'].includes(Object.values(window.rig.states)[0]??''))
    await page.mouse.click(200,100);await page.waitForTimeout(120);assert.ok(['Idle','Hover'].includes((await state())??''),'head region cooldown prevents repeat')

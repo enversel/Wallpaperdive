@@ -209,7 +209,7 @@ export function Stage({ s }: { s: Studio }) {
             cursor: edit ? (tool === 'hand' ? 'grab' : 'move') : 'pointer',
           }}
           onClick={(e) => {
-            if (!edit) renderer.current?.pointer(...point(e), true)
+            if (!edit && e.button===0) renderer.current?.pointer(...point(e), true)
           }}
         />
         {preview ? (

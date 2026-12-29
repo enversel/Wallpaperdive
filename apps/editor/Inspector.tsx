@@ -2,7 +2,7 @@ import { Parts } from './Parts'
 import { DiveButton, BoneControls, RigMotions, RigClickRegions } from './Dive'
 import { Cutout } from './Cutout'
 import { Simulate } from './Simulate'
-import { useState } from 'react'
+import { useState, useRef } from 'react'
 import {
   SlidersHorizontal,
   RotateCcw,
@@ -20,7 +20,8 @@ import {
   WandSparkles,
 } from 'lucide-react'
 import {
-  categories,
+  categories, project, defaultClickImage,
+  type Asset, type ClickImage,
   type Category,
   newLayer,
   type Layer,
@@ -28,6 +29,7 @@ import {
   type Effects,
   type Pose,
 } from '../../packages/schema'
+import {clockStyleLabels,clockFormatLabels,clockColors} from '../../packages/clock'
 import { definitions, propertyGuide } from '../../packages/properties'
 import { Icon, Field, Options, Check, download } from './controls'
 import { api, locationOf, type Studio } from './studio'
@@ -108,6 +110,57 @@ function Motion({ l, s }: { l: Layer; s: Studio }) {
     </>
   )
 }
+// Library-only registration: one undoable project commit, no always-visible
+// image layer. Validate the original project/target again after upload.
+function ClickImageControl({l,s}:{l:Layer;s:Studio}){
+ const file=useRef<HTMLInputElement>(null),[busy,setBusy]=useState(false)
+ const config=l.clickImage,asset=s.p.assets.find(a=>a.id===config?.assetId)
+ function set(q:Partial<ClickImage>){if(config)s.edit({clickImage:{...config,...q}},l.id,'click-image-'+Object.keys(q)[0])}
+ function assign(id:string,uploaded?:Asset){
+  const p=s.data.current
+  if(p.id!==s.p.id)throw Error('프로젝트가 바뀌었습니다. 기존 프로젝트에서 다시 등록하세요.')
+  const current=p.layers.find(x=>x.id===l.id)
+  if(!current||current.locked)throw Error('편집할 레이어를 확인하세요.')
+  const assets=uploaded&&!p.assets.some(a=>a.id===id)?[...p.assets,{...uploaded,category:'이펙트' as const}]:p.assets
+  if(!assets.some(a=>a.id===id))throw Error('에셋을 찾을 수 없습니다.')
+  const clickImage={...(current.clickImage??defaultClickImage(id)),assetId:id}
+  s.commit(project.parse({...p,assets,layers:p.layers.map(x=>x.id===l.id?{...x,trigger:'click',action:'image',cooldown:x.trigger==='off' ? .1 : x.cooldown,clickImage}:x)}))
+ }
+ async function register(file:File){
+  setBusy(true)
+  try{
+   if(file.size>32*1024**2)throw Error('이미지 한 장은 32 MiB 이하여야 합니다.')
+   const id=s.data.current.id
+   const uploaded:Asset=await api('upload?id='+id+'&name='+encodeURIComponent(file.name),file)
+   if(s.data.current.id!==id)throw Error('프로젝트가 바뀌었습니다. 기존 프로젝트에서 다시 등록하세요.')
+   assign(uploaded.id,uploaded)
+  }catch(e){s.report(e)}finally{setBusy(false)}
+ }
+ return <>
+  <h4>좌클릭 이미지 효과</h4>
+  <label className="row">등록 에셋<select aria-label="클릭 이미지 에셋" value={config?.assetId??''} disabled={busy} onChange={e=>{if(e.target.value)try{assign(e.target.value)}catch(err){s.report(err)}}}>
+   <option value="">에셋 선택</option>
+   {s.p.assets.map(a=><option key={a.id} value={a.id}>{a.name}</option>)}
+  </select></label>
+  <input type="file" ref={file} hidden accept="image/png,image/jpeg,image/webp" aria-label="클릭 이미지 파일" onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void register(f)}}/>
+  <button type="button" className="outline wide" disabled={busy} onClick={()=>file.current?.click()}>{busy?'이미지 등록 중…':'클릭 이미지 등록 (파일 선택)'}</button>
+  {config&&asset&&<>
+   <div className="row"><span className="thumb"><img src={locationOf(s.p,asset.id)} alt="등록 클릭 효과 이미지"/></span><span>{asset.name}</span></div>
+   <Options label="이미지 연출" value={config.motion} choices={{float:'하트처럼 여러 개 떠오르기',pop:'톡 커지며 사라짐',still:'고정 후 사라짐'}} set={motion=>set({motion})}/>
+   <Options label="이미지 표시 위치" value={config.anchor} choices={{pointer:'누른 위치',center:'반응 영역 중심'}} set={anchor=>set({anchor})}/>
+   <Field label="이미지 효과 크기" min={3} max={60} n={config.size*100} slider suffix="%" set={n=>set({size:n/100})}/>
+   <Field label="이미지 효과 지속시간" min={.2} max={10} n={config.duration} slider suffix="초" step={.1} set={duration=>set({duration})}/>
+   {config.motion==='float'&&<>
+    <Field label="클릭당 이미지 개수" min={1} max={16} n={config.count??6} slider suffix="개" set={count=>set({count})}/>
+    <Field label="이미지 상승 거리" min={5} max={100} n={(config.rise??.28)*100} slider suffix="%" set={n=>set({rise:n/100})}/>
+    <Field label="이미지 좌우 흔들림" min={0} max={25} n={(config.sway??.075)*100} step={.5} slider suffix="%" set={n=>set({sway:n/100})}/>
+   </>}
+   <Field label="이미지 효과 불투명도" min={0} max={100} n={config.opacity*100} slider suffix="%" set={n=>set({opacity:n/100})}/>
+   <button type="button" className="outline wide" onClick={()=>s.edit({clickImage:undefined,...(l.action==='image'?{action:'burst' as const}:{})},l.id)}>클릭 이미지 연결 해제</button>
+  </>}
+  <p>등록하면 좌클릭으로 이미지가 표시됩니다. 평상시에는 숨겨지며 OpenBone 클릭 모션과 함께 실행할 수 있습니다. 에셋 등록만 하고 장면 레이어는 추가하지 않습니다.</p>
+ </>
+}
 function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
   const { p, edit, tab } = s
   const a = p.assets.find((a) => a.id === l.assetId)
@@ -155,7 +208,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
             <Options
               label="동작"
               value={l.action}
-              choices={{ burst: '빛 입자 터짐', bounce: '점프', spin: '회전', flash: '깜빡임' }}
+              choices={{ burst: '빛 입자 터짐', bounce: '점프', spin: '회전', flash: '깜빡임', image:'등록 이미지 표시' }}
               set={(action) => edit({ action })}
             />
             <Field
@@ -185,6 +238,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
             ))}
           </>
         )}
+        <ClickImageControl l={l} s={s}/>
         <Field
           label="포인터 추적"
           n={l.follow * 100}
@@ -592,6 +646,17 @@ function Fx({ s }: { s: Studio }) {
         시계와 문구
       </h4>
       <Check text="시계 표시" value={v.clock} set={(clock) => set({ clock })} />
+      {v.clock&&<>
+        <Options label="시계 디자인" value={v.clockStyle??'bold'} choices={clockStyleLabels} set={clockStyle=>set({clockStyle})}/>
+        <Options label="시간 형식" value={v.clockFormat??'24h'} choices={clockFormatLabels} set={clockFormat=>set({clockFormat})}/>
+        {(v.clockStyle==='analog'||v.clockStyle==='roman')&&<p>아날로그는 12시간 다이얼이며 초 표시를 선택하면 초침이 움직입니다.</p>}
+        <Field label="시계 크기" n={(v.clockSize??.105)*100} min={3} max={25} step={.5} slider suffix="%" set={n=>set({clockSize:n/100})}/>
+        <label className="row">시계 색상<input type="color" aria-label="시계 커스텀 색상" value={v.clockColor??v.tint} onChange={e=>set({clockColor:e.target.value})}/></label>
+        <div style={{display:'flex',gap:6,flexWrap:'wrap'}} aria-label="시계 색상 프리셋">{clockColors.map(([name,color])=>
+         <button key={color} type="button" title={name+' '+color} aria-label={'시계 색상 '+name} aria-pressed={(v.clockColor??v.tint).toLowerCase()===color} onClick={()=>set({clockColor:color})} style={{width:26,height:26,padding:0,background:color,border:(v.clockColor??v.tint).toLowerCase()===color?'2px solid #40ffd4':'1px solid #596575',borderRadius:6}}/>
+        )}</div>
+        <button type="button" className="outline wide" onClick={()=>set({clockColor:undefined})}>효과 색상과 연동</button>
+      </>}
       <input
         value={v.caption}
         placeholder="화면에 표시할 문구"

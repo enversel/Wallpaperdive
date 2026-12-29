@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {RIG_MAX_PARTS,RIG_MAX_IMAGES} from './rig-limits.ts'
 import { semanticPlan } from './decomposition.ts'
 import { assemblyPlan } from './assembly.ts'
+import { clockStyles, clockFormats } from './clock.ts'
 const num = (min: number, max: number) => z.number().min(min).max(max)
 const unit = num(0, 1),
   flag = z.boolean(),
@@ -81,6 +82,9 @@ export const rigClickRegion=z.strictObject({
   area:z.enum(['rect','circle']),hx:unit,hy:unit,hw:num(.01,1),hh:num(.01,1),cooldown:num(0,30),
 })
 export type RigClickRegion=z.infer<typeof rigClickRegion>
+export const clickImage = z.strictObject({assetId:hash,size:num(.03,.6),duration:num(.2,10),motion:z.enum(['float','pop','still']),anchor:z.enum(['pointer','center']),opacity:unit,count:z.int().min(1).max(16).optional(),rise:num(.05,1).optional(),sway:num(0,.25).optional()})
+export type ClickImage = z.infer<typeof clickImage>
+export function defaultClickImage(assetId:string):ClickImage{return {assetId,size:.075,duration:1.65,motion:'float',anchor:'pointer',opacity:1,count:6,rise:.28,sway:.075}}
 export const layer = z.strictObject({
   id: uid,
   name: z.string().max(80),
@@ -112,7 +116,8 @@ export const layer = z.strictObject({
   keys: z.array(key).max(300),
   follow: num(0, 0.3),
   trigger: z.enum(['click', 'enter', 'exit', 'off']),
-  action: z.enum(['bounce', 'spin', 'burst', 'flash']),
+  action: z.enum(['bounce', 'spin', 'burst', 'flash', 'image']),
+  clickImage:clickImage.optional(),
   cooldown: num(0, 30),
   area: z.enum(['rect', 'circle']),
   hx: unit,
@@ -126,6 +131,10 @@ export const effects = z.strictObject({
   count: z.int().min(1).max(600),
   tint: color,
   clock: flag,
+  clockStyle:z.enum(clockStyles).optional(),
+  clockColor:color.optional(),
+  clockSize:num(.03,.25).optional(),
+  clockFormat:z.enum(clockFormats).optional(),
   cx: unit,
   cy: unit,
   parallax: num(0, 0.1),
@@ -184,6 +193,7 @@ export const project = z
     for (const l of p.layers) {
       const a = p.assets.find((a) => a.id === l.assetId)
       if (l.assetId && !a) error('연결된 이미지가 없습니다')
+      if(l.clickImage&&!p.assets.some(a=>a.id===l.clickImage!.assetId))error('클릭 효과 이미지가 없습니다')
       if(l.rigClickRegions?.length){
         const clips=l.boneRig?.document.animations
         if(!l.boneRig||!Array.isArray(clips)||new Set(l.rigClickRegions.map(r=>r.id)).size!==l.rigClickRegions.length||

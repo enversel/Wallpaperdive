@@ -361,7 +361,7 @@ export function exportScene(p: Project) {
   }
   let size = Array.from(files.values()).reduce((v, b) => v + b.length, 0)
   for (const l of visible) {
-    const ids=[...(l.assetId?[l.assetId]:[]),...(l.boneRig?.assetIds||[])]
+    const ids=[...(l.assetId?[l.assetId]:[]),...(l.boneRig?.assetIds||[]),...(l.action==='image'&&l.trigger!=='off'&&l.clickImage?[l.clickImage.assetId]:[])]
     for(const id of ids){
       if(needed.has(id)||rigIds.has(id)) continue
       size += fs.statSync(local(p.id, 'assets', id)).size
