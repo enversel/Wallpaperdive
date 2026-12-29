@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {parseAgentPlan} from '../packages/dive-agent.ts'
+import {parseAgentPlan,resolveAgentMotionClip,type AgentMotionStep} from '../packages/dive-agent.ts'
 import {blank,newLayer,type Asset} from '../packages/schema.ts'
 import {agentContext} from '../apps/server/dive-agent.ts'
 const label='단계',goal='장면 목표'
@@ -43,4 +43,18 @@ test('planning vision accepts only explicit bounded canvas PNG and selected asse
  assert.equal(v.attachments.length,2);assert.equal(v.attachments[0],a.id);assert(!v.attachments.includes(b.id));assert.equal(v.transient.size,1)
  assert.equal(p.assets.length,2,'preview not registered or persisted')
  await assert.rejects(planningVision(p,l.id,agentVision.parse({confirmed:true,scene:'data:image/png;base64,AA=='})),/미리보기/)
+})
+
+test('Dive motion edits use exact existing clip IDs, never create missing clips or enable hidden controls',()=>{
+ const clips=[{id:'idle',name:'Idle'},{id:'hover',name:'Idle'}]
+ const raw={op:'edit_motion',label,layer:'selected',clip:'hover',brief:'눈을 감았다 뜨기'}
+ const step=parseAgentPlan(plan([raw])).steps[0] as AgentMotionStep
+ assert.equal(resolveAgentMotionClip(clips,step),clips[1])
+ assert.throws(()=>resolveAgentMotionClip(clips,{...step,op:'edit_motion',clip:'Idle'}),/기존 애니메이션 ID/)
+ for(const extra of [{hybrid:true},{code:'eval(x)'},{eyes:[]},{confirmed:true}])assert.throws(()=>parseAgentPlan(plan([{...raw,...extra}])))
+ assert.throws(()=>parseAgentPlan(plan([{...raw,clip:'../idle'}])))
+ const create=parseAgentPlan(plan([{op:'create_motion',label,layer:'selected',name:'Idle',duration:3,brief:'숨쉬기'}])).steps[0] as AgentMotionStep
+ assert.equal(resolveAgentMotionClip(clips.slice(0,1),create),clips[0])
+ assert.throws(()=>resolveAgentMotionClip(clips,create),/정확한 ID/)
+ assert.equal(resolveAgentMotionClip([],create),undefined)
 })

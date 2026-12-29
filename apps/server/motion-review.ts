@@ -11,7 +11,8 @@ import type {FacialIntentQA} from '../../packages/facial-intent.ts'
 import type {MotionIntentQA} from '../../packages/motion-intent.ts'
 import type {JointSeamReport,JointSeamCoverage} from './motion-joint-review.ts'
 
-export type MotionQA={times:number[];warnings:string[];maxChange:number;seam:number;ik:IKReport[];anatomy?:{warnings:string[];samples:number};intent?:MotionIntentQA;face?:FacialIntentQA;jointSeams?:JointSeamReport[];jointCoverage?:JointSeamCoverage;meshFolds?:{slot:string;time:number;flips:number}[];visual?:{status:'pass'|'warn'|'unavailable';findings:string[]}}
+import type {SoftQA} from './puppet-motion.ts'
+export type MotionQA={soft?:SoftQA;times:number[];warnings:string[];maxChange:number;seam:number;ik:IKReport[];anatomy?:{warnings:string[];samples:number};intent?:MotionIntentQA;face?:FacialIntentQA;jointSeams?:JointSeamReport[];jointCoverage?:JointSeamCoverage;meshFolds?:{slot:string;time:number;flips:number}[];visual?:{status:'pass'|'warn'|'unavailable';findings:string[]}}
 /** Same official native renderer as the live wallpaper. Seek exact times without loop wrapping. */
 async function frames(d:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:string,times:number[],size=384){
  const checked=validateRigDocument(d,[...pngs.keys()]),clip=checked.animations.find(a=>a.id===clipId)
@@ -69,9 +70,8 @@ export function inspectMeshFolds(d:OpenBoneDocument,clipId:string){
   seekAnimation(inst.skeleton,{...clip,timelines:[]},0)
   for(const item of inst.skeleton.drawList())if(item.attachment.type==='mesh')base.set(item.slot.data.id+'|'+item.attachment.name,signs(item.vertices,item.indices))
   if(!base.size)return []
-  const count=Math.max(1,Math.ceil(clip.duration*30))
-  for(let i=0;i<=count;i++){
-   const time=clip.duration*i/count;seekAnimation(inst.skeleton,clip,time)
+  const count=Math.max(1,Math.ceil(clip.duration*30)),times=[...new Set([...Array.from({length:count+1},(_,i)=>clip.duration*i/count),...clip.timelines.filter(t=>t.target==='deform').flatMap(t=>t.keys.flatMap((k,i)=>i?[k.time,(t.keys[i-1].time+k.time)/2]:[k.time]))])].sort((a,b)=>a-b)
+  for(const time of times){seekAnimation(inst.skeleton,clip,time)
    for(const item of inst.skeleton.drawList())if(item.attachment.type==='mesh'){
     const a=base.get(item.slot.data.id+'|'+item.attachment.name);if(!a)continue
     const b=signs(item.vertices,item.indices);if(a.length!==b.length)continue
@@ -97,12 +97,12 @@ async function contactSheet(fr:{imgs:Buffer[];w:number;h:number},times:number[])
  for(let i=0;i<fr.imgs.length;i++){const x=i%columns*cellW,y=Math.floor(i/columns)*cellH;ctx.fillText(times[i].toFixed(3)+' s',x+6,y+15);ctx.drawImage(await loadImage(fr.imgs[i]),x+(cellW-fr.w)/2,y+22)}
  return canvas.toBuffer('image/png')
 }
-export async function inspectMotion(before:OpenBoneDocument,after:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:string,extras:MotionExtras,ik:IKReport[]){
+export async function inspectMotion(before:OpenBoneDocument,after:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:string,extras:MotionExtras,ik:IKReport[],controlTimes:number[]=[]){
  const clip=after.animations.find(a=>a.id===clipId)!,duration=clip.duration
  // Include evenly spaced motion and the most informative plan phases or discrete switches.
  const uniform=Array.from({length:9},(_,i)=>duration*i/8)
- const important=[...extras.phases.map(p=>p.time),...extras.swaps.flatMap(s=>s.keys.map(k=>k.time)),...extras.drawOrder.map(k=>k.time)]
- const extra=[...new Set(important.filter(x=>x>0&&x<duration&&!uniform.some(t=>Math.abs(t-x)<.01)))].slice(0,6)
+ const important=[...controlTimes,...extras.phases.map(p=>p.time),...extras.swaps.flatMap(s=>s.keys.map(k=>k.time)),...extras.drawOrder.map(k=>k.time)]
+ const extra=[...new Set(important.filter(x=>x>0&&x<duration&&!uniform.some(t=>Math.abs(t-x)<.01)))].slice(0,controlTimes.length?10:6)
  const times=[...uniform,...extra].sort((a,b)=>a-b)
  const [a,b]=await Promise.all([frames(before,pngs,clipId,times),frames(after,pngs,clipId,times)])
  const raws=await Promise.all(b.imgs.map(p=>sharp(p).ensureAlpha().raw().toBuffer()))
@@ -125,4 +125,22 @@ export async function inspectMotion(before:OpenBoneDocument,after:OpenBoneDocume
  const [beforeSheet,afterSheet]=await Promise.all([contactSheet(a,times),contactSheet(b,times)])
  const index=changes.indexOf(maxChange)
  return {qa,beforeSheet,afterSheet,time:times[index],original:a.imgs[index],preview:b.imgs[index]}
+}
+
+/** Native close-up proof at the actual eye-open transition times. The same
+ * renderer and fixed source artboard is used for both rows. No ImageGen, no
+ * extra provider call, and no project modifications. */
+export async function renderEyeCloseup(before:OpenBoneDocument,after:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:string,groups:readonly {geometry:{origin:[number,number];axis:[number,number];parentScale:number;polygon:number[]}}[],keys:readonly {time:number;openness:number}[]){
+ if(!groups.length||keys.length<2)return undefined
+ const closed=keys.reduce((best,k,i)=>k.openness<keys[best].openness?i:best,0),current=keys[closed],prior=keys[Math.max(0,closed-1)],next=keys[Math.min(keys.length-1,closed+1)]
+ const times=[...new Set([keys[0].time,prior.openness>0&&prior.openness<1?prior.time:(prior.time+current.time)/2,current.time,next.openness>0&&next.openness<1?next.time:(current.time+next.time)/2,keys.at(-1)!.time])].sort((a,b)=>a-b)
+ const [a,b]=await Promise.all([frames(before,pngs,clipId,times,1024),frames(after,pngs,clipId,times,1024)])
+ const points=groups.flatMap(({geometry:g})=>Array.from({length:g.polygon.length/2},(_,i)=>{const x=g.polygon[i*2]*g.parentScale,y=g.polygon[i*2+1]*g.parentScale;return [after.originX+g.origin[0]+g.axis[0]*x-g.axis[1]*y,after.originY-g.origin[1]-g.axis[1]*x-g.axis[0]*y]}))
+ const zoom=a.w/after.width,l=Math.min(...points.map(p=>p[0]))*zoom,r=Math.max(...points.map(p=>p[0]))*zoom,t=Math.min(...points.map(p=>p[1]))*zoom,bottom=Math.max(...points.map(p=>p[1]))*zoom,pad=Math.max(6,Math.max(r-l,bottom-t)*.20)
+ const x=Math.max(0,Math.floor(l-pad)),y=Math.max(0,Math.floor(t-pad)),w=Math.min(a.w-x,Math.ceil(r+pad)-x),h=Math.min(a.h-y,Math.ceil(bottom+pad)-y)
+ if(w<2||h<2)return undefined
+ const scale=Math.min(3,240/w,160/h),cw=Math.max(64,Math.ceil(w*scale)),ch=Math.max(32,Math.ceil(h*scale)),header=22,canvas=createCanvas(cw*times.length,(ch+header)*2),ctx=canvas.getContext('2d')
+ ctx.fillStyle='#242a35';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.font='12px sans-serif';ctx.fillStyle='white'
+ for(const [row,f] of [a,b].entries())for(let i=0;i<times.length;i++){const ox=i*cw,oy=row*(ch+header);ctx.fillText((row?'New ':'Old ')+times[i].toFixed(3)+' s',ox+3,oy+15);ctx.drawImage(await loadImage(f.imgs[i]),x,y,w,h,ox+(cw-w*scale)/2,oy+header+(ch-h*scale)/2,w*scale,h*scale)}
+ return canvas.toBuffer('image/png')
 }

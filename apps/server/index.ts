@@ -1,3 +1,4 @@
+import {exportRigPack} from './rig-pack'
 import http from 'node:http'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -322,6 +323,7 @@ const server = http.createServer(async (req, res) => {
     if (route === '/dive/sheet-key') return send(await keyAssemblySheet(p,input))
     if (route === '/dive/sheet-approve') return send(await approveAssemblySheet(p,input))
     if (route === '/dive/repair-decide') return send(await approveRepair(p,input))
+    if (route === '/dive/asset-pack') {res.setHeader('Content-Disposition','attachment; filename="OpenBone-character.zip"');return binary(await exportRigPack(p,input),'application/zip')}
     if (route === '/dive/standalone') {res.setHeader('Content-Disposition','attachment; filename="OpenBone-character.html"');return binary(await standaloneRig(p,input),'text/html; charset=utf-8')}
     if (route === '/dive/decide') {const result=await decideRig(p,input);logEvent(input.accept===true?'rig-approved':'draft-rejected',{outcome:input.accept===true?'ok':'rejected'});return send(result)}
     if (route === '/dive/finish') return send(await finishDecomposition(p,uid.parse(input.job),z.boolean().parse(input.accept)))

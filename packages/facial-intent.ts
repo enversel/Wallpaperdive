@@ -274,7 +274,7 @@ export function deriveFacialIntent(prompt:string,duration:number,anatomy:readonl
 export function facialPreflightReason(intent:FacialIntent):string|undefined{return intent.missing.length?intent.missing.join(' · '):undefined}
 
 type Placeholder={slot:string;name:string}
-type FaceQAOptions={placeholderVariants?:readonly Placeholder[];allowPartial?:boolean}
+type FaceQAOptions={placeholderVariants?:readonly Placeholder[];approvedGenerated?:readonly Placeholder[];allowPartial?:boolean}
 type FaceFrame={time:number;states:Map<string,string|null>;bones:Map<string,{x:number;y:number;rotation:number;scaleX:number;scaleY:number}>}
 const channel=(t:{target:string;id:string;property:string})=>t.target+':'+t.id+':'+t.property
 const wrap=(n:number)=>((n+180)%360+360)%360-180
@@ -339,7 +339,7 @@ export function inspectFacialIntent(intent:FacialIntent,before:OpenBoneDocument,
   // Reject unrelated variant generation even without a switch: the preflight
   // document includes generated-placeholder attachments before any ImageGen.
   const added=Object.entries(after.skeleton.skins[0].attachments).flatMap(([slot,atts])=>Object.keys(atts).filter(k=>!before.skeleton.skins[0].attachments[slot]?.[k]).map(name=>({slot,name})))
-  if(added.some(a=>!intent.requirements.some(r=>r.slots.includes(a.slot)&&namedState(a.name,r.role)===r.state)))blocking.push('표정 요청과 무관하거나 의미가 확인되지 않은 신규 교체 이미지 계획이 포함됐습니다.')
+  if(added.some(a=>!options.approvedGenerated?.some(v=>v.slot===a.slot&&v.name===a.name)&&!intent.requirements.some(r=>r.slots.includes(a.slot)&&namedState(a.name,r.role)===r.state)))blocking.push('표정 요청과 무관하거나 의미가 확인되지 않은 신규 교체 이미지 계획이 포함됐습니다.')
  }
  for(const r of intent.requirements)for(const g of r.groups??[])if(g.hide.length&&options.placeholderVariants?.some(v=>g.hide.includes(v.slot)))blocking.push('눈 구성 요소는 닫힌 눈꺼풀만 교체하고 홍채·흰자는 null로 숨겨야 합니다. 투명 이미지 생성은 필요하지 않습니다.')
  if(options.placeholderVariants){

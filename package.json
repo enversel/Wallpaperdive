@@ -15,12 +15,13 @@
     "dev": "npm run bundle && npm start",
     "test": "node --import tsx --test tests/*.test.ts",
     "e2e": "npm run build && node --import tsx tests/browser.ts",
-    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/str-browser.ts && node --import tsx tests/library-browser.ts",
+    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/str-browser.ts && node --import tsx tests/library-browser.ts && node --import tsx tests/dive-agent-motion-browser.ts && node --import tsx tests/rig-pack-browser.ts && node --import tsx tests/soft-runtime-browser.ts",
     "e2e:str": "npm run build && node --import tsx tests/str-browser.ts"
   },
   "dependencies": {
     "@napi-rs/canvas": "0.1.100",
     "@openbone/core": "0.6.0",
+    "@openbone/export": "0.6.0",
     "@openbone/mcp": "0.6.0",
     "@openbone/render-canvas": "0.6.0",
     "@openbone/render-webgl": "0.6.0",

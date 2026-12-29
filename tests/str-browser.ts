@@ -75,8 +75,13 @@ else if(args[0]==='app-server'){
  }
  if(text.includes('You are a motion director for an existing OpenBone rig')){
   const assert=require('node:assert/strict'),c=JSON.parse(text.split('\\n').at(-1)),refs=p.input.filter(v=>v.type==='localImage')
+  if(c.user.includes('메쉬 웨이브')){
+   const a=c.animations[0],p=c.softControls.puppet.find(x=>x.role==='front_hair');assert(p&&c.softControls.puppetExpected.length)
+   fs.appendFileSync(${JSON.stringify(calls)},'puppet-plan\\n');event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ops:[],summary:'front hair independent local sway',phases:[],ik:[],variants:[],swaps:[],drawOrder:[],eyes:[],puppet:[{part:p.part,motion:'sway',region:'left',strength:.35,cycles:2,phase:0},{part:p.part,motion:'sway',region:'right',strength:.35,cycles:2,phase:.3}]})}});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+  }
   if(c.user.includes('깜빡')){
    assert(c.facialIntent);const a=c.animations[0],eye=c.anatomy.find(x=>x.name==='eyelash'),white=c.anatomy.find(x=>x.name==='eyewhite'),iris=c.anatomy.find(x=>x.name==='irides');assert(eye&&white&&iris)
+   if(c.softControls?.eyeExpected){const groups=c.softControls.eyeExpected.groups;assert(groups.length===1);const saved=c.softControls.eyes[0].closedVariant;assert(saved==='closed_lash'||!saved&&c.hybrid);fs.appendFileSync(${JSON.stringify(calls)},'continuous-eye\\n');event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ops:[],summary:'continuous blink reuses closed lash',phases:[],ik:[],variants:saved?[]:[{slot:c.softControls.eyes[0].driver,name:'closed_lash',description:'closed eyes only lash outlines'}],swaps:[],drawOrder:[],puppet:[],eyes:groups.map(group=>({group,keys:[{time:0,openness:1},{time:.85,openness:1},{time:1,openness:.5},{time:1.1,openness:0},{time:1.2,openness:.5},{time:1.35,openness:1},{time:a.duration,openness:1}]}))})}});event('turn/completed',{turn:{id:turnId,status:'completed'}});return}
    const old=eye.attachments[0],closed='closed_lash',exists=eye.attachments.includes(closed),keys=(part,value)=>[{time:0,attachment:part.attachments[0]},{time:1,attachment:value},{time:1.15,attachment:part.attachments[0]},{time:a.duration,attachment:part.attachments[0]}]
    fs.appendFileSync(${JSON.stringify(calls)},'face-plan\\n');event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ops:[],summary:'눈 감고 뜨기',phases:[{time:0,label:'open'},{time:1,label:'closed'},{time:1.15,label:'open'}],ik:[],variants:exists?[]:[{slot:eye.slot,name:closed,description:'closed eyes, only closed lash outlines'}],swaps:[{slot:eye.slot,keys:keys(eye,closed)},{slot:white.slot,keys:keys(white,null)},{slot:iris.slot,keys:keys(iris,null)}],drawOrder:[]})}});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
   }
@@ -310,6 +315,13 @@ try{
  const denied=events.find(e=>e.phase==='motion-preflight'&&e.reason==='motion-missing-chain'&&e.stats.blocked===1)
  assert(denied?.motionTrace);assert(!events.some(e=>e.phase==='motion-planner'&&e.motionTrace===denied.motionTrace))
  assert(!logText.includes(d.asset)&&!logText.includes('st_front')&&!logText.includes('source.png')&&!logText.includes('앞머리를 부드럽게'))
+ // Explicit local hair mesh motion uses semantic controls, not old whole bone rotation.
+ await page.getByLabel('현재 자세 관절 지도 + 실제 렌더 시트 AI 비전 검수 (이미지 전송, 계획 1회·검수 1회)',{exact:true}).uncheck()
+ await page.getByLabel('OpenBone 모션 요청').fill('앞머리 메쉬 웨이브 좌우 독립적으로 흔들리기')
+ const puppetResponse=page.waitForResponse(r=>r.url().endsWith('/dive/rig-edit')&&r.request().method()==='POST')
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
+ const pr=await (await puppetResponse).json();assert(pr.qa?.soft?.puppet?.maxDisplacement>0,JSON.stringify(pr.error??pr.qa));assert(pr.document.animations.find((a:any)=>a.name==='Idle').timelines.some((t:any)=>t.target==='deform'));assert.equal(pr.assets.length,0)
+ await page.getByText(/퍼펫 메쉬 · 1개 파츠/).waitFor();assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled());await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click();await page.getByRole('button',{name:'모션 수정 승인',exact:true}).waitFor({state:'detached'})
  // Native STR browser and Codex broker: create just a closed-lash alternate, persist once, then reuse for Hover with hybrid disabled.
  const facial=await facialBrowserFixture(),backupFile=join(dir,'face-fixture.wallpaperdive');writeFileSync(backupFile,JSON.stringify(facial))
  await page.locator('header button.project').click()
@@ -331,16 +343,17 @@ try{
  await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click();await page.getByText('저장됨',{exact:true}).waitFor()
  const firstRig=await readRig();assert.equal(firstRig.assetIds.length,originalRig.assetIds.length+1);assert.deepEqual(firstRig.parts,originalRig.parts)
  const lash=firstRig.document.skeleton.slots.find((s:any)=>s.name==='eye 3');assert(lash);assert(firstRig.document.skeleton.skins[0].attachments[lash.id].closed_lash)
- const firstIdle=firstRig.document.animations.find((a:any)=>a.name==='Idle');assert.equal(firstIdle.timelines.filter((t:any)=>t.property==='attachment'&&t.keys.some((k:any)=>k.value===null)).length,2)
+ const firstIdle=firstRig.document.animations.find((a:any)=>a.name==='Idle');assert.equal(firstIdle.timelines.filter((t:any)=>t.property==='attachment'&&!t.id.startsWith('wd_eye_mask_')&&t.keys.some((k:any)=>k.value===null)).length,2)
  assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1)
  await page.getByLabel('ImageGen 혼합 제작 (새 표정/파츠 그림, 이미지 전송)').uncheck()
+ await page.getByLabel('연속 눈꺼풀 · EyeOpen + 클리핑').check()
  await page.getByLabel('대상 애니메이션').selectOption(firstRig.document.animations.find((a:any)=>a.name==='Hover').id)
  await page.getByLabel('OpenBone 모션 요청').fill('양쪽 눈을 자연스럽게 한 번 깜빡이기')
- await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click();await page.getByText(/표정 의도 검수:/).waitFor();assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click();await page.getByText(/표정 의도 검수:/).waitFor();await page.getByAltText('눈꺼풀 확대 검수 시트').waitFor();assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
  await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click();await page.getByText('저장됨',{exact:true}).waitFor()
- const secondRig=await readRig();assert.deepEqual(secondRig.assetIds,firstRig.assetIds);assert.deepEqual(secondRig.document.animations.find((a:any)=>a.name==='Idle'),firstIdle);assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1)
- const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-face-qa'&&e.faceKind==='blink'&&e.stats.completedTargets===1).length>=2);assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
+ const secondRig=await readRig();assert.deepEqual(secondRig.assetIds,firstRig.assetIds);assert.deepEqual(secondRig.document.animations.find((a:any)=>a.name==='Idle'),firstIdle);assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1);assert(secondRig.document.skeleton.slots.some((s:any)=>s.id.startsWith('wd_eye_mask_')));assert(secondRig.document.animations.find((a:any)=>a.name==='Hover').timelines.some((t:any)=>t.target==='deform'))
+ const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-eye-qa'&&e.stats.blocked===0).length>=2);assert(faceRows.some(e=>e.phase==='motion-puppet-qa'&&e.stats.maxDisplacement>0));assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
  assert.deepEqual(errors,[])
- console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse.')
+ console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

@@ -1,6 +1,7 @@
 import {z} from 'zod'
 import type {OpenBoneDocument,Timeline} from '@openbone/core'
 import {OpenBoneInstance,seekAnimation} from '@openbone/runtime'
+import {RIG_MAX_NATIVE_SLOTS} from './rig-limits.ts'
 import {validateIKAnatomy,type MotionConstraints,type LimbConstraint} from './motion-anatomy.ts'
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
 const t=z.number().finite().min(0).max(12)
@@ -9,7 +10,7 @@ export const phaseSchema=z.strictObject({time:t,label:z.string().trim().min(1).m
 export const ikSchema=z.strictObject({upper:id,middle:id,end:id,bend:z.enum(['rest','positive','negative']),targets:z.array(z.strictObject({time:t,x:coord,y:coord,planted:z.boolean(),angle:z.number().finite().min(-360).max(360).nullable().optional()})).min(2).max(24)})
 export const variantSchema=z.strictObject({slot:id,name:id,description:z.string().trim().min(1).max(500)})
 export const swapSchema=z.strictObject({slot:id,keys:z.array(z.strictObject({time:t,attachment:id.nullable()})).min(1).max(24)})
-export const orderSchema=z.strictObject({time:t,order:z.array(id).min(1).max(65)})
+export const orderSchema=z.strictObject({time:t,order:z.array(id).min(1).max(RIG_MAX_NATIVE_SLOTS)})
 export const motionExtras={summary:z.string().max(500).default(''),phases:z.array(phaseSchema).max(16).default([]),ik:z.array(ikSchema).max(4).default([]),variants:z.array(variantSchema).max(4).default([]),swaps:z.array(swapSchema).max(12).default([]),drawOrder:z.array(orderSchema).max(24).default([])}
 export type MotionIK=z.infer<typeof ikSchema>
 export type MotionExtras={summary:string;phases:z.infer<typeof phaseSchema>[];ik:MotionIK[];variants:z.infer<typeof variantSchema>[];swaps:z.infer<typeof swapSchema>[];drawOrder:z.infer<typeof orderSchema>[]}
