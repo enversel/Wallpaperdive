@@ -5,9 +5,12 @@ import {CanvasRenderer} from '@openbone/render-canvas'
 import type {OpenBoneDocument} from '@openbone/core'
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
 import {createHash} from 'node:crypto'
-import type {IKReport,MotionExtras} from '../../packages/motion-plan.ts'
+import {motionAnatomy,type IKReport,type MotionExtras} from '../../packages/motion-plan.ts'
+import type {MotionConstraints} from '../../packages/motion-anatomy.ts'
+import type {MotionIntentQA} from '../../packages/motion-intent.ts'
+import type {JointSeamReport} from './motion-joint-review.ts'
 
-export type MotionQA={times:number[];warnings:string[];maxChange:number;seam:number;ik:IKReport[];visual?:{status:'pass'|'warn'|'unavailable';findings:string[]}}
+export type MotionQA={times:number[];warnings:string[];maxChange:number;seam:number;ik:IKReport[];anatomy?:{warnings:string[];samples:number};intent?:MotionIntentQA;jointSeams?:JointSeamReport[];meshFolds?:{slot:string;time:number;flips:number}[];visual?:{status:'pass'|'warn'|'unavailable';findings:string[]}}
 /** Same official native renderer as the live wallpaper. Seek exact times without loop wrapping. */
 async function frames(d:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:string,times:number[],size=384){
  const checked=validateRigDocument(d,[...pngs.keys()]),clip=checked.animations.find(a=>a.id===clipId)
@@ -20,6 +23,64 @@ async function frames(d:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:
   for(const time of times){seekAnimation(instance.skeleton,clip,time);renderer.render(instance.skeleton,{view:{x:0,y:0,zoom},background:null});out.push(canvas.toBuffer('image/png'))}
   return {imgs:out,w,h}
  }finally{instance.dispose()}
+}
+
+/** One optional initial visual reference: same setup pose as the numeric
+ * rest-coordinate context, annotated with only verified joint chains.
+ * This never generates an image and is sent only with explicit vision consent. */
+export async function renderMotionReference(d:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:string,constraints:MotionConstraints){
+ const setup=structuredClone(d),clip=setup.animations.find(a=>a.id===clipId)
+ if(!clip)throw Error('모션 참조 클립 없음')
+ clip.timelines=[]
+ const f=await frames(setup,pngs,clipId,[0],768)
+ const canvas=createCanvas(Math.max(260,f.w),f.h+36),ctx=canvas.getContext('2d')
+ ctx.fillStyle='#242a35';ctx.fillRect(0,0,canvas.width,canvas.height)
+ const left=(canvas.width-f.w)/2,zoom=f.w/d.width
+ ctx.drawImage(await loadImage(f.imgs[0]),left,36)
+ ctx.font='12px sans-serif';ctx.fillStyle='white'
+ ctx.fillText('Setup pose · SCREEN left/right · artboard y-down',6,15)
+ ctx.fillText('Cyan L   Orange R   Yellow unknown',6,30)
+ const points=new Map(motionAnatomy(setup).map(b=>[b.id,b.artboard]))
+ const p=(id:string)=>{const v=points.get(id)!;return [left+v[0]*zoom,36+v[1]*zoom] as const}
+ for(const c of constraints.chains){
+  const color=c.side==='left'?'#43e4ff':c.side==='right'?'#ffab4c':'#efdd63'
+  const a=p(c.upper),b=p(c.middle),e=p(c.end)
+  ctx.strokeStyle='#101820';ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.lineTo(...e);ctx.stroke()
+  ctx.strokeStyle=color;ctx.lineWidth=2;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.lineTo(...e);ctx.stroke()
+  for(const [i,v] of [a,b,e].entries()){ctx.beginPath();ctx.arc(v[0],v[1],3,0,Math.PI*2);ctx.fillStyle=color;ctx.fill();ctx.strokeStyle='#101820';ctx.lineWidth=1;ctx.stroke();ctx.fillStyle=color;ctx.font='bold 11px sans-serif';const name=(c.side==='left'?'L':c.side==='right'?'R':'?')+' '+(c.kind==='arm'?['shoulder','elbow','wrist']:['hip','knee','ankle'])[i];ctx.strokeStyle='#101820';ctx.lineWidth=3;ctx.strokeText(name,v[0]+5,v[1]-5);ctx.fillText(name,v[0]+5,v[1]-5)}
+ }
+ return canvas.toBuffer('image/png')
+}
+
+/** Identify new partial triangle sign reversals against the same setup mesh.
+ * Entire uniform mirror, zero-area rest triangles, and alternate attachments
+ * are not classified as local folds. A fold is an advisory (artwork may differ). */
+export function inspectMeshFolds(d:OpenBoneDocument,clipId:string){
+ const clip=d.animations.find(a=>a.id===clipId)
+ if(!clip)return []
+ const inst=new OpenBoneInstance(d),base=new Map<string,number[]>(),reports=new Map<string,{slot:string;time:number;flips:number}>()
+ function signs(v:Float32Array,indices:Uint16Array){
+  const values:number[]=[]
+  for(let i=0;i<indices.length;i+=3){const a=indices[i]*2,b=indices[i+1]*2,c=indices[i+2]*2;const area=(v[b]-v[a])*(v[c+1]-v[a+1])-(v[b+1]-v[a+1])*(v[c]-v[a]);values.push(Math.abs(area)<1e-4?0:Math.sign(area))}
+  return values
+ }
+ try{
+  seekAnimation(inst.skeleton,{...clip,timelines:[]},0)
+  for(const item of inst.skeleton.drawList())if(item.attachment.type==='mesh')base.set(item.slot.data.id+'|'+item.attachment.name,signs(item.vertices,item.indices))
+  if(!base.size)return []
+  const count=Math.max(1,Math.ceil(clip.duration*30))
+  for(let i=0;i<=count;i++){
+   const time=clip.duration*i/count;seekAnimation(inst.skeleton,clip,time)
+   for(const item of inst.skeleton.drawList())if(item.attachment.type==='mesh'){
+    const a=base.get(item.slot.data.id+'|'+item.attachment.name);if(!a)continue
+    const b=signs(item.vertices,item.indices);if(a.length!==b.length)continue
+    let flips=0,matched=0
+    for(let j=0;j<a.length;j++)if(a[j]&&b[j]){if(a[j]!==b[j])flips++;else matched++}
+    if(flips&&matched&&flips>(reports.get(item.slot.data.id)?.flips??0))reports.set(item.slot.data.id,{slot:item.slot.data.id,time,flips})
+   }
+  }
+  return [...reports.values()]
+ }finally{inst.dispose()}
 }
 function delta(a:Buffer,b:Buffer){
  let diff=0,union=0

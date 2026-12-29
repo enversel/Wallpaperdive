@@ -66,6 +66,23 @@ else if(args[0]==='app-server'){
   event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
   event('turn/completed',{turn:{id:turnId,status:'completed'}});return
  }
+ if(text.includes('You are a motion director for an existing OpenBone rig')){
+  const assert=require('node:assert/strict'),c=JSON.parse(text.split('\\n').at(-1)),refs=p.input.filter(v=>v.type==='localImage')
+  assert.equal(refs.length,1);assert(fs.statSync(refs[0].path).size>0);assert.equal(c.motionIntent.kind,'hair');assert(c.anatomicalConstraints);assert.equal(c.motionIntent.chains.length,0)
+  assert.equal(c.anatomy.filter(v=>v.verified).length,2);assert(c.sideConvention.includes('SCREEN'))
+  const part=c.anatomy.find(x=>x.role==='front_hair'),bone=c.bones.find(x=>x.id===part.bone),a=c.animations[0]
+  assert(part&&bone&&a);const keys=[{time:0,value:bone.rotation,curve:'easeInOut'},{time:a.duration/2,value:bone.rotation+8,curve:'easeInOut'},{time:a.duration,value:bone.rotation,curve:'easeInOut'}]
+  fs.appendFileSync(${JSON.stringify(calls)},'motion\\n')
+  event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({ops:[{op:'setKeys',animation:a.id,bone:bone.id,property:'rotation',keys}],summary:'fixture hair motion',phases:[{time:0,label:'rest'},{time:a.duration/2,label:'sway'},{time:a.duration,label:'recover'}],ik:[],swaps:[],variants:[],drawOrder:[]})}})
+  event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
+ if(text.includes('WALLPAPERDIVE MOTION RENDER REVIEW')){
+  const assert=require('node:assert/strict'),refs=p.input.filter(v=>v.type==='localImage')
+  assert.equal(refs.length,2);for(const ref of refs)assert(fs.statSync(ref.path).size>0)
+  fs.appendFileSync(${JSON.stringify(calls)},'motion-review\\n')
+  event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({status:'pass',findings:[]})}})
+  event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
  if(!text.includes('Infer rigging roles'))throw Error('Unexpected AI call: '+text.slice(0,120))
  fs.appendFileSync(${JSON.stringify(calls)},'joint\\n')
  const c=JSON.parse(text.split('\\n').at(-1));const assert=require('node:assert/strict')
@@ -242,7 +259,24 @@ try{
  await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click()
  await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint')
  await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor();await page.getByRole('button',{name:'원본 텍스처로 되돌리기'}).click();await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor({state:'detached'})
+ // Real STR-to-rig UI: one approved planning image and one optional rendered
+ // review request. The fake Codex supplies native keys only, never an image.
+ await page.getByLabel('OpenBone 모션 요청').fill('앞머리를 부드럽게 살랑이게 해줘')
+ await page.getByLabel('현재 자세 관절 지도 + 실제 렌더 시트 AI 비전 검수 (이미지 전송, 계획 1회·검수 1회)',{exact:true}).check()
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
+ await page.getByText('비전 검수: pass',{exact:true}).waitFor()
+ await page.getByText(/동작 의도 검수:/).waitFor()
+ assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
+ await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click()
+ await page.getByRole('button',{name:'모션 수정 승인',exact:true}).waitFor({state:'detached'})
+ // The same fixture has no legs: a full gait request should fail before
+ // the CLI even sees it. No accidental model/image call or partial commit.
+ await page.getByLabel('OpenBone 모션 요청').fill('제자리에서 두 걸음 걷기')
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
+ await page.getByText(/모션 계획 중단.*CLI 호출 없음/).waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
  assert.deepEqual(errors,[])
- console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone rig.')
+ console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA and no-CLI missing-chain guard.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

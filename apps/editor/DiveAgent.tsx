@@ -394,7 +394,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   const reviewed=latest.current.data.current
   const visual=motionOptions.current.motionVisual&&x.activeProvider?.capabilities.imageInput==='ready'
   const hybrid=motionOptions.current.motionHybrid&&(x.imageProvider==='codex'||x.imageProvider==='api')&&x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'?{provider:x.imageProvider,model:x.imageModel,effort:x.imageEffort}:undefined
-  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 '+(existing?'기존 '+existing.name+' 애니메이션 수정 요청':'새 애니메이션 제작 요청')+'을 보냅니다. '+(visual?'렌더 검수 시트 전송. ':'')+(hybrid?'필요한 경우 '+hybrid.provider+'로 파츠 이미지 생성·참조 전송. ':'')+(!visual&&!hybrid?'이미지 파일은 보내지 않습니다. ':'')+'계정 사용량 또는 API 비용이 발생할 수 있습니다. 진행할까요?'})
+  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 '+(existing?'기존 '+existing.name+' 애니메이션 수정 요청':'새 애니메이션 제작 요청')+'을 보냅니다. '+(visual?'기본 자세 관절 지도 및 렌더 검수 시트 전송. ':'')+(hybrid?'필요한 경우 '+hybrid.provider+'로 파츠 이미지 생성·참조 전송. ':'')+(!visual&&!hybrid?'이미지 파일은 보내지 않습니다. ':'')+'계정 사용량 또는 API 비용이 발생할 수 있습니다. 진행할까요?'})
   // Built-in Idle/Hover and named existing clips already exist. Reuse their
   // animation ID instead of attempting a duplicate; only target its keys.
   // New one-shot clips are staged and rolled back on refusal/error.
@@ -409,6 +409,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   try{
    const response=await json('dive/rig-edit',{...(await x.flush()),layer:l.id,provider:x.provider,model:x.model,effort:x.effort,animation:targetId,prompt:step.brief,confirmed:true,visual,hybrid},signal)
    validateRigDocument(response.document,response.assetIds??r.assetIds)
+   if(response.qa?.intent?.blocking?.length)throw Error('동작 의도 불일치 · '+response.qa.intent.blocking.join(' · '))
    if(latest.current.data.current!==staging)throw Error('프로젝트가 바뀌어 제안이 적용되지 않았습니다.')
    await humanGate(signal,'agent-approve',{text:step.name+' 애니메이션 제안을 승인할까요? 같은 시각의 기존/변경 포즈 및 전체 렌더 시트를 검토해 주세요. '+[...(response.qa?.warnings??[]),...(response.qa?.visual?.findings??[])].join(' · '),images:{before:response.original,after:response.preview,time:response.time,beforeSheet:response.beforeSheet,afterSheet:response.afterSheet}})
    if(latest.current.data.current!==staging)throw Error('검토 중 프로젝트가 변경되었습니다.')
@@ -536,7 +537,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    <div className="dive-agent-status" role="status" aria-live="polite">{status.total>0&&status.index+'/'+status.total+' · '}{status.text}{queued>0&&<small> · 보충 요청 {queued}개 대기</small>}<JobElapsed active={status.kind==='planning'||status.kind==='running'}/>{(active||question.current)&&<button aria-label="Dive 작업 중지" onClick={()=>{cancel();if(!active)progress('cancelled','추가 입력 요청을 취소했습니다.')}}><Square size={12}/></button>}</div>
    {open&&<div className="dive-agent-body">
     <p className="dive-agent-account">{providerNames[s.provider]}{s.model?' · '+s.model:''} · {shareVision&&canVision?'선택 원본·캔버스 전송':'텍스트 계획만 전송'}</p>
-    <label className="dive-agent-account"><input type="checkbox" aria-label="모션 비전 검수" checked={motionVisual} disabled={!canVision||active} onChange={e=>setMotionVisual(e.target.checked)}/> 실제 모션 렌더 AI 검수</label><label className="dive-agent-account"><input type="checkbox" aria-label="모션 ImageGen 혼합" checked={motionHybrid} disabled={active||!(s.imageProvider==='codex'||s.imageProvider==='api')||!s.activeImageProvider?.ready} onChange={e=>setMotionHybrid(e.target.checked)}/> 모션 ImageGen 혼합 (표정/파츠 생성)</label><label className="dive-agent-account"><input type="checkbox" aria-label="Dive 비전 계획 및 SAM 수정 이미지 전송" checked={shareVision&&!!canVision} disabled={!canVision||correcting} onChange={e=>{const enabled=e.target.checked;setShareVision(enabled);try{localStorage.setItem(visionShareKey,enabled?'on':'off')}catch{}}}/> 요청 시 선택 원본·편집 캔버스, SAM 검수 시 마스크 전송 (선택 AI)</label>
+    <label className="dive-agent-account"><input type="checkbox" aria-label="모션 비전 검수" checked={motionVisual} disabled={!canVision||active} onChange={e=>setMotionVisual(e.target.checked)}/> 현재 자세 관절 지도 + 실제 모션 렌더 AI 검수</label><label className="dive-agent-account"><input type="checkbox" aria-label="모션 ImageGen 혼합" checked={motionHybrid} disabled={active||!(s.imageProvider==='codex'||s.imageProvider==='api')||!s.activeImageProvider?.ready} onChange={e=>setMotionHybrid(e.target.checked)}/> 모션 ImageGen 혼합 (표정/파츠 생성)</label><label className="dive-agent-account"><input type="checkbox" aria-label="Dive 비전 계획 및 SAM 수정 이미지 전송" checked={shareVision&&!!canVision} disabled={!canVision||correcting} onChange={e=>{const enabled=e.target.checked;setShareVision(enabled);try{localStorage.setItem(visionShareKey,enabled?'on':'off')}catch{}}}/> 요청 시 선택 원본·편집 캔버스, SAM 검수 시 마스크 전송 (선택 AI)</label>
     {!canPlan&&<p className="dive-agent-warn">CLI 연결에서 사용 가능한 대화 AI를 선택해 주세요.</p>}
     <div ref={messageList} className="dive-agent-messages">
      {!messages.length&&<p>목표를 말하면 계획하고 실제 편집기를 조작합니다. 원본은 유지하며 전송 및 생성 결과 승인 단계에서 멈춥니다.</p>}
