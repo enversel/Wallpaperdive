@@ -1,6 +1,6 @@
 """Wallpaperdive adapter for pinned See-through V3, Apache-2.0 upstream.
-No generated RGB pixels are ever exported into a Wallpaperdive rig.
-LayerDiff's alpha and Marigold's relative depth serve as ownership hints only.
+Preserve native-coordinate restored RGBA and relative depth for STR.
+The legacy ownership-only path remains available for earlier callers.
 """
 import argparse
 import gc
@@ -88,6 +88,51 @@ def project_masks(source, generated, output):
     return {"width":w,"height":h,"parts":parts,"overlapPixels":int(np.sum(hit_count>1)),
         "unassignedPixels":int(np.sum(eligibility & (owners==0))),"ownerFile":"ownership.png","depthFile":"depth.png"}
 
+def project_restored(source, generated, output):
+    """Return full restored layer art, including wholly occluded pixels.
+    Inverse only upstream square padding; never reslice by source alpha or
+    another layer. Each layer carries its own original-coordinate depth map.
+    """
+    import numpy as np
+    from PIL import Image
+
+    with Image.open(source) as src:
+        w, h = src.size
+    if w < 2 or h < 2 or w*h > 12_000_000 or max(w,h)>4096 or max(w/h,h/w)>4:
+        raise ValueError("Source size outside limits")
+    side=max(w,h)
+    px,py=(side-w)//2,(side-h)//2
+    def source_space(file,mode,resample):
+        with Image.open(file) as im:
+            if im.width!=im.height or not 1<=im.width<=2048:
+                raise ValueError("Unexpected See-through square output")
+            return im.convert(mode).resize((side,side),resample).crop((px,py,px+w,py+h))
+    output.mkdir(parents=True,exist_ok=True)
+    parts=[]
+    for tag,role in TAGS:
+        layer_file,depth_file=generated/(tag+".png"),generated/(tag+"_depth.png")
+        if not layer_file.is_file() or not depth_file.is_file():
+            raise ValueError("Expected alpha/depth pair missing: "+tag)
+        layer=source_space(layer_file,"RGBA",Image.Resampling.BILINEAR)
+        depth=source_space(depth_file,"L",Image.Resampling.NEAREST)
+        mask=np.asarray(layer)[...,3]>=16
+        if not mask.any():
+            # No predicted semantic layer, as distinct from a completely
+            # occluded (nonempty generated alpha) semantic layer.
+            continue
+        id="st_"+tag.replace(" ","_")
+        rgba_file=id+".png"
+        depth_name=id+"_depth.png"
+        layer.save(output/rgba_file)
+        depth.save(output/depth_name)
+        parts.append({"id":id,"name":tag,"role":role,
+            "rgbaFile":rgba_file,"depthFile":depth_name,
+            "meanDepth":float(np.median(np.asarray(depth)[mask]))/255})
+    if not parts:
+        raise ValueError("No reconstructed semantic layers")
+    parts.sort(key=lambda part:(part["meanDepth"],part["id"]))
+    return {"width":w,"height":h,"parts":parts}
+
 def cuda_memory(torch, stage):
     # Numeric telemetry only. A failed CUDA context must not hide the original error.
     try:
@@ -149,6 +194,36 @@ def windows_nf4_args(root):
     return argparse.Namespace(quant_mode="nf4", repo_id_layerdiff=str(root/"layerdiff"),
          repo_id_depth=str(root/"marigold"),cpu_offload=False,group_offload=False)
 
+def build_bf16_layerdiff(module, args, torch):
+    """Pinned upstream BF16 builder, with native dtype on load.
+    The original builder casts after from_pretrained; default float32
+    can temporarily double host RAM before moving the weights to CUDA.
+    Loading the same BF16 checkpoint in BF16 avoids that intermediate.
+    """
+    repo=args.repo_id_layerdiff
+    load=dict(torch_dtype=torch.bfloat16, local_files_only=True, low_cpu_mem_usage=True)
+    trans_vae=module.TransparentVAE.from_pretrained(repo,subfolder="trans_vae",**load)
+    unet=module.UNetFrameConditionModel.from_pretrained(repo,subfolder="unet",**load)
+    pipe=module.KDiffusionStableDiffusionXLPipeline.from_pretrained(repo,
+        trans_vae=trans_vae,unet=unet,scheduler=None,**load)
+    for component in (pipe.vae,pipe.trans_vae,pipe.unet,pipe.text_encoder,pipe.text_encoder_2):
+        component.to(dtype=torch.bfloat16,device="cuda")
+    if args.group_offload:
+        pipe.enable_group_offload("cuda",num_blocks_per_group=1)
+    pipe.cache_tag_embeds()
+    return pipe
+
+def build_bf16_marigold(module, args, torch):
+    repo=args.repo_id_depth
+    load=dict(torch_dtype=torch.bfloat16,local_files_only=True,low_cpu_mem_usage=True)
+    unet=module.UNetFrameConditionModel.from_pretrained(repo,subfolder="unet",**load)
+    pipe=module.MarigoldDepthPipeline.from_pretrained(repo,unet=unet,**load)
+    pipe.to(device="cuda",dtype=torch.bfloat16)
+    if args.group_offload:
+        pipe.enable_group_offload("cuda",num_blocks_per_group=1)
+    pipe.cache_tag_embeds()
+    return pipe
+
 def release_between_layerdiff_passes(pipeline_type, torch):
     upstream_call = pipeline_type.__call__
     def call(self, *args, **kwargs):
@@ -161,7 +236,7 @@ def release_between_layerdiff_passes(pipeline_type, torch):
         return result
     pipeline_type.__call__ = call
 
-def inference(root, source, output, resolution, steps):
+def inference(root, source, output, resolution, steps, precision="nf4", group_offload=False, restored=False):
     # Bound all network behavior to installation. Models are pinned offline
     # directories, with safetensors only; no arbitrary user-supplied model paths.
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -194,26 +269,35 @@ def inference(root, source, output, resolution, steps):
     diffusers_kdiffusion_sdxl.LAYERDIFF3D_REPO_ID = str(root/"layerdiff")
     enable_sequential_tag_cache(diffusers_kdiffusion_sdxl.KDiffusionStableDiffusionXLPipeline, torch)
     release_between_layerdiff_passes(diffusers_kdiffusion_sdxl.KDiffusionStableDiffusionXLPipeline, torch)
-    args = windows_nf4_args(root)
-    print("See-through: Windows NF4 resident CUDA (group offload disabled)", flush=True)
+    if precision == "bf16":
+        if not torch.cuda.is_bf16_supported():
+            raise RuntimeError("BF16 requires hardware bfloat16 support (NVIDIA Ampere or newer)")
+        args = argparse.Namespace(quant_mode="none", repo_id_layerdiff=str(root/"layerdiff"),
+            repo_id_depth=str(root/"marigold"), cpu_offload=False, group_offload=group_offload)
+        print(f"See-through: BF16 CUDA (group_offload={group_offload})", flush=True)
+    elif precision == "nf4" and not group_offload:
+        args = windows_nf4_args(root)
+        print("See-through: Windows NF4 resident CUDA (group offload disabled)", flush=True)
+    else:
+        raise ValueError("Unsupported See-through precision/offload combination")
     generated = output / "generated"
     generated.mkdir(parents=True, exist_ok=True)
     with torch.inference_mode():
         print("See-through: LayerDiff 3D body and head", flush=True)
-        pipeline = module.build_layerdiff_pipeline(args)
+        pipeline = build_bf16_layerdiff(module,args,torch) if precision=="bf16" else module.build_layerdiff_pipeline(args)
         cuda_memory(torch, "LayerDiff loaded")
         module.run_layerdiff(pipeline,str(source),str(generated),42,steps,resolution)
         del pipeline
         gc.collect()
         torch.cuda.empty_cache()
         print("See-through: Marigold relative depth", flush=True)
-        pipeline = module.build_marigold_pipeline(args)
+        pipeline = build_bf16_marigold(module,args,torch) if precision=="bf16" else module.build_marigold_pipeline(args)
         cuda_memory(torch, "Marigold loaded")
         module.run_marigold(pipeline,str(source),str(generated),42,768)
         del pipeline
         gc.collect()
         torch.cuda.empty_cache()
-    return project_masks(source, generated/source.stem, output)
+    return (project_restored if restored else project_masks)(source, generated/source.stem, output)
 
 def main():
     parser=argparse.ArgumentParser()
@@ -222,8 +306,11 @@ def main():
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--resolution",type=int,choices=[512,1024,1280],default=1280)
     parser.add_argument("--smoke",action="store_true",help="Installer smoke test uses the same 30 inference steps")
+    parser.add_argument("--precision",choices=["nf4","bf16"],default="nf4")
+    parser.add_argument("--group_offload",action="store_true")
+    parser.add_argument("--restored",action="store_true",help="Keep full RGBA and per-part depth in source coordinates")
     options=parser.parse_args()
-    result=inference(options.root.resolve(),options.source.resolve(),options.output.resolve(),options.resolution,30)
+    result=inference(options.root.resolve(),options.source.resolve(),options.output.resolve(),options.resolution,30,options.precision,options.group_offload,options.restored)
     (options.output/"result.json").write_text(json.dumps(result,ensure_ascii=False),encoding="utf-8")
 
 if __name__=="__main__":

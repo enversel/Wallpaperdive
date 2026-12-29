@@ -7,13 +7,14 @@ import { uid, project } from '../../packages/schema.ts'
 import { AssemblyInputError } from '../../packages/assembly.ts'
 import {requestDeadline,requestSignal,isTimeout} from './job-lifecycle.ts'
 import {startDiagnosticSession,beginDiagnosticRequest,withDiagnosticRequest,endDiagnosticRequest,logEvent} from './diagnostics.ts'
-import { bytes, check, create, exportScene, inspectMetadata, list, load, Problem, read, save, store } from './storage.ts'
+import { bytes, check, create, exportScene, inspectMetadata, list, load, Problem, read, save, store, trashProject } from './storage.ts'
 import { chat, chats, detect, request } from './providers.ts'
 
 import { preview, stageImage, decide, imageRequest, keyDraft, resetDraft } from './images.ts'
 
 import { suggest, prepare, partBytes, finishParts } from './parts.ts'
 import {listSegmentationEngines} from './sam.ts'
+import {startStr,reviewStr,openStr,exportStr,strPreview} from './str.ts'
 import {prepareUeco,uecoStatus,restoreUeco,uecoPreview,exportUeco} from './ueco.ts'
 import {parallelOpen,parallelStart,parallelResume,parallelReassemble,parallelRecoverSheet,parallelRepair,parallelApprove,parallelExport,parallelImage,ForegroundReviewError} from './parallel-dday.ts'
 import {DdayPlanError,planDday,remaskSamday,extendSamday,approveSamdayForeground,reviewSamdayFinal,startDday,openDday,candidateDday,adjustDday,decideDday,replanDday,reuseDday,deleteDdayCandidate,undoDdayCut,exportDday,ddayImage} from './dday.ts'
@@ -89,6 +90,8 @@ const server = http.createServer(async (req, res) => {
           route.endsWith('js') ? 'text/javascript' : 'text/css',
         )
       if (h.cookie?.split('; ').includes('wd=' + assetToken)) {
+        const str=route.match(/^\/str-image\/([a-z0-9-]+)\/([a-f0-9]{64}\.[a-z]+)\/([a-f0-9]{64})\/([a-f0-9]{64})\/([a-z0-9_-]+)$/i)
+        if(str)return binary(strPreview(load(uid.parse(str[1])),str[2],str[3],str[4],str[5]),'image/png')
         const ue=route.match(/^\/ueco-image\/([a-z0-9-]+)\/([a-f0-9]{64}\.[a-z]+)\/([a-f0-9]{64})\/([a-z0-9_-]+)$/i)
         if(ue)return binary(await uecoPreview(load(uid.parse(ue[1])),ue[3],ue[2],ue[4]),'image/png')
         const pd=route.match(/^\/parallel-dday-image\/([a-z0-9-]+)\/([a-f0-9]{64}\.[a-z]+)\/([a-z0-9-]+)\/([a-z0-9_-]+)$/i)
@@ -133,7 +136,9 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(403).end()
       return
     }
-    const max = route === '/dive/psd-import' ? 64 * 1024 ** 2 : route === '/import' ? 96 * 1024 ** 2 : ['/upload', '/inspect-image','/dive/repair-file','/dive/sheet-import'].includes(route) ? 32 * 1024 ** 2 : 2e6
+    // STR is the sole new PSD creation route. Older branches and standalone historical tests retain their implementation.
+    if(/^\/(ueco|dday|parallel-dday)\//.test(route)||['/dive/prepare','/dive/see-through','/dive/see-refine','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve','/dive/sheet-analyze','/dive/sheet-review','/dive/sheet-prepare','/dive/sheet-recover','/dive/repair','/dive/repair-file','/dive/manual-repair','/dive/repair-decide','/dive/analyze','/dive/direct'].includes(route))throw new Problem('STR 브랜치에서는 See-through 제작만 지원합니다.')
+    const max = ['/str/open','/str/review'].includes(route) ? 16 * 1024 ** 2 : route === '/dive/psd-import' ? 64 * 1024 ** 2 : route === '/import' ? 96 * 1024 ** 2 : ['/upload', '/inspect-image','/dive/repair-file','/dive/sheet-import'].includes(route) ? 32 * 1024 ** 2 : 2e6
     if (!h['content-length'] || Number(h['content-length']) > max || imports >= 4)
       throw new Problem('요청 크기 또는 동시 작업 수 제한 초과')
     const parts: Buffer[] = []
@@ -151,6 +156,7 @@ const server = http.createServer(async (req, res) => {
       const revision=z.coerce.number().int().nonnegative().parse(url.searchParams.get('revision'))
       return send(await importDecompositionPsd(p,{id,revision,asset:url.searchParams.get('asset'),confirmed:url.searchParams.get('confirmed')==='true'},data))
     }
+    if(route==='/str/export'){const input=JSON.parse(data.toString()),p=load(uid.parse(input.id));res.setHeader('Content-Disposition','attachment; filename=STR.psd');return binary(await exportStr(p,input),'image/vnd.adobe.photoshop')}
     if(route==='/ueco/export'){const input=JSON.parse(data.toString()),p=load(uid.parse(input.id));res.setHeader('Content-Disposition','attachment; filename="UECO.psd"');return binary(await exportUeco(p,input),'image/vnd.adobe.photoshop')}
     if(route==='/parallel-dday/export'){const input=JSON.parse(data.toString()),p=load(uid.parse(input.id));res.setHeader('Content-Disposition','attachment; filename="DDAY-parallel.psd"');return binary(parallelExport(p,input),'image/vnd.adobe.photoshop')}
     if(route==='/dday/export'){const input=JSON.parse(data.toString()),p=load(uid.parse(input.id));res.setHeader('Content-Disposition','attachment; filename="DDAY.psd"');return binary(await exportDday(p,input),'image/vnd.adobe.photoshop')}
@@ -192,6 +198,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (route === '/list')
       return send({ projects: list(), imageAPI: !!process.env.WALLPAPERDIVE_IMAGE_KEY })
+    if (route === '/delete-project') {
+      const q = z.strictObject({ id: uid, revision: z.int().nonnegative(), confirmed: z.literal(true) }).parse(input)
+      // Deletion must not race with an AI job, upload, export or other write.
+      if (busy || imports > 1) throw new Problem('다른 작업이 완료된 후 프로젝트를 삭제하세요.')
+      return send(trashProject(q.id, q.revision))
+    }
     if (route === '/create') return send(await create(title.parse(input.title), input.sample === true))
     if (route === '/import') {
       const p = project.parse(input.project)
@@ -200,17 +212,18 @@ const server = http.createServer(async (req, res) => {
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
     if (route === '/dive/engines') return send(await listSegmentationEngines())
-    if (['/ueco/restore','/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/start','/dday/candidate','/dday/sam-remask','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
+    if (['/str/start','/ueco/restore','/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/start','/dday/candidate','/dday/sam-remask','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
       const modelRequest=!(route==='/dday/candidate'&&input?.samStage==='local-cut')&&['/ueco/restore','/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
       if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
-        signal = requestSignal(job.signal,(route==='/dive/prepare'&&input?.samEngine||route==='/dive/see-through'||route==='/dive/see-refine')?undefined:requestDeadline(route,input?.provider,modelRequest))
+        signal = requestSignal(job.signal,(route==='/dive/prepare'&&input?.samEngine||route==='/dive/see-through'||route==='/dive/see-refine'||route==='/str/start')?undefined:requestDeadline(route,input?.provider,modelRequest))
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
+        if(route==='/str/start')return send(await startStr(p,input,signal))
         if(route==='/ueco/restore')return send(await restoreUeco(p,input,signal))
         if (route === '/suggest') return send(await suggest(p, input, signal))
         if (route === '/dive/sheet-generate') return send(await generateAssemblySheet(p,input,signal))
@@ -274,6 +287,8 @@ const server = http.createServer(async (req, res) => {
         ),
       )
     check({ ...p, revision: input.revision })
+    if(route==='/str/open')return send(await openStr(p,input))
+    if(route==='/str/review')return send(await reviewStr(p,input))
     if(route==='/ueco/prepare')return send(await prepareUeco(p,input))
     if(route==='/ueco/status')return send(await uecoStatus(p,input))
     if(route==='/parallel-dday/open')return send(await parallelOpen(p,input))

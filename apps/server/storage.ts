@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import sharp from 'sharp'
+import { assetUsage } from '../../packages/library.ts'
 import { validateRigDocument } from '../../packages/openbone-contract.ts'
 import {playableClips} from '../../packages/rig-clips.ts'
 import {
@@ -108,14 +109,26 @@ export function list() {
     .flatMap((id) => {
       if (!uid.safeParse(id).success) return []
       try {
+        const p = load(id)
         return [
-          { id, title: load(id).title, modified: fs.statSync(local(id, 'wallpaperdive.json')).mtimeMs },
+          { id, title: p.title, revision: p.revision, modified: fs.statSync(local(id, 'wallpaperdive.json')).mtimeMs },
         ]
       } catch {
         return []
       }
     })
     .sort((a, b) => b.modified - a.modified)
+}
+// Remove a project from active storage atomically; retain all historical
+// versions/assets/chats together in a recovery directory. Never recursively
+// delete an API-supplied path or follow symlinks.
+export function trashProject(id: string, revision: number) {
+  const p = load(uid.parse(id))
+  check({ ...p, revision })
+  fs.mkdirSync(local('trash'), { recursive: true })
+  const recovery = p.id + '-' + randomUUID()
+  fs.renameSync(local(p.id), local('trash', recovery))
+  return { projects: list() }
 }
 export function check(p: Project) {
   const current = load(p.id)
@@ -126,6 +139,10 @@ export function check(p: Project) {
 export function save(p: Project) {
   validateProjectRigs(p)
   const old = check(p)
+  for (const a of old.assets) {
+    if (!p.assets.some(x => x.id === a.id) && assetUsage(p, a.id).length)
+      throw new Problem('사용 중인 에셋은 삭제할 수 없습니다.')
+  }
   if (Buffer.byteLength(JSON.stringify(p)) > 1_950_000)
     throw new Problem('편집 데이터 크기 제한을 초과했습니다.')
   for (const a of p.assets) {

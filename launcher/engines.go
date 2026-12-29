@@ -33,8 +33,9 @@ type engineModel struct {
 }
 
 type engineCatalog struct {
-	Engines  []engineModel `json:"engines"`
-	Selected string        `json:"selected"`
+	Engines   []engineModel `json:"engines"`
+	Selected  string        `json:"selected"`
+	StorePath string        `json:"storePath"`
 }
 
 var engineIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
@@ -57,6 +58,9 @@ func parseEngineCatalog(data string) (engineCatalog, error) {
 			return c, errors.New("분절 엔진 목록에 유효하지 않은 항목이 있습니다.")
 		}
 		ids[m.ID] = true
+	}
+	if c.StorePath != "" && (!filepath.IsAbs(c.StorePath) || len(c.StorePath) > 4096 || strings.ContainsAny(c.StorePath, "\r\n\x00")) {
+		return c, errors.New("모델 저장소 경로가 올바르지 않습니다.")
 	}
 	if c.Selected != "" && !c.installed(c.Selected) {
 		return c, errors.New("선택된 엔진이 설치 상태가 아닙니다.")
@@ -86,7 +90,7 @@ func engineScriptPath(root string) (string, error) {
 	p := filepath.Join(validated, "scripts", engineScript)
 	s, e := os.Lstat(p)
 	if e != nil || !s.Mode().IsRegular() || s.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("이 프로젝트에는 분절 엔진 관리 기능이 없습니다. SAM 브랜치를 확인하거나 업데이트하세요.")
+		return "", errors.New("이 프로젝트에는 분절 엔진 관리 기능이 없습니다. 지원 브랜치를 확인하거나 업데이트하세요.")
 	}
 	// Reject an engine manager reached through a reparse/symlink outside the
 	// checked-out scripts directory.
@@ -197,6 +201,20 @@ func engineAction(ctx context.Context, root, node, action, id string, progress P
 		return fmt.Errorf("분절 엔진 %s 실패\n%s", action, detail)
 	}
 	return nil
+}
+
+// A local folder path is a single argument to the verified fixed script;
+// never embed it in a command line or shell command.
+func engineSetStore(ctx context.Context, root, node, store string, run runner) error {
+	if !filepath.IsAbs(store) || strings.ContainsAny(store, "\r\n\x00") || len(store) > 4096 {
+		return errors.New("모델 저장소 폴더가 올바르지 않습니다.")
+	}
+	p, e := engineScriptPath(root)
+	if e != nil {
+		return e
+	}
+	_, e = run(ctx, root, node, p, "set-store", store)
+	return e
 }
 func modelSize(n int64) string {
 	if n >= 1<<30 {

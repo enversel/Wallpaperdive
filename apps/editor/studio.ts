@@ -8,6 +8,7 @@ import {
   type Layer,
 } from '../../packages/schema'
 import type { render } from '../../packages/renderer'
+import { removeLibraryAsset } from '../../packages/library'
 export function post(path: string, input: unknown = {}, signal?: AbortSignal) {
   return fetch('/' + path, {
     method: 'POST',
@@ -310,6 +311,10 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     select(l.id)
     setTab(1)
   }
+  async function removeAsset(id: string) {
+    commit(removeLibraryAsset(data.current, id))
+    return flush()
+  }
   function register(assets: Asset[], original?: Layer, libraryOnly = false, companions: Asset[] = [], hideOriginal = false) {
     const d = data.current,
       all = new Map(d.assets.map((a) => [a.id, a]))
@@ -382,6 +387,7 @@ export function useStudio(initial: Project, history: RecordItem[]) {
     update,
     edit,
     add,
+    removeAsset,
     upload,
     uploadDetailed,
     register,

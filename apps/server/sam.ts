@@ -8,12 +8,12 @@ import {z} from 'zod'
 import {MAX_SOURCE_PIXELS,semanticPlan,decompositionRoles,type RasterOwnership,type SemanticPart,type SemanticPlan} from '../../packages/decomposition.ts'
 import {Problem} from './storage.ts'
 import {hash} from '../../packages/schema.ts'
-import {SEE_THROUGH_ID} from '../../packages/see-through.ts'
+import {SEE_THROUGH_ID,SEE_THROUGH_BF16_ID,isSeeThroughEngineId} from '../../packages/see-through.ts'
 import {MAX_SEMANTIC_PARTS,SAM_MAX_TOTAL_PIXELS} from '../../packages/rig-limits.ts'
 const engineId=z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/)
 export const samEngineId=engineId
 const engineStatus=z.object({id:engineId,name:z.string().min(1).max(100),requirements:z.string().max(400),sourceUrl:z.string().url(),downloadBytes:z.int().nonnegative(),installed:z.boolean(),kind:z.enum(['sam','see-through']).default('sam'),provider:z.enum(['cpu','dml','cuda']).optional(),reason:z.string().max(1000).optional()})
-const engineList=z.object({engines:z.array(engineStatus).max(32),selected:engineId.nullable()})
+const engineList=z.object({engines:z.array(engineStatus).max(32),selected:engineId.nullable(),storePath:z.string().max(4096).optional()})
 export type SegmentationEngines=z.infer<typeof engineList>
 export const samAudit=z.strictObject({engine:engineId,engineName:z.string().max(100),provider:z.enum(['cpu','dml','cuda']),kind:z.literal('see-through').optional(),depthAsset:hash.optional(),refinementEngine:engineId.optional(),overlapPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),unassignedPixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),nearOpaquePixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS),parts:z.array(z.strictObject({id:z.string().max(48),score:z.number().min(0).max(1),depth:z.number().min(0).max(1).optional(),refined:z.boolean().optional(),pixels:z.int().nonnegative().max(MAX_SOURCE_PIXELS)})).min(1).max(MAX_SEMANTIC_PARTS)})
 export type SamAudit=z.infer<typeof samAudit>
@@ -199,5 +199,57 @@ export async function predictSeeThrough(rgba:Uint8Array,width:number,height:numb
   signal.throwIfAborted()
   return await readSeePrediction(dir,JSON.parse((await localOutput(dir,responseFile,128000)).toString()),rgba,width,height,engine.name)
  }catch(error){if(signal.aborted)throw signal.reason;if(error instanceof Problem)throw error;throw new Problem('See-through 마스크·깊이 검증 실패. 원본은 그대로입니다.')}
+ finally{await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{})}
+}
+
+const strPrediction=z.strictObject({
+ width:z.int().positive(),height:z.int().positive(),engineId:z.enum([SEE_THROUGH_ID,SEE_THROUGH_BF16_ID]),provider:z.literal('cuda'),
+ parts:z.array(z.strictObject({id:z.string().regex(/^st_[a-z_]+$/),name:z.string().min(1).max(80),role:z.enum(decompositionRoles),
+   rgbaFile:z.string().regex(/^st_[a-z_]+\.png$/),depthFile:z.string().regex(/^st_[a-z_]+_depth\.png$/),meanDepth:z.number().min(0).max(1)})).min(1).max(23)
+})
+/** Unlike the legacy ownership projection, this preserves all native-source
+ * RGBA candidates, even layers with no visible source pixels. The rank is a
+ * median-depth proposal; per-pixel depth remains available to the editor. */
+export async function readStrPrediction(dir:string,raw:unknown,width:number,height:number,engineId:string){
+ const parsed=strPrediction.parse(raw),n=width*height
+ if(parsed.engineId!==engineId||parsed.width!==width||parsed.height!==height||n>MAX_SOURCE_PIXELS||
+    n*parsed.parts.length>180_000_000||new Set(parsed.parts.map(p=>p.id)).size!==parsed.parts.length)
+   throw new Problem('STR 원본 크기·엔진·파트 ID 또는 메모리 한도 불일치')
+ const parts=[]
+ for(const part of parsed.parts){
+  if(part.rgbaFile!==part.id+'.png'||part.depthFile!==part.id+'_depth.png')throw new Problem('STR 파트 파일 ID 불일치')
+  const rgbaPng=await localOutput(dir,part.rgbaFile,60*1024*1024),depthPng=await localOutput(dir,part.depthFile,24*1024*1024)
+  const image=sharp(rgbaPng,{limitInputPixels:MAX_SOURCE_PIXELS,failOn:'warning'}),depthImg=sharp(depthPng,{limitInputPixels:MAX_SOURCE_PIXELS,failOn:'warning'})
+  const im=await image.metadata(),dm=await depthImg.metadata()
+  if(im.format!=='png'||im.width!==width||im.height!==height||!im.hasAlpha||(im.pages??1)!==1||
+    dm.format!=='png'||dm.width!==width||dm.height!==height||dm.hasAlpha||(dm.pages??1)!==1)throw new Problem('STR 복원 후보/깊이 크기 불일치')
+  const rgba=await image.ensureAlpha().raw().toBuffer(),depth=await depthImg.greyscale().raw().toBuffer()
+  if(rgba.length!==n*4||depth.length!==n)throw new Problem('STR 복원 후보 픽셀 형식 오류')
+  let exists=false
+  for(let i=3;i<rgba.length;i+=4)if(rgba[i]>=16){exists=true;break}
+  if(!exists)throw new Problem('STR 복원 후보가 비어 있습니다: '+part.name)
+  parts.push({id:part.id,name:part.name,role:part.role,rgba,depth,meanDepth:part.meanDepth})
+ }
+ parts.sort((a,b)=>a.meanDepth-b.meanDepth||a.id.localeCompare(b.id))
+ return {width,height,engineId:parsed.engineId,parts}
+}
+export async function runStrSeeThrough(rgba:Uint8Array,width:number,height:number,engineId:string,
+ options:{resolution?:1024|1280,groupOffload?:boolean},signal:AbortSignal){
+ if(!isSeeThroughEngineId(engineId)||options.groupOffload&&engineId!==SEE_THROUGH_BF16_ID)
+  throw new Problem('선택한 See-through 모델에서 지원하지 않는 실행 옵션입니다.')
+ const resolution=options.resolution??1280
+ if(![1024,1280].includes(resolution)||rgba.length!==width*height*4||width<2||height<2||width*height>MAX_SOURCE_PIXELS||Math.max(width,height)>4096||Math.max(width/height,height/width)>4)
+  throw new Problem('See-through 원본 크기 또는 해상도 옵션이 범위를 벗어났습니다.')
+ const engine=(await listSegmentationEngines(signal)).engines.find(v=>v.id===engineId)
+ if(!engine?.installed||engine.kind!=='see-through')throw new Problem('선택한 See-through 모델이 설치되지 않았습니다. 실행기에서 설치하세요.')
+ const directory=await fs.mkdtemp(path.join(os.tmpdir(),'wd-str-')),dir=realpathSync.native(directory)
+ try{
+  const imagePath=path.join(dir,'source.png'),requestFile=path.join(dir,'request.json'),responseFile=path.join(dir,'response.json')
+  await fs.writeFile(imagePath,await sharp(rgba,{raw:{width,height,channels:4}}).png().toBuffer(),{flag:'wx'})
+  await fs.writeFile(requestFile,JSON.stringify({engineId,imagePath,resolution,groupOffload:!!options.groupOffload,restored:true}),{flag:'wx'})
+  await invoke(['see-through',requestFile,responseFile],signal,2_000_000)
+  signal.throwIfAborted()
+  return await readStrPrediction(dir,JSON.parse((await localOutput(dir,responseFile,128000)).toString()),width,height,engineId)
+ }catch(error){if(signal.aborted)throw signal.reason;if(error instanceof Problem)throw error;throw new Problem('See-through 전체 복원 후보 또는 깊이 검증 실패. 원본은 그대로입니다.')}
  finally{await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:100}).catch(()=>{})}
 }

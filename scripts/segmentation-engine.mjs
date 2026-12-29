@@ -12,7 +12,7 @@ import { Transform, Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { engines, downloadBytes, extractedModels } from "./segmentation-runtime/catalog.mjs";
 import { smokeModel, runModel, writeMasks } from "./segmentation-runtime/inference.mjs";
-import {seeEngine,SEE_ID} from "./segmentation-runtime/see-through-catalog.mjs";
+import {seeEngine} from "./segmentation-runtime/see-through-catalog.mjs";
 import {installSeeRuntime,inspectSeeRuntime,predictSeeRuntime,ensureSeeSupported} from "./segmentation-runtime/see-through-install.mjs";
 
 const here=path.dirname(fileURLToPath(import.meta.url)),runtimeSource=path.join(here,"segmentation-runtime");
@@ -21,9 +21,23 @@ const runtimeVersion="v1-"+createHash("sha256").update(runtimeLock).digest("hex"
 const installSchema=1;
 const seeRuntimeVersion="see-through-v3-1";
 const versionOf=engine=>engine?.family==="see-through"?seeRuntimeVersion:runtimeVersion;
-const store=path.resolve(process.env.WALLPAPERDIVE_ENGINES_DIR ||
-   (process.platform==="win32"?path.join(process.env.LOCALAPPDATA||os.homedir(),"Wallpaperdive","Engines"):
-      path.join(process.env.XDG_DATA_HOME||path.join(os.homedir(),".local","share"),"Wallpaperdive","Engines")));
+// The launcher and a directly-started server resolve the same durable
+// preference. An explicit chooser selection takes precedence over the legacy
+// environment override; existing installations keep using the environment or
+// default location until the user selects a different folder.
+const defaultParent=process.platform==="win32"?path.join(process.env.LOCALAPPDATA||os.homedir(),"Wallpaperdive"):
+    path.join(process.env.XDG_DATA_HOME||path.join(os.homedir(),".local","share"),"Wallpaperdive");
+const preferenceFile=path.join(defaultParent,"engine-store.json");
+async function persistedStore(){
+  try{
+    const stat=await fs.lstat(preferenceFile);
+    if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16384)return null;
+    const value=JSON.parse(await fs.readFile(preferenceFile,"utf8"));
+    if(value.schema!==1||typeof value.path!=="string"||!path.isAbsolute(value.path)||value.path.includes("\0")||value.path.length>4096)return null;
+    return value.path;
+  }catch{return null}
+}
+const store=path.resolve(await persistedStore()||process.env.WALLPAPERDIVE_ENGINES_DIR||path.join(defaultParent,"Engines"));
 const runtimeDir=path.join(store,"runtime-"+runtimeVersion), modelDir=id=>path.join(store,"models",id);
 const selectionFile=path.join(store,"selection.json");
 const trustedFile=(engine,name)=>engine.files?.find(f=>f.destination===name)??extractedModels[engine.id]?.[name];
@@ -38,9 +52,20 @@ async function safeDirectoryChain(p){
   const parent=path.dirname(p);if(parent!==p)await safeDirectoryChain(parent);
   try{await dirCheck(p)}catch(e){if(e.code!=="ENOENT")throw e}
 }
-async function validateStore(){
-  if(isWithin(repo,store)||isWithin(store,repo))throw Error("Engine store must be outside the Wallpaperdive checkout");
-  await safeDirectoryChain(store);await safeDirectoryChain(path.join(store,"models"));
+async function validateStore(candidate=store){
+  if(candidate===path.parse(candidate).root||isWithin(repo,candidate)||isWithin(candidate,repo))throw Error("Engine store must be a folder outside the Wallpaperdive checkout");
+  await safeDirectoryChain(candidate);await safeDirectoryChain(path.join(candidate,"models"));
+}
+async function chooseStore(raw){
+  if(typeof raw!=="string"||raw.length>4096||!path.isAbsolute(raw)||raw.includes("\0"))throw Error("Select an absolute model store folder");
+  const candidate=path.resolve(raw);
+  await validateStore(candidate); await dirCheck(candidate);
+  await safeDirectoryChain(defaultParent);
+  await fs.mkdir(defaultParent,{recursive:true});await dirCheck(defaultParent);
+  // Do not modify arbitrary symlink or directory at the preference filename.
+  try{await fileStat(preferenceFile)}catch(e){if(e.code!=="ENOENT")throw e}
+  await atomicJson(preferenceFile,{schema:1,path:candidate});
+  progress("Model store: "+candidate);
 }
 async function assertManagedTarget(dir,engine){
   try{
@@ -106,7 +131,7 @@ async function inspectEngine(engine,runtimeReady){
     const marker=await readJson(path.join(dir,"verified.json"));
     if(engine.family==="see-through"){
       if(marker.schema!==installSchema||marker.engineId!==engine.id||marker.runtimeVersion!==seeRuntimeVersion||marker.catalogFingerprint!==fingerprint(engine)||marker.provider!=="cuda")throw Error("See-through verification is outdated");
-      await inspectSeeRuntime(dir,marker,verifiedFile,fileStat,false);
+      await inspectSeeRuntime(dir,engine,marker,verifiedFile,fileStat,false);
       return {...base,installed:true,provider:"cuda"};
     }
     if(marker.schema!==installSchema||marker.engineId!==engine.id||marker.runtimeVersion!==runtimeVersion||
@@ -126,7 +151,7 @@ async function list(){
   const models=[];
   for(const e of engines)models.push(await inspectEngine(e,runtimeReady));
   const wanted=await selectedId(),selected=models.find(m=>m.installed&&m.id===wanted)?.id??models.find(m=>m.installed)?.id??null;
-  return {engines:models,selected};
+  return {engines:models,selected,storePath:store};
 }
 function processAlive(pid){
   if(!Number.isSafeInteger(pid)||pid<1)return false;
@@ -277,7 +302,7 @@ async function install(id){
       const files={};
       if(engine.family==="see-through"){
         ensureSeeSupported();
-        await installSeeRuntime(stage,store,download,verifiedFile,dirCheck);
+        await installSeeRuntime(stage,store,engine,download,verifiedFile,dirCheck);
         provider="cuda";
         for(const a of engine.files){const stat=await fileStat(path.join(stage,a.name));files[a.name]={size:stat.size,sha256:a.sha256,mtimeMs:stat.mtimeMs}}
       }else{
@@ -348,14 +373,19 @@ async function predict(requestFile,responseFile){
 const [cmd,arg,extra,...rest]=process.argv.slice(2);
 try{
   if(rest.length)throw Error("Invalid segmentation-engine arguments");
+  if(cmd==="set-store"&&arg&&!extra)await chooseStore(arg);
+  else {
   await validateStore();
   if(cmd==="list"&&!arg&&!extra)console.log(JSON.stringify(await list()));
   else if(cmd==="install"&&arg&&!extra)await install(arg);
   else if(cmd==="select"&&arg&&!extra)await select(arg);
   else if(cmd==="predict"&&arg&&extra)await predict(arg,extra);
   else if(cmd==="see-through"&&arg&&extra){
-    const status=await inspectEngine(seeEngine,false);if(!status.installed)throw Error("See-through is not installed or verified: "+status.reason);
-    await predictSeeRuntime(modelDir(SEE_ID),store,path.resolve(arg),path.resolve(extra),readJson,dirCheck,verifiedFile,fileStat);
+    const request=await readJson(path.resolve(arg)),engine=catalog(request.engineId);
+    if(engine.family!=="see-through")throw Error("Invalid See-through model");
+    const status=await inspectEngine(engine,false);if(!status.installed)throw Error("See-through is not installed or verified: "+status.reason);
+    await predictSeeRuntime(modelDir(engine.id),store,engine,path.resolve(arg),path.resolve(extra),readJson,dirCheck,verifiedFile,fileStat);
   }
-  else throw Error("Usage: segmentation-engine.mjs list | install <id> | select <id> | predict <requestFile> <responseFile> | see-through <requestFile> <responseFile>");
+  else throw Error("Usage: segmentation-engine.mjs list | set-store <folder> | install <id> | select <id> | predict <requestFile> <responseFile> | see-through <requestFile> <responseFile>");
+  }
 }catch(error){console.error("Segmentation engine: "+(error?.message||String(error)));process.exitCode=1}

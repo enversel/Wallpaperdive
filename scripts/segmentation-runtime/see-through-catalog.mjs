@@ -12,3 +12,13 @@ export const seeEngine={
  upstream:{url:'https://codeload.github.com/shitagaki-lab/see-through/zip/fc4440db7c076518e313f378e28b1504e9886a95',name:'see-through.zip',size:7715160,sha256:'6dadb3ed02640a861fd97b8f790f719764a55686ae8a5308469220faa605508c'},
  upstreamFolder:'see-through-fc4440db7c076518e313f378e28b1504e9886a95',
 };
+
+export const SEE_BF16_ID='see-through-v3-bf16';
+export const seeBF16Engine={
+ ...seeEngine,
+ id:SEE_BF16_ID,name:'See-through V3 BF16 (CUDA)',
+ requirements:'Windows x64 · NVIDIA Ampere 이상 · VRAM 12GB에서는 group_offload 권장 · RAM 32GB 권장(16GB 미검증) · 여유 공간 35GiB 이상 · 전용 Python/CUDA 실행환경 별도',
+ sourceUrl:'https://huggingface.co/layerdifforg/seethroughv0.0.2_layerdiff3d',
+ files:JSON.parse(fs.readFileSync(new URL('./see-through-bf16-models.json',import.meta.url),'utf8')),
+};
+export const isBF16=engine=>engine.id===SEE_BF16_ID;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {newWpdl,wpdlSchema,makeUecoPlan,autoHiddenMask,brushMask,uecoRaster,hiddenQuality,type ULayer} from '../packages/ueco.ts'
+import {newWpdl,wpdlSchema,makeUecoPlan,autoHiddenMask,brushMask,layerFromMask,layerMask,maskContours,boundaryTrimap,uecoRaster,hiddenQuality,type ULayer} from '../packages/ueco.ts'
 import {compositeParts} from '../packages/decomposition.ts'
 import {writeLayeredPsd,readLayeredPsd} from '../apps/server/psd.ts'
 import {ddaySemanticPlan,type DdayState} from '../packages/dday.ts'
@@ -53,4 +53,49 @@ test('UECO distinguishes alpha holes, nearly transparent interiors and textured 
  assert(hiddenQuality(src,w,p,faint).weak>0)
  assert.equal(hiddenQuality(src,w,p,undefined).missing,p.hiddenCount)
  assert.equal(hiddenQuality(src,w,p,good).ready,true)
+})
+
+test('STR imported mask is exact: internal holes, disconnected islands and diagonal contact',()=>{
+ const w=16,h=16,m=new Uint8Array(w*h),d=newWpdl(asset,w,h)
+ for(let y=1;y<12;y++)for(let x=1;x<12;x++)if(!(x>=4&&x<8&&y>=4&&y<8))m[y*w+x]=1
+ m[12*w+12]=1;m[13*w+13]=1;m[1*w+14]=1
+ Object.assign(d.layers[0],layerFromMask(m,w,h));assert(maskContours(m,w,h).length>=4)
+ assert.deepEqual(layerMask(w,h,d.layers[0]),m)
+ // Stochastic pixel connectivity regression, incl. pinched vertices.
+ let rng=234567
+ for(let k=0;k<400;k++){
+  const mask=new Uint8Array(36)
+  for(let j=0;j<mask.length;j++){rng=(Math.imul(rng,1664525)+1013904223)>>>0;mask[j]=rng>>>31}
+  const l={...d.layers[0],...layerFromMask(mask,6,6)}
+  assert.deepEqual(layerMask(6,6,l),mask)
+ }
+})
+test('STR boundary trimap snaps only confirmed overlapping narrow source edge, pads hidden support without altering core RGBA',()=>{
+ const w=32,h=24,d=newWpdl(asset,w,h);d.layers=d.layers.slice(0,2);d.boundaryPx=3
+ Object.assign(d.layers[0],{points:rect(2,2,15,22),closed:true})
+ Object.assign(d.layers[1],{points:rect(8,2,28,22),closed:true})
+ const src=new Uint8Array(w*h*4)
+ for(let y=2;y<22;y++)for(let x=2;x<28;x++)src.set(x<17?[35,25,20,255]:[220,180,130,255],(y*w+x)*4)
+ const p=makeUecoPlan(d,src,null),old=makeUecoPlan({...d,boundaryPx:0},src,null)
+ assert.equal(old.owner[10*w+16],2);assert.equal(p.owner[10*w+16],1)
+ assert.equal(p.owner[10*w+17],2);assert.equal(p.owner[10*w+6],1);assert.equal(p.owner[10*w+24],2);assert.equal(p.owner[0],0)
+ const trimap=boundaryTrimap(d,d.layers[0].id,src);assert.equal(trimap[10*w+16],1);assert.equal(trimap[10*w+6],0)
+ const lower=p.parts[1],i=(10-lower.box.y)*lower.box.width+6-lower.box.x
+ assert.equal(lower.padding?.[i],1);assert.equal(lower.hidden[i],1)
+ const auto=autoHiddenMask(d,d.layers[1].id,src);assert.equal(auto[10*w+6],1);assert.equal(auto[10*w+17],0)
+ assert.equal(p.groups.length,0)
+ const parts=p.parts.map((part,i)=>{const c=new Uint8Array(part.visible.length*4);for(let j=0;j<c.length;j+=4)c.set([0,255,0,255],j);return uecoRaster(src,w,part,p.parts.length-i,{rgba:c,box:part.box}).part})
+ assert.deepEqual(compositeParts(w,h,parts),src)
+ // Geometry permits editing to override padding.
+ d.layers[1].strokes=[{erase:true,radius:1.4,points:[[6.5,10.5]]}]
+ const erased=makeUecoPlan(d,src,null).parts[1],e=(10-erased.box.y)*erased.box.width+6-erased.box.x
+ assert.equal(erased.hidden[e],0)
+})
+test('STR WPDL no 30-layer cap or byte-sized ownership overflow',()=>{
+ const d=newWpdl(asset,4,4),base=d.layers[0]
+ d.layers=Array.from({length:301},(_,i)=>({...base,id:'layer_'+i,points:[],closed:false}))
+ Object.assign(d.layers[300],{points:rect(0,0,4,4),closed:true});d.strJob='b'.repeat(64);d.strBrief='test'
+ assert.deepEqual(wpdlSchema.parse(JSON.parse(JSON.stringify(d))),d)
+ const src=new Uint8Array(4*4*4).fill(255),p=makeUecoPlan(d,src,null)
+ assert.equal(p.owner[0],301);assert.equal(p.parts[0].visibleCount,16)
 })

@@ -241,7 +241,7 @@ header {
 }
 .project span,
 .layername span:last-child,
-.assets button span:last-child {
+.assets .asset-add span:last-child {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -418,7 +418,14 @@ h4 button,
   gap: 13px 8px;
   margin-top: 15px;
 }
-.assets button {
+.assets .asset-card {
+  min-width: 0;
+  display: flex;
+  position: relative;
+}
+.assets .asset-add {
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -427,11 +434,29 @@ h4 button,
   align-items: flex-start;
   font-size: 11px;
 }
+.delete-item {
+  color: #e69b9b;
+  flex: none;
+  padding: 5px;
+}
+.delete-item:hover:not(:disabled) {
+  background: #73363b;
+  color: #fff;
+}
+.assets .delete-item {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  padding: 4px;
+  background: #171c25e8;
+  border-color: #555b65;
+}
+.assets .delete-item svg { width: 13px; height: 13px; }
 .assets .thumb {
   width: 100%;
   aspect-ratio: 1.3;
 }
-.assets button span:last-child {
+.assets .asset-add span:last-child {
   max-width: 100%;
 }
 main {
@@ -763,6 +788,14 @@ footer svg.lucide {
   border: 1px solid #343b49;
   border-radius: 12px;
 }
+.saved-project-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.saved-project-row .wide { min-width: 0; flex: 1; justify-content: flex-start; }
+.saved-project-row .wide span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-project-row .wide svg { margin-left: auto; }
 .modal input {
   margin: 12px 0;
 }

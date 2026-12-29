@@ -5,7 +5,7 @@ import {spawn} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-import {seeEngine} from './see-through-catalog.mjs';
+import {isBF16} from './see-through-catalog.mjs';
 const worker=fileURLToPath(new URL('./see-through-worker.py',import.meta.url));
 const pythonPath=dir=>path.join(dir,'python','python.exe');
 const supported=()=>process.platform==='win32'&&process.arch==='x64';
@@ -54,21 +54,22 @@ function environment(root,store,offline=true){
  if(offline){env.HF_HUB_OFFLINE='1';env.TRANSFORMERS_OFFLINE='1'}
  return env;
 }
-export function ensureSeeSupported(){if(!supported())throw Error('See-through NF4 currently supports Windows x64 with NVIDIA CUDA only. Keep SAM for CPU/DirectML.')}
-export async function installSeeRuntime(root,store,download,verifyFile,dirCheck){
+export function ensureSeeSupported(){if(!supported())throw Error('See-through currently supports Windows x64 with NVIDIA CUDA only. Keep SAM for CPU/DirectML.')}
+export async function installSeeRuntime(root,store,engine,download,verifyFile,dirCheck){
  ensureSeeSupported();
  const stat=await fs.statfs(store,{bigint:true});
- if(stat.bavail*stat.bsize<25n*1024n**3n)throw Error('See-through requires at least 25 GiB free disk space (models + dedicated Python/CUDA runtime).');
+ const requiredGiB=isBF16(engine)?35n:25n;
+ if(stat.bavail*stat.bsize<requiredGiB*1024n**3n)throw Error('See-through requires at least '+requiredGiB+' GiB free disk space (models + dedicated Python/CUDA runtime).');
  const tar=path.join(process.env.SystemRoot||'C:/Windows','System32','tar.exe');
  if(!existsSync(tar))throw Error('Windows built-in tar.exe is unavailable.');
- const archives=[seeEngine.python,seeEngine.upstream];
+ const archives=[engine.python,engine.upstream];
  // Archive bytes are pinned; extract only into a newly created stage.
  for(const a of archives){
   console.log('Downloading verified '+a.name+' ...');
   const target=path.join(root,a.name);await download(a,target);
   await run(tar,['-xf',target,'-C',root],root);await fs.rm(target);
  }
- await fs.rename(path.join(root,seeEngine.upstreamFolder),path.join(root,'upstream'));
+ await fs.rename(path.join(root,engine.upstreamFolder),path.join(root,'upstream'));
  await dirCheck(path.join(root,'python'));await dirCheck(path.join(root,'upstream'));
  const python=pythonPath(root),env=environment(root,store,false);
  console.log('Installing isolated CUDA PyTorch (no global Python change)...');
@@ -79,7 +80,7 @@ export async function installSeeRuntime(root,store,download,verifyFile,dirCheck)
  // The exact snapshot files are stored locally, including upstream model licences.
  const cache=path.join(store,'see-through-download-cache');
  await fs.mkdir(cache,{recursive:true});await dirCheck(cache);
- for(const a of seeEngine.files){
+ for(const a of engine.files){
   const target=path.join(root,a.name);await fs.mkdir(path.dirname(target),{recursive:true});
   const cached=path.join(cache,a.sha256);
   if(!await verifyFile(cached,a.size,a.sha256).catch(()=>false)){
@@ -88,35 +89,44 @@ export async function installSeeRuntime(root,store,download,verifyFile,dirCheck)
    try{await download(a,temp);if(!await verifyFile(temp,a.size,a.sha256))throw Error('Model file checksum mismatch');await fs.rename(temp,cached)}
    finally{await fs.rm(temp,{force:true})}
   }else console.log('Using verified cached model: '+a.name);
-  // Same-volume hard links avoid doubling 5.7 GB. The exact installed files
+  // Same-volume hard links avoid duplicating model weights. The exact installed files
   // are still hashed before actual inference; no existing file is overwritten.
   try{await fs.link(cached,target)}catch{await fs.copyFile(cached,target,1)}
  }
  console.log('Verifying offline See-through inference on upstream sample (one-time)...');
  const sample=path.join(root,'upstream','common','assets','test_image.png'),out=path.join(root,'smoke-output');
- await run(python,['-I',worker,'--root',root,'--source',sample,'--output',out,'--resolution','1024','--smoke'],root,environment(root,store,true),true,path.join(store,'see-through-install-error-'+randomUUID()+'.log'));
+ await run(python,['-I',worker,'--root',root,'--source',sample,'--output',out,'--resolution','1024','--precision',isBF16(engine)?'bf16':'nf4',...(isBF16(engine)?['--group_offload']:[]),'--restored','--smoke'],root,environment(root,store,true),true,path.join(store,'see-through-install-error-'+randomUUID()+'.log'));
  const result=JSON.parse(await fs.readFile(path.join(out,'result.json'),'utf8'));
- if(!result.parts?.length||!existsSync(path.join(out,'ownership.png'))||!existsSync(path.join(out,'depth.png')))throw Error('See-through smoke test did not produce masks and depth');
+ if(!result.parts?.length||result.parts.some(p=>!/^st_[a-z_]+$/.test(p.id)||p.rgbaFile!==p.id+'.png'||p.depthFile!==p.id+'_depth.png'||!existsSync(path.join(out,p.rgbaFile))||!existsSync(path.join(out,p.depthFile))))throw Error('See-through smoke test did not produce restored native layers and depth');
  await fs.rm(out,{recursive:true,force:true});
 }
-export async function inspectSeeRuntime(root,marker,verifyFile,fileStat,deep=false){
+export async function inspectSeeRuntime(root,engine,marker,verifyFile,fileStat,deep=false){
  ensureSeeSupported();
  await fileStat(pythonPath(root));await fileStat(path.join(root,'upstream','inference','scripts','inference_psd_quantized.py'));
- for(const a of seeEngine.files){
+ for(const a of engine.files){
   const file=path.join(root,a.name),stat=await fileStat(file),m=marker.files?.[a.name];
   if(path.relative(file,await fs.realpath(file))!=='')throw Error('Linked See-through model file is not allowed');
   if(!m||m.sha256!==a.sha256||m.size!==a.size||stat.size!==a.size||m.mtimeMs!==stat.mtimeMs||
       (deep&&!await verifyFile(file,a.size,a.sha256)))throw Error('See-through model is missing, changed or corrupted: '+a.name);
  }
 }
-export async function predictSeeRuntime(root,store,requestFile,responseFile,readJson,dirCheck,verifyFile,fileStat){
+// Keep the public options finite and pass flags directly, not a shell.
+export function seeWorkerArgs(engine,request){
+ if(engine.family!=="see-through"||request.engineId!==engine.id||![1024,1280].includes(request.resolution)||
+    request.groupOffload!==undefined&&typeof request.groupOffload!=='boolean'||request.groupOffload&&!isBF16(engine)||
+    request.restored!==undefined&&typeof request.restored!=='boolean')throw Error('Invalid See-through request');
+ return ['--resolution',String(request.resolution),'--precision',isBF16(engine)?'bf16':'nf4',
+   ...(request.groupOffload?['--group_offload']:[]),...(request.restored?['--restored']:[])];
+}
+export async function predictSeeRuntime(root,store,engine,requestFile,responseFile,readJson,dirCheck,verifyFile,fileStat){
  const request=await readJson(requestFile),marker=await readJson(path.join(root,'verified.json'));
- await inspectSeeRuntime(root,marker,verifyFile,fileStat,true);
+ await inspectSeeRuntime(root,engine,marker,verifyFile,fileStat,true);
  const source=path.resolve(request.imagePath),out=path.dirname(path.resolve(responseFile));
  await dirCheck(out);
- if(path.dirname(source)!==out||!source.toLowerCase().endsWith('.png')||![1024,1280].includes(request.resolution))throw Error('Invalid See-through request');
+ if(path.dirname(source)!==out||!source.toLowerCase().endsWith('.png'))throw Error('Invalid See-through request');
+ const args=seeWorkerArgs(engine,request);
  await fileStat(source);
- await run(pythonPath(root),['-I',worker,'--root',root,'--source',source,'--output',out,'--resolution',String(request.resolution)],root,environment(root,store,true),false);
+ await run(pythonPath(root),['-I',worker,'--root',root,'--source',source,'--output',out,...args],root,environment(root,store,true),false);
  const result=await readJson(path.join(out,'result.json'));
- await fs.writeFile(responseFile,JSON.stringify({...result,engineId:seeEngine.id,provider:'cuda'}),{flag:'wx'});
+ await fs.writeFile(responseFile,JSON.stringify({...result,engineId:engine.id,provider:'cuda'}),{flag:'wx'});
 }

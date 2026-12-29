@@ -49,3 +49,26 @@ test('See-through raster/depth validation and scoped SAM preserve every unrelate
   assert.equal(base.counts[0],0);assert.deepEqual(base.raster.owners.slice(0,3),new Uint8Array(3).fill(1))
  }finally{rmSync(dir,{recursive:true,force:true})}
 })
+test('STR native candidate reader keeps hidden generated pixels and orders depth without projecting visible source', async()=>{
+ const dir=realpathSync.native(mkdtempSync(path.join(tmpdir(),'wd-str-test-')))
+ try{
+  const {readStrPrediction}=await import('../apps/server/sam.ts')
+  const w=7,h=5,n=w*h
+  const parts=await Promise.all([{id:'st_face',name:'face',role:'face',meanDepth:.7,color:[255,128,30,255]},{id:'st_front_hair',name:'front hair',role:'front_hair',meanDepth:.2,color:[120,30,255,255]}].map(async p=>{
+   const rgba=Buffer.alloc(n*4),depth=Buffer.alloc(n,Math.round(p.meanDepth*255))
+   for(let i=0;i<n;i++)rgba.set(p.color,4*i)
+   const rgbaFile=p.id+'.png',depthFile=p.id+'_depth.png'
+   writeFileSync(path.join(dir,rgbaFile),await sharp(rgba,{raw:{width:w,height:h,channels:4}}).png().toBuffer())
+   writeFileSync(path.join(dir,depthFile),await sharp(depth,{raw:{width:w,height:h,channels:1}}).png().toBuffer())
+   const {color,...part}=p
+   return {...part,rgbaFile,depthFile}
+  }))
+  const engine='see-through-v3-bf16',raw={width:w,height:h,engineId:engine,provider:'cuda',parts}
+  const result=await readStrPrediction(dir,raw,w,h,engine)
+  assert.deepEqual(result.parts.map(p=>p.id),['st_front_hair','st_face'])
+  assert.deepEqual([...result.parts[1].rgba.subarray(0,4)],[255,128,30,255])
+  assert.equal(result.parts[1].depth[0],Math.round(.7*255))
+  await assert.rejects(readStrPrediction(dir,raw,w,h,'see-through-v3-nf4'),/불일치/)
+  await assert.rejects(readStrPrediction(dir,{...raw,parts:[{...parts[0],rgbaFile:parts[1].rgbaFile}]},w,h,engine),/ID 불일치/)
+ }finally{rmSync(dir,{recursive:true,force:true})}
+})

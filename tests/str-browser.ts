@@ -1,0 +1,131 @@
+import '../apps/server/psd.ts'
+import assert from 'node:assert/strict'
+import { chromium } from 'playwright'
+import {mkdtempSync,mkdirSync,rmSync,writeFileSync,readFileSync,existsSync,cpSync} from 'node:fs'
+import {join,resolve} from 'node:path'
+import {tmpdir} from 'node:os'
+import {spawn} from 'node:child_process'
+import {once} from 'node:events'
+import sharp from 'sharp'
+import {readLayeredPsd} from '../apps/server/psd.ts'
+import {compositeParts} from '../packages/decomposition.ts'
+import {wpdlSchema} from '../packages/ueco.ts'
+import {installCli} from './fakeCodex'
+const dir=mkdtempSync(join(tmpdir(),'STR fixture ')),port=process.env.WD_STR_TEST_PORT||'47889',origin='http://127.0.0.1:'+port
+const w=128,h=128,raw=new Uint8Array(w*h*4),expected=new Uint8Array(raw.length),front=new Uint8Array(raw.length),back=new Uint8Array(raw.length),depth=new Uint8Array(w*h).fill(128)
+function paint(dst:Uint8Array,x0:number,y0:number,x1:number,y1:number,rgba:number[]){for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)dst.set(rgba,(y*w+x)*4)}
+paint(raw,40,40,100,100,[40,90,170,255]);paint(raw,20,20,80,60,[180,40,60,255]);expected.set(raw)
+paint(raw,1,1,9,9,[250,250,0,255]) // unassigned opaque background is excluded, not cut into a residual layer
+paint(front,20,20,80,60,[220,55,55,255])
+paint(back,40,40,100,100,[0,255,0,255]) // generated green candidate; only hidden portion may be used
+const toPng=(x:Uint8Array)=>sharp(x,{raw:{width:w,height:h,channels:4}}).png().toBuffer()
+const src=join(dir,'source.png'),alphaFront=join(dir,'front.png'),alphaBack=join(dir,'back.png'),depthFile=join(dir,'depth.png'),calls=join(dir,'calls.log')
+writeFileSync(src,await toPng(raw));writeFileSync(alphaFront,await toPng(front));writeFileSync(alphaBack,await toPng(back));writeFileSync(depthFile,await sharp(depth,{raw:{width:w,height:h,channels:1}}).png().toBuffer())
+mkdirSync(join(dir,'scripts'));cpSync(resolve('dist'),join(dir,'dist'),{recursive:true});cpSync(resolve('samples'),join(dir,'samples'),{recursive:true})
+writeFileSync(join(dir,'scripts','segmentation-engine.mjs'),`
+import fs from 'node:fs';import path from 'node:path';import assert from 'node:assert/strict'
+const args=process.argv.slice(2)
+if(args[0]==='list'){console.log(JSON.stringify({selected:'see-through-v3-bf16',engines:[
+ {id:'see-through-v3-bf16',name:'See-through BF16',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:true,kind:'see-through',provider:'cuda'},
+ {id:'see-through-v3-nf4',name:'See-through NF4',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:false,kind:'see-through'},
+ {id:'sam2-1-large',name:'SAM',requirements:'fixture',sourceUrl:'https://example.com',downloadBytes:1,installed:true,kind:'sam'}
+]}));process.exit(0)}
+assert.equal(args[0],'see-through')
+const q=JSON.parse(fs.readFileSync(args[1],'utf8')),out=path.dirname(args[2])
+assert.equal(q.engineId,'see-through-v3-bf16');assert.equal(q.resolution,1024);assert.equal(q.groupOffload,true);assert.equal(q.restored,true)
+fs.appendFileSync(${JSON.stringify(calls)},'inference\\n')
+const parts=[{id:'st_front',name:'front hair',role:'front_hair',rgbaFile:'st_front.png',depthFile:'st_front_depth.png',meanDepth:.2},{id:'st_back',name:'back hair',role:'back_hair',rgbaFile:'st_back.png',depthFile:'st_back_depth.png',meanDepth:.8}]
+for(const [i,p] of parts.entries()){fs.copyFileSync(i?${JSON.stringify(alphaBack)}:${JSON.stringify(alphaFront)},path.join(out,p.rgbaFile));fs.copyFileSync(${JSON.stringify(depthFile)},path.join(out,p.depthFile))}
+fs.writeFileSync(args[2],JSON.stringify({width:${w},height:${h},engineId:q.engineId,provider:'cuda',parts}));console.log('ok')
+`)
+installCli(dir,`const args=process.argv.slice(2),fs=require('node:fs'),send=x=>console.log(JSON.stringify(x))
+if(args[0]==='--version')console.log('codex-cli 0.180.0')
+else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
+else if(args[0]==='login')console.error('Logged in using ChatGPT')
+else if(args[0]==='app-server'){
+ const threadId='223f23f1-970a-4c1f-af0f-827f021289ad',turnId='turn-str'
+ require('readline').createInterface({input:process.stdin}).on('line',async line=>{
+ const {id,method,params:p}=JSON.parse(line),reply=result=>send({id,result}),event=(method,x)=>send({method,params:{threadId,turnId,...x}})
+ if(method==='initialize')reply({})
+ if(method==='model/list')reply({data:[{model:'test-model',isDefault:true,defaultReasoningEffort:'ultra',supportedReasoningEfforts:[{reasoningEffort:'ultra'}]}]})
+ if(method==='skills/list')reply({data:[{skills:[{name:'imagegen',enabled:true}]}]})
+ if(method==='experimentalFeature/list')reply({data:[{name:'image_generation',enabled:true}]})
+ if(method==='account/read')reply({account:{type:'chatgpt'}})
+ if(method==='thread/start')reply({thread:{id:threadId},modelProvider:'openai',model:p.model,approvalPolicy:p.approvalPolicy,cwd:p.cwd,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}})
+ if(method==='turn/start'){reply({turn:{id:turnId}});const text=p.input[0].text
+ if(!text.includes('Infer rigging roles'))throw Error('Unexpected AI call: '+text.slice(0,120))
+ fs.appendFileSync(${JSON.stringify(calls)},'joint\\n')
+ const c=JSON.parse(text.split('\\n').at(-1));event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({parts:c.layers.map(l=>({id:l.id,role:l.role,side:l.side,parentId:null,pivot:l.pivot,joint:null}))})}})
+ event('turn/completed',{turn:{id:turnId,status:'completed'}})}
+ })}`)
+const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))
+// Import tsx with an absolute URL, as the isolated cwd holds the mock CLI only.
+const server=spawn(process.execPath,['--import',import.meta.resolve('tsx'),resolve('apps/server/index.ts')],{cwd:dir,env:{...isolated,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:join(dir,'projects'),WALLPAPERDIVE_LOG:'normal'},stdio:['ignore','pipe','inherit']})
+try{
+ let log='';server.stdout.on('data',v=>log+=String(v));const deadline=Date.now()+20000
+ while(!log.includes('Wallpaperdive '+origin)&&Date.now()<deadline){if(server.exitCode!==null)throw Error(log);await new Promise(r=>setTimeout(r,100))};assert(log.includes('Wallpaperdive '+origin))
+ const browser=await chromium.launch({executablePath:process.env.CHROMIUM_PATH||(existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),args:process.platform==='linux'?['--no-sandbox']:[]})
+ try{
+ const page=await browser.newPage({viewport:{width:1440,height:900}}),errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());page.setDefaultTimeout(30000)
+ await page.goto(origin);await page.getByText('철길과 전봇대',{exact:true}).first().waitFor()
+ await page.locator('.library input[type=file]').first().setInputFiles(src);await page.waitForFunction(()=>document.querySelectorAll('.layer').length===6)
+ await page.getByLabel('에셋 분류').selectOption('캐릭터')
+ await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="대화 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
+ await page.getByLabel('대화 제공자').selectOption('codex')
+ await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'})
+ await dialog.getByRole('button',{name:'만들기',exact:true}).click()
+ const model=dialog.getByLabel('See-through 버전')
+ await page.waitForFunction(()=>document.querySelector('select[aria-label="See-through 버전"] option[value="see-through-v3-bf16"]'))
+ assert.equal(await model.locator('option[value="sam2-1-large"]').count(),0)
+ assert(await model.locator('option[value="see-through-v3-nf4"]').isDisabled())
+ await model.selectOption('see-through-v3-bf16')
+ await dialog.getByLabel('See-through 옵션').selectOption('group_offload')
+ await dialog.getByLabel('See-through 해상도').selectOption('1024')
+ await dialog.getByLabel('STR 요구사항').fill('원본 위치 유지')
+ await dialog.getByRole('button',{name:'See-through 시작',exact:true}).click()
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ assert.equal(await dialog.locator('.ueco-row').count(),2)
+ assert.equal(await dialog.getByLabel('경계 보정 폭').inputValue(),'3')
+ assert.equal(await dialog.getByRole('button',{name:/ImageGen|복원 시작|ECO|DDAY/}).count(),0)
+ const save=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const wpdl=join(dir,'initial.wpdl');await (await save).saveAs(wpdl)
+ const d=wpdlSchema.parse(JSON.parse(readFileSync(wpdl,'utf8')));assert(d.strJob);assert.equal(d.layers.length,2)
+ const svg=dialog.getByLabel('STR 원본 편집 캔버스')
+ const coord=async(x:number,y:number)=>svg.evaluate((e,[x,y])=>{const g=e.querySelector('g')!,p=new DOMPoint(x,y).matrixTransform(g.getScreenCTM()!);return {x:p.x,y:p.y}},[x,y])
+ // Existing node move, edge insertion and right-click deletion; no generation.
+ const from=await coord(20,20),to=await coord(17,20)
+ await page.mouse.move(from.x,from.y);await page.mouse.down();await page.mouse.move(to.x,to.y,{steps:5});await page.mouse.up()
+ const edge=await coord(50,20),edgeTo=await coord(50,17)
+ await page.mouse.move(edge.x,edge.y);await page.mouse.down();await page.mouse.move(edgeTo.x,edgeTo.y,{steps:5});await page.mouse.up()
+ assert.equal(await dialog.locator('.ueco-node').count(),5)
+ await page.mouse.click(edgeTo.x,edgeTo.y,{button:'right'});assert.equal(await dialog.locator('.ueco-node').count(),4)
+ const saveEdited=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const edited=join(dir,'edited.wpdl');await (await saveEdited).saveAs(edited);assert.notDeepEqual(JSON.parse(readFileSync(edited,'utf8')).layers[0].points,d.layers[0].points)
+ // Reopen original WPDL without running physical inference again.
+ await dialog.getByRole('button',{name:'닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(wpdl)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+ await dialog.getByText(/미지정 배경 64px 제외/).waitFor()
+ const psdEvent=page.waitForEvent('download');await dialog.getByRole('button',{name:'PSD 저장',exact:true}).click()
+ const psd=join(dir,'result.psd');await (await psdEvent).saveAs(psd)
+ const result=readLayeredPsd(readFileSync(psd),w,h,d.asset);assert.equal(result.parts.length,2)
+ assert.deepEqual(compositeParts(w,h,result.parts),expected)
+ const lower=result.parts.find(p=>p.id==='st_back')!,idx=((50-lower.box.y)*lower.box.width+50-lower.box.x)*4;assert.deepEqual([...lower.rgba.slice(idx,idx+4)],[0,255,0,255])
+ await dialog.getByRole('button',{name:'리깅 시작',exact:true}).click()
+ await dialog.getByText('03　PSD 레이어 첨부 완료').waitFor()
+ await dialog.getByRole('button',{name:'AI 관절·부모 추론'}).click()
+ await dialog.getByRole('button',{name:'관절 계획 승인'}).click()
+ await dialog.getByRole('button',{name:'캐릭터 생성 · OpenBone 프리뷰'}).click()
+ await dialog.getByText('04　리깅 검수').waitFor()
+ await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click()
+ await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\njoint')
+ assert.deepEqual(errors,[])
+ console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone rig.')
+ }finally{await browser.close()}
+}finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

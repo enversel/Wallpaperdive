@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -18,6 +19,7 @@ const (
 	idEngineInstall = 203
 	idEngineSelect  = 204
 	idEngineClose   = 205
+	idEngineFolder  = 206
 
 	lbAddString    = 0x0180
 	lbResetContent = 0x0184
@@ -30,9 +32,9 @@ var engineClassName = syscall.StringToUTF16Ptr("WallpaperdiveLauncherEnginesV1")
 var engineClassRegistered bool
 
 type engineDialog struct {
-	hwnd, list, detail, status, install, selectModel, refresh, close uintptr
-	catalog                                                         engineCatalog
-	busy                                                            bool
+	hwnd, list, detail, status, install, selectModel, refresh, close, folder, storePath uintptr
+	catalog                                                                             engineCatalog
+	busy                                                                                bool
 }
 
 func (a *app) engineControl(class, label string, style uintptr, x, y, width, height, id int) uintptr {
@@ -76,7 +78,7 @@ func (a *app) openEngines() {
 	d := &engineDialog{}
 	a.engines = d
 	hinst, _, _ := moduleHandle.Call(0)
-	hwnd, _, e := createWindow.Call(0, uintptr(unsafe.Pointer(engineClassName)), uintptr(unsafe.Pointer(utf16("Wallpaperdive · 분절 엔진 선택 및 다운로드"))), 0x00CA0000, 0x80000000, 0x80000000, a.px(714), a.px(535), a.hwnd, 0, hinst, 0)
+	hwnd, _, e := createWindow.Call(0, uintptr(unsafe.Pointer(engineClassName)), uintptr(unsafe.Pointer(utf16("Wallpaperdive · 분절 엔진 선택 및 다운로드"))), 0x00CA0000, 0x80000000, 0x80000000, a.px(714), a.px(585), a.hwnd, 0, hinst, 0)
 	if hwnd == 0 {
 		a.engines = nil
 		a.messageBox(fmt.Sprintf("분절 엔진 창 생성 실패: %v", e), "분절 엔진", 0x30)
@@ -85,14 +87,16 @@ func (a *app) openEngines() {
 	d.hwnd = hwnd
 	a.engineControl("STATIC", "분절 엔진 선택 및 다운로드", 0, 20, 12, 664, 25, 0)
 	a.engineControl("STATIC", "설치된 엔진은 Git 외부의 사용자 모델 저장소에 유지됩니다.", 0, 20, 40, 664, 27, 0)
-	d.list = a.engineControl("LISTBOX", "", wsTabstop|wsVScroll|0x00800000|1, 20, 72, 665, 145, idEngineList)
-	d.detail = a.engineControl("EDIT", "모델 목록 확인 중…", 0x00800000|wsVScroll|0x0004|0x0800|wsTabstop, 20, 223, 665, 143, 0)
-	d.status = a.engineControl("STATIC", "", 0, 20, 374, 665, 48, 0)
-	d.refresh = a.engineControl("BUTTON", "새로고침", wsTabstop, 20, 430, 115, 40, idEngineRefresh)
-	d.install = a.engineControl("BUTTON", "다운로드", wsTabstop, 144, 430, 193, 40, idEngineInstall)
-	d.selectModel = a.engineControl("BUTTON", "이 엔진 사용", wsTabstop, 346, 430, 192, 40, idEngineSelect)
-	d.close = a.engineControl("BUTTON", "닫기", wsTabstop, 547, 430, 138, 40, idEngineClose)
-	if d.list == 0 || d.detail == 0 || d.status == 0 || d.refresh == 0 || d.install == 0 || d.selectModel == 0 || d.close == 0 {
+	d.storePath = a.engineControl("EDIT", "모델 저장소 확인 중…", 0x00800000|0x0080|0x0800|wsTabstop, 20, 72, 469, 30, 0)
+	d.folder = a.engineControl("BUTTON", "모델 폴더 찾기", wsTabstop, 499, 68, 186, 38, idEngineFolder)
+	d.list = a.engineControl("LISTBOX", "", wsTabstop|wsVScroll|0x00800000|1, 20, 122, 665, 145, idEngineList)
+	d.detail = a.engineControl("EDIT", "모델 목록 확인 중…", 0x00800000|wsVScroll|0x0004|0x0800|wsTabstop, 20, 273, 665, 143, 0)
+	d.status = a.engineControl("STATIC", "", 0, 20, 424, 665, 48, 0)
+	d.refresh = a.engineControl("BUTTON", "새로고침", wsTabstop, 20, 480, 115, 40, idEngineRefresh)
+	d.install = a.engineControl("BUTTON", "다운로드", wsTabstop, 144, 480, 193, 40, idEngineInstall)
+	d.selectModel = a.engineControl("BUTTON", "이 엔진 사용", wsTabstop, 346, 480, 192, 40, idEngineSelect)
+	d.close = a.engineControl("BUTTON", "닫기", wsTabstop, 547, 480, 138, 40, idEngineClose)
+	if d.list == 0 || d.detail == 0 || d.status == 0 || d.refresh == 0 || d.install == 0 || d.selectModel == 0 || d.close == 0 || d.folder == 0 || d.storePath == 0 {
 		destroyWindow.Call(hwnd)
 		a.messageBox("분절 엔진 창 컨트롤을 만들지 못했습니다.", "분절 엔진", 0x30)
 		return
@@ -128,6 +132,7 @@ func (d *engineDialog) updateControls() {
 		writeText(d.selectModel, "✅ 선택됨")
 	}
 	enabled.Call(d.list, boolParam(!d.busy))
+	enabled.Call(d.folder, boolParam(!d.busy))
 	enabled.Call(d.refresh, boolParam(!d.busy))
 	enabled.Call(d.close, boolParam(!d.busy))
 	enabled.Call(d.install, boolParam(!d.busy && ok && !m.Installed))
@@ -165,6 +170,11 @@ func (d *engineDialog) showSelection() {
 }
 func (d *engineDialog) render(c engineCatalog, preferred string) {
 	d.catalog = c
+	if c.StorePath != "" {
+		writeText(d.storePath, c.StorePath)
+	} else {
+		writeText(d.storePath, "이 브랜치는 모델 폴더 지정 미지원")
+	}
 	sendMessage.Call(d.list, lbResetContent, 0, 0)
 	index := 0
 	for i, m := range c.Engines {
@@ -190,7 +200,7 @@ func (a *app) engineBegin(action, id string) {
 	if d == nil || d.busy {
 		return
 	}
-	if action != "list" {
+	if action != "list" && action != "set-store" {
 		m, ok := d.selectedModel()
 		if !ok || id != m.ID || (action != "install" && action != "select") ||
 			(action == "install" && m.Installed) || (action == "select" && (!m.Installed || id == d.catalog.Selected)) {
@@ -202,6 +212,8 @@ func (a *app) engineBegin(action, id string) {
 	text := "설치된 엔진 검증 중…"
 	if action == "install" {
 		text = "모델 다운로드 및 설치 준비 중… (용량과 인터넷 속도에 따라 시간이 걸릴 수 있습니다.)"
+	} else if action == "set-store" {
+		text = "모델 저장소를 변경하고 있습니다…"
 	} else if action == "select" {
 		text = "사용할 엔진을 저장하고 있습니다…"
 	}
@@ -227,7 +239,15 @@ func (a *app) engineBegin(action, id string) {
 			}
 			return engineList(ctx, root, node, runCommand)
 		}
-		if action != "list" {
+		if action == "set-store" {
+			if occupied, err := portBusy(); err != nil || occupied {
+				a.emit(jobResult{kind: "engine-finished", err: errors.New("기존 서버를 종료한 후 모델 폴더를 변경하세요.")})
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			e = engineSetStore(ctx, root, node, id, runCommand)
+			cancel()
+		} else if action != "list" {
 			if occupied, err := portBusy(); err != nil || occupied {
 				a.emit(jobResult{kind: "engine-finished", err: errors.New("기존 서버를 종료한 후 분절 엔진을 관리하세요.")})
 				return
@@ -258,12 +278,18 @@ func (a *app) engineBegin(action, id string) {
 		if e == nil && action == "install" && !c.installed(id) {
 			e = errors.New("다운로드가 끝났지만 모델/실행 환경 검증이 완료되지 않았습니다.")
 		}
+		if e == nil && action == "set-store" && !strings.EqualFold(c.StorePath, id) {
+			e = errors.New("선택한 모델 저장소의 저장을 확인하지 못했습니다.")
+		}
 		if e == nil && action == "select" && c.Selected != id {
 			e = errors.New("선택한 엔진의 저장을 확인하지 못했습니다.")
 		}
 		status := "설치된 모델을 확인했습니다."
 		if action == "install" {
 			status = "✅ 다운로드 및 실행 환경 확인 완료."
+		} else if action == "set-store" {
+			status = "✅ 모델 폴더 변경 완료. 기존 파일은 이동하지 않았습니다."
+			id = ""
 		} else if action == "select" {
 			status = "✅ 사용할 분절 엔진을 저장했습니다."
 		}
@@ -271,6 +297,28 @@ func (a *app) engineBegin(action, id string) {
 	}()
 }
 
+func (a *app) chooseModelFolder() {
+	d := a.engines
+	if d == nil || d.busy {
+		return
+	}
+	var display, pathbuf [260]uint16
+	title := utf16("모델 저장소(Engines)로 사용할 폴더 선택")
+	bi := browseInfo{Owner: d.hwnd, DisplayName: uintptr(unsafe.Pointer(&display[0])), Title: uintptr(unsafe.Pointer(title)), Flags: 0x41}
+	pidl, _, _ := browseFolder.Call(uintptr(unsafe.Pointer(&bi)))
+	runtime.KeepAlive(title)
+	runtime.KeepAlive(&display)
+	if pidl == 0 {
+		return
+	}
+	defer freeMem.Call(pidl)
+	ok, _, _ := folderPath.Call(pidl, uintptr(unsafe.Pointer(&pathbuf[0])))
+	if ok == 0 {
+		msgBox.Call(d.hwnd, uintptr(unsafe.Pointer(utf16("모델 폴더 경로를 확인하지 못했습니다."))), uintptr(unsafe.Pointer(utf16("분절 엔진"))), 0x30)
+		return
+	}
+	a.engineBegin("set-store", syscall.UTF16ToString(pathbuf[:]))
+}
 func (a *app) processEngine(r jobResult) {
 	d := a.engines
 	if d == nil {
@@ -285,7 +333,7 @@ func (a *app) processEngine(r jobResult) {
 		d.render(*r.engines, r.preferredEngine)
 		m, ok := r.engines.model(r.engines.Selected)
 		if ok && m.Installed {
-			writeText(a.engineLabel, "선택: " + m.Name)
+			writeText(a.engineLabel, "선택: "+m.Name)
 		} else {
 			writeText(a.engineLabel, "선택된 엔진 없음")
 		}
@@ -331,6 +379,9 @@ func engineWindowProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 					if m, ok := d.selectedModel(); ok {
 						a.engineBegin("select", m.ID)
 					}
+					return 0
+				case idEngineFolder:
+					a.chooseModelFolder()
 					return 0
 				case idEngineClose:
 					destroyWindow.Call(hwnd)

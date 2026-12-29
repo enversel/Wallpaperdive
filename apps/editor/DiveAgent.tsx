@@ -34,7 +34,7 @@ function clampPosition(p:WindowPosition,rect:{width:number;height:number}):Windo
 }
 type WindowDrag={pointer:number;x:number;y:number;start:WindowPosition;moving:boolean}
 const phase={connection:0,assets:1,animation:2,interaction:3,effects:4,export:5}
-type ActionTarget='image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'layerd-start'|'dday-plan'|'dday-start'|'dday-generate'|'dday-approve'|'dday-final'|'dday-attach'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'anchor-repair-start'|'anchor-repair-manual'|'anchor-repair-approve'|'anchor-repair-reject'|'anchor-finish-partial'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
+type ActionTarget='str-edit'|'str-joint-analyze'|'str-joint-approve'|'image-generate'|'image-approve'|'rig-analyze'|'rig-split'|'rig-build'|'rig-approve'|'anchor-start'|'layerd-start'|'dday-plan'|'dday-start'|'dday-generate'|'dday-approve'|'dday-final'|'dday-attach'|'sam-start'|'anchor-order'|'anchor-apply'|'anchor-finish'|'anchor-repair-start'|'anchor-repair-manual'|'anchor-repair-approve'|'anchor-repair-reject'|'anchor-finish-partial'|'sheet-start'|'sheet-generate'|'sheet-import'|'sheet-approve'|'sheet-analyze'|'sheet-prepare'|'sheet-review'|'export'|'agent-approve'|'agent-input'|'intervention-approve'
 const targetSelector=(id:ActionTarget)=>'[data-agent-target="'+id+'"]'
 function visible(el:Element|null):el is HTMLElement {
  return el instanceof HTMLElement&&el.isConnected&&!!el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden'
@@ -47,10 +47,8 @@ function sheetState(value:string){return state('.dive-workshop [data-agent-state
 // User imports, recovers or manually approves a sheet through the real
 // workbench. Exact observed downstream state is an equivalent completion,
 // only for those first three gates in the currently-open character workshop.
-const sheetPhases=['sheet-ready','sheet-preview','sheet-approved','sheet-plan','sheet-composite','sheet-reviewed']
 const anchorPhases=['anchor-cut','anchor-order-ready','anchor-occlusion','anchor-ready']
 function anchorReached(value:string){const i=anchorPhases.indexOf(value);return i>=0&&anchorPhases.slice(i).some(sheetState)}
-function sheetReached(value:string){const i=sheetPhases.indexOf(value);return i>=0&&sheetPhases.slice(i).some(sheetState)}
 function editorBusy(){return !!document.querySelector('.dive-workshop[data-agent-job="busy"],.assistant[data-agent-job="busy"]')}
 function enabled(el:HTMLElement|undefined){return !!el&&!el.matches(':disabled')}
 function wait(ms:number){return new Promise<void>(resolve=>setTimeout(resolve,ms))}
@@ -359,12 +357,6 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
   progress('running','승인 완료 · 다음 작업 준비')
  }
- async function autoClick(signal:AbortSignal,id:ActionTarget,done:()=>boolean,description:string){
-  const old=currentError(),el=await waitUntil(signal,()=>{const x=target(id);return enabled(x)?x:undefined})
-  guard.current?.();progress('running',description);gateOwned.current=true
-  try{el.click();await waitUntil(signal,done,180_000,()=>{guard.current?.();const e=currentError();if(e&&e!==old)throw Error(e);if(!workshop())throw Error('제작 작업실이 닫혔습니다.')})}
-  finally{gateOwned.current=false}
- }
  async function generate(step:Extract<AgentStep,{op:'generate_image'}>,signal:AbortSignal){
   const x=latest.current
   if(x.imageProvider==='manual'||!x.activeImageProvider?.ready||x.activeImageProvider.capabilities.generate!=='ready')throw Error('CLI 연결 탭에서 이미지 생성 제공자를 선택해 주세요.')
@@ -377,110 +369,19 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   await uiGate(signal,'image-generate','이미지 생성 요청 및 제공자·참조 전송 승인',()=>state('.assistant[data-agent-draft="ready"]'),'assistant')
   await uiGate(signal,'image-approve','생성 이미지 검토 및 등록 승인',()=>latest.current.data.current.layers.some(l=>!before.has(l.id)&&l.id===latest.current.selected),'assistant')
  }
- async function repairWorkflow(signal:AbortSignal){
-  let deadline=Date.now()+900_000,lastTarget:ActionTarget|undefined,lastText='',rejected=false
-  const observe=(e:MouseEvent)=>{
-   const el=e.target instanceof Element?e.target:null
-   if(!el?.closest('.dive-workshop'))return
-   if(el.closest('[data-agent-reject]')){rejected=true;return}
-   if(el.closest('[data-agent-target]'))try{guard.current?.()}catch{e.preventDefault();e.stopImmediatePropagation();rejected=true}
-  }
-  document.addEventListener('click',observe,true);gateOwned.current=true
-  try{
-   while(!anchorReached('anchor-ready')){
-    signal.throwIfAborted();guard.current?.();if(rejected||!workshop())throw Error('복원 작업실이 닫혔거나 계획을 다시 편집합니다. 승인한 결과는 보존됩니다.')
-    if(editorBusy()){
-     deadline=Date.now()+900_000;setHighlight(undefined);lastTarget=undefined
-     const progressText=document.querySelector('[data-agent-repair-progress]')?.textContent
-     progress('running',progressText||'숨은 영역 이미지 생성 및 복원 합성 중')
-     await wait(100);continue
-    }
-    if(queue.current.length){await drainCorrections(signal,{stage:'anchor-restore',description:'숨은 영역 이미지 복원 검수',error:currentError()});deadline=Date.now()+900_000}
-    const w=document.querySelector('.dive-workshop')!
-    const count=Number(w.getAttribute('data-agent-repair-count')||0),hasCandidate=w.getAttribute('data-agent-repair-pending')==='yes',batch=w.getAttribute('data-agent-repair-batch')==='active'
-    let id:ActionTarget|undefined,text:string
-    if(hasCandidate){id='anchor-repair-approve';text='복원 이미지 후보 검토 · 승인 또는 거절'}
-    else if(batch){id=undefined;text=document.querySelector('[data-agent-repair-progress]')?.textContent||'승인한 복원 파트 순회 중'}
-    else if(count>0){id=enabled(target('anchor-repair-start'))?'anchor-repair-start':'anchor-repair-manual';text='미복원·부분복원 '+count+'개 · 실제 이미지 복원 요청 또는 수동 PNG 합성 승인 대기'}
-    else{id='anchor-finish';text='필요한 숨은 영역만 AI 또는 파일로 복원한 뒤 검수 완료 승인'}
-    if(currentError()&&id!=='anchor-finish')text='막힘 · '+currentError()+' · 복원 수정 또는 다시 승인 대기'
-    if(id!==lastTarget||text!==lastText){
-     if(id){const el=target(id);el?.scrollIntoView({block:'center',inline:'nearest'});setHighlight(id);setOpen(false);append({role:'agent',text})}
-     else setHighlight(undefined)
-     lastTarget=id;lastText=text;deadline=Date.now()+900_000
-    }
-    progress(id?'waiting':'running',text)
-    if(Date.now()>=deadline)throw Error('복원 승인 대기 시간이 만료되었습니다. 이미 승인한 복원은 보존됩니다.')
-    await wait(100)
-   }
-  }finally{gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
-  progress('running','복원 검수 완료 · 다음 작업 준비')
- }
- async function ddayWorkflow(signal:AbortSignal){
-  let deadline=Date.now()+900_000,last='',rejected=false
-  const observe=(e:MouseEvent)=>{
-   if(!(e.target instanceof Element)||!e.target.closest('.dive-workshop[data-agent-dday]'))return
-   try{guard.current?.()}catch{e.preventDefault();e.stopImmediatePropagation();rejected=true}
-  }
-  document.addEventListener('click',observe,true);gateOwned.current=true
-  try{
-   while(state('.dive-workshop[data-agent-dday="on"]')){
-    signal.throwIfAborted();guard.current?.();if(rejected)throw Error('DDAY 작업을 중단했습니다. 승인된 PSD는 유지됩니다.')
-    if(editorBusy()){deadline=Date.now()+900_000;setHighlight(undefined);progress('running','DDAY · 현재 레이어 처리 중');await wait(100);continue}
-    if(queue.current.length){await drainCorrections(signal,{stage:'dday-review',description:'DDAY 실제 레이어 검수',error:currentError()});deadline=Date.now()+900_000}
-    const w=document.querySelector('.dive-workshop[data-agent-dday="on"]')!,phase=w.getAttribute('data-agent-dday-phase'),candidate=w.getAttribute('data-agent-dday-candidate')==='yes'
-    const parallel=w.getAttribute('data-agent-dday-parallel')==='on',samday=w.getAttribute('data-agent-samday')==='on'
-    const id:ActionTarget=parallel?(phase==='review'?'dday-approve':phase==='done'?'dday-attach':'dday-plan'):phase==='start'?'dday-plan':phase==='plan'?'dday-start':phase==='done'?'dday-attach':candidate?'dday-approve':target('dday-final')?'dday-final':'dday-generate'
-    const description=w.getAttribute('data-agent-ueco')==='on'?(phase==='done'?'UECO 완성 PSD 승인·첨부':'UECO · 사용자가 올가미와 가림 브러시를 지정하고 복원을 승인할 차례'):parallel?(phase==='review'?'병렬 DDAY 최종 파츠 검수 · 승인 또는 지정 파츠 재복원':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':'병렬 DDAY 일괄 분절·복원 시작 승인'):phase==='start'?'DDAY 움직임·가림 기준 의미 파츠 순서 분석 승인':phase==='plan'?'레이어 순서 검토 · PSD 시작':phase==='done'?'완성 PSD 위치 고정 검수 · 리깅 첨부':candidate?'ImageGen 후보와 남은 픽셀을 직접 검수 · 승인 또는 거절':id==='dday-final'?'마지막 남은 레이어 검수 승인':samday?'다음 순차 단계 승인 · SAM 분절 또는 ImageGen 복원':'다음 한 레이어 ImageGen 요청 승인'
-    if(id!==last){last=id;deadline=Date.now()+900_000;append({role:'agent',text:description});setOpen(false)}
-    if(target(id))setHighlight(id)
-    progress('waiting',currentError()?'막힘 · '+currentError()+' · 후보/계획 직접 수정 또는 다시 요청':description)
-    if(Date.now()>=deadline)throw Error('DDAY 사용자 승인 대기 만료. PSD 작업은 보존됩니다.')
-    await wait(100)
-   }
-   if(!workshop()||!target('rig-build'))throw Error('DDAY 작업실이 닫혔습니다. 기존 PSD 작업은 보존됩니다.')
-  }finally{if(signal.aborted)window.dispatchEvent(new Event('dive-agent-cancel-dday'));gateOwned.current=false;document.removeEventListener('click',observe,true);setHighlight(undefined)}
- }
  async function rig(step:Extract<AgentStep,{op:'rig_character'}>,signal:AbortSignal){
-  step={...step,method:'eco'} // UECO is this branch's only PSD creation workflow.
   const l=getLayer(step.layer),x=latest.current,a=x.data.current.assets.find(v=>v.id===l.assetId)
-  if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요. 기존 리깅은 자동으로 교체하지 않습니다.')
-  if(!x.activeProvider?.ready||x.activeProvider.capabilities.imageInput!=='ready')throw Error('이미지 분석을 지원하는 대화 제공자가 필요합니다.')
-  if(step.method==='restored_sheet'&&!restoredSheet)throw Error('이 작업실에는 독립 복원 시트 기능이 없습니다.')
-  if(step.method==='layerd'||step.method==='dday'||step.method==='eco'||step.method==='samday'){
-   const codex=x.providerInfo?.providers.find(p=>p.id==='codex'),image=x.providerInfo?.imageProviders.find(p=>p.id==='codex')
-   if(x.provider!=='codex'||!codex?.ready||codex.capabilities.imageInput!=='ready'||!image?.ready||image.capabilities.referenceImageEdit!=='ready')throw Error('Codex CLI 로그인 및 이미지 편집 기능을 확인해 주세요. UECO는 사용자가 원본 올가미를 직접 지정합니다.')
-  }
-  const canGenerateSheet=x.imageProvider!=='manual'&&!!x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'
+  if(!a||a.category!=='캐릭터'||l.rig||l.frames!==1||l.boneRig||x.data.current.layers.some(v=>v.rig?.parent===l.id))throw Error('리깅하지 않은 캐릭터 레이어를 선택해 주세요.')
+  if(!x.activeProvider?.ready||x.activeProvider.capabilities.imageInput!=='ready')throw Error('이미지 분석을 지원하는 CLI 연결이 필요합니다.')
   await navigate(2,signal,l.id)
-  latest.current.setDiveIntent({layerId:l.id,brief:step.brief,method:step.method})
+  latest.current.setDiveIntent({layerId:l.id,brief:step.brief,method:'str'})
   await waitUntil(signal,workshop)
-  if(step.method==='dday'||step.method==='eco'||step.method==='samday'){
-   await ddayWorkflow(signal)
-  }else if(step.method==='restored_sheet'){
-   await autoClick(signal,'sheet-start',()=>sheetState('sheet-ready'),'복원 파트 시트 제작 시작')
-   if(!sheetReached('sheet-preview'))await uiGate(signal,canGenerateSheet?'sheet-generate':'sheet-import',canGenerateSheet?'복원 파트 시트 이미지 생성 승인 또는 기존 PNG 가져오기':'기존 투명 파트 PNG 가져오기 · 파일 선택',()=>sheetReached('sheet-preview'),'workshop',true)
-   if(!sheetReached('sheet-approved'))await uiGate(signal,'sheet-approve','투명 파트 시트 검수 및 승인 (불투명하면 먼저 배경을 제거해 주세요)',()=>sheetReached('sheet-approved'),'workshop',true)
-   if(!sheetReached('sheet-plan'))await uiGate(signal,'sheet-analyze','원본과 시트를 선택한 비전 모델에 전송 승인',()=>sheetReached('sheet-plan'),'workshop',true)
-   await uiGate(signal,'sheet-prepare','파트 위치·가림·관절 계획 합성 승인',()=>sheetState('sheet-composite')||!!target('rig-build'),'workshop')
-   await uiGate(signal,'sheet-review','원본과 실제 합성 결과 AI 비교 검수 승인',()=>sheetState('sheet-reviewed'),'workshop')
-  }else if(step.method==='anchored'||step.method==='sam'||step.method==='layerd'){
-   await autoClick(signal,step.method==='layerd'?'layerd-start':step.method==='sam'?'sam-start':'anchor-start',()=>state(step.method==='sam'?'.dive-workshop[data-agent-sam-mode="on"]':'.dive-workshop[data-agent-anchor-mode="on"]'),'원본 위치 고정 방식 선택')
-   if(!anchorReached('anchor-cut')){
-    await uiGate(signal,'rig-analyze','보이는 원본 파트 분절 분석 승인',()=>rigState('analyzed')||anchorReached('anchor-cut'),'workshop',true)
-    if(!anchorReached('anchor-cut'))await uiGate(signal,'rig-split','원본 위치 고정 분절 검수 승인',()=>anchorReached('anchor-cut'),'workshop',true)
-   }
-   while(!anchorReached('anchor-occlusion')){
-    if(!anchorReached('anchor-order-ready'))await uiGate(signal,'anchor-order',step.method==='sam'?(state('.dive-workshop[data-agent-engine-kind="see-through"]')?'See-through 마스크·깊이 검수 및 가림·관절 분석 승인':'실제 SAM 마스크 검수 및 가림·관절 분석 승인'):'고정 분절 기준 가림·관절 분석 승인',()=>anchorReached('anchor-order-ready'),'workshop',true)
-    if(!anchorReached('anchor-occlusion'))await uiGate(signal,'anchor-apply','가림 순서와 숨은 영역 마스크 승인',()=>anchorReached('anchor-occlusion'),'workshop',true)
-   }
-   if(!anchorReached('anchor-ready'))await repairWorkflow(signal)
-  }else{
-   await uiGate(signal,'rig-analyze','캐릭터 비전 분석 및 전송 승인',()=>rigState('analyzed'),'workshop')
-   await uiGate(signal,'rig-split','분절 윤곽·가림 계획 검토 및 승인',()=>rigState('draft'),'workshop')
-  }
-  if(step.method==='restored_sheet'||step.method==='anchored'||step.method==='sam'||step.method==='layerd'||step.method==='dday'||step.method==='eco'||step.method==='samday')await uiGate(signal,'rig-build','합성 결과 검수 및 OpenBone 리깅 승인',()=>rigState('rig')||!!target('rig-approve'),'workshop')
-  else await autoClick(signal,'rig-build',()=>rigState('rig')||!!target('rig-approve'),'OpenBone 뼈대 및 움직임 프리뷰 생성 중')
+  await uiGate(signal,'rig-analyze','설치된 See-through 모델과 옵션 확인 · 사용자 시작 승인',()=>state('.dive-workshop[data-agent-ueco="on"]')||state('.dive-workshop[data-agent-str="review"]'),'workshop',true)
+  await uiGate(signal,'str-edit','원본 위 레이어·가림 편집 후 이대로 진행',()=>state('.dive-workshop[data-agent-str="review"]'),'workshop',true)
+  await uiGate(signal,'rig-split','조립본 검수 후 리깅 시작',()=>rigState('draft'),'workshop',true)
+  await uiGate(signal,'str-joint-analyze','CLI 관절·부모 분석 승인',()=>!!target('str-joint-approve'),'workshop',true)
+  await uiGate(signal,'str-joint-approve','관절 계획 확인·승인',()=>enabled(target('rig-build')),'workshop',true)
+  await uiGate(signal,'rig-build','OpenBone 리깅 생성 승인',()=>rigState('rig'),'workshop',true)
   const oldIds=new Set(latest.current.data.current.layers.map(v=>v.id))
   await uiGate(signal,'rig-approve','리깅 프리뷰 검토 및 프로젝트 등록 승인',()=>!workshop()&&latest.current.data.current.layers.some(v=>!oldIds.has(v.id)&&v.boneRig&&v.id===latest.current.selected),'workshop')
  }

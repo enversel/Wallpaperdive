@@ -24,6 +24,9 @@ with tempfile.TemporaryDirectory() as directory:
    layer[1:7,2:6]=[120,40,200,255];depth[1:7,2:6]=160
   elif tag=="objects":
    layer[3:5,2:6]=[120,40,200,255];depth[3:5,2:6]=25
+  elif tag=="back hair":
+   # Only exists beneath the topwear, never owns a source pixel.
+   layer[2:3,2:6]=[20,30,40,255];depth[2:3,2:6]=230
   # Even if the model hallucinates outside original alpha, it cannot own that pixel.
   layer[0,2]=[120,40,200,255] if tag=="topwear" else [0,0,0,0]
   Image.fromarray(layer).save(gen/(tag+".png"))
@@ -33,9 +36,18 @@ with tempfile.TemporaryDirectory() as directory:
  parts={r["id"]:i+1 for i,r in enumerate(result["parts"])}
  assert result["width"]==4 and result["height"]==8
  assert labels[0,0]==0 and labels[2,0]==parts["st_topwear"] and labels[3,3]==parts["st_objects"]
- assert result["overlapPixels"]==8
+ assert result["overlapPixels"]==12
  assert np.all(labels[7,:]==0)
  print("See-through inverse square padding, alpha clipping, depth overlap and residual preservation PASS")
+ restored=worker.project_restored(p/"source.png",gen,p/"restored")
+ assert [part["id"] for part in restored["parts"]]==["st_objects","st_topwear","st_back_hair"]
+ assert "st_back_hair" not in parts
+ hair=np.asarray(Image.open(p/"restored"/"st_back_hair.png"))
+ assert tuple(hair[2,0])==(20,30,40,255)
+ topwear=np.asarray(Image.open(p/"restored"/"st_topwear.png"))
+ assert tuple(topwear[0,0])==(120,40,200,255) and original[0,0,3]==0
+ assert np.asarray(Image.open(p/"restored"/"st_back_hair_depth.png"))[2,0]==230
+ print("STR full restored RGBA retains wholly occluded and outside-source candidates in native coordinates PASS")
 
 # Exercise the real adapter without pretending a mocked GPU ran. The upstream
 # cache calls its encoder once per batch and stores the exact original tags.
@@ -99,3 +111,32 @@ p=MockLayerDiff()
 assert p("body")=={"tag":"body"} and calls[-2:]==["body","empty_cache"]
 assert p("head")=={"tag":"head"} and calls[-2:]==["head","empty_cache"]
 print("Windows resident NF4 mode and between-pass allocator cleanup PASS")
+
+# The BF16 path uses the same local checkpoints and group offload hooks,
+# while avoiding transient fp32 allocations.
+loads, moves, offloads, caches = [], [], [], []
+class Component:
+ def to(self, **kwargs): moves.append(kwargs)
+class Loader:
+ @classmethod
+ def from_pretrained(cls, repo, **kwargs):
+  loads.append((repo,kwargs)); return Component()
+class Pipe(Component):
+ @classmethod
+ def from_pretrained(cls,repo,**kwargs):
+  loads.append((repo,kwargs))
+  return cls()
+ def __init__(self):
+  self.vae=self.trans_vae=self.unet=self.text_encoder=self.text_encoder_2=Component()
+ def enable_group_offload(self,device,**kwargs): offloads.append((device,kwargs))
+ def cache_tag_embeds(self): caches.append(True)
+module=SimpleNamespace(TransparentVAE=Loader,UNetFrameConditionModel=Loader,
+  KDiffusionStableDiffusionXLPipeline=Pipe,MarigoldDepthPipeline=Pipe)
+args=SimpleNamespace(repo_id_layerdiff="/local/layerdiff",repo_id_depth="/local/marigold",group_offload=True)
+torch_bf16=SimpleNamespace(bfloat16="bf16")
+worker.build_bf16_layerdiff(module,args,torch_bf16)
+worker.build_bf16_marigold(module,args,torch_bf16)
+assert len(loads)==5 and all(k["torch_dtype"]=="bf16" and k["local_files_only"] and k["low_cpu_mem_usage"] for _,k in loads)
+assert all(k["device"]=="cuda" and k["dtype"]=="bf16" for k in moves)
+assert offloads==[("cuda",{"num_blocks_per_group":1})]*2 and caches==[True,True]
+print("BF16 checkpoint dtype, offline local load, group_offload hook and cache configuration PASS")

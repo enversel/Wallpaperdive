@@ -1,5 +1,7 @@
 import {semanticPlan,type SemanticPlan,type SemanticPart,type RasterOwnership} from './decomposition.ts'
 export const SEE_THROUGH_ID='see-through-v3-nf4'
+export const SEE_THROUGH_BF16_ID='see-through-v3-bf16'
+export const isSeeThroughEngineId=(id:string):id is typeof SEE_THROUGH_ID|typeof SEE_THROUGH_BF16_ID=>id===SEE_THROUGH_ID||id===SEE_THROUGH_BF16_ID
 /** The original See-through masks form immutable ownership zones. For a
  * user-selected zone allow only NEW SAM parts, preserve all old entries.
  * Remaining pixels in that zone stay in their existing owner (or residual). */

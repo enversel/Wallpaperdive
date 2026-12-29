@@ -74,7 +74,7 @@ try {
     }
     await page.locator('.library input').setInputFiles('samples/sky.png')
     await page.waitForFunction(() => document.querySelectorAll('.layer').length === 6)
-    assert.equal(await page.locator('.assets button').count(), 5)
+    assert.equal(await page.locator('.assets .asset-add').count(), 5)
     await page.getByLabel('레이어 이름').fill('private layer label')
     await click('애니메이션')
     await click('시작')
@@ -239,7 +239,7 @@ try {
     await page.locator('.modal').getByRole('button',{name:'닫기',exact:true}).last().click()
     await page.getByText('usable.png',{exact:false}).first().waitFor()
     console.log('Folder preflight, partial compatibility, safe properties and library-only import OK')
-    await page.locator('.assets button').filter({hasText:'usable.png'}).click()
+    await page.locator('.assets .asset-add').filter({hasText:'usable.png'}).click()
     await page.getByLabel('에셋 분류').selectOption('캐릭터')
     await click('단색 배경 제거')
     await click('배경 제거 미리보기')

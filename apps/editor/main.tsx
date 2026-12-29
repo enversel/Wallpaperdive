@@ -25,6 +25,7 @@ import {
   Settings2,
   Sparkles,
   Terminal,
+  Trash2,
   Undo2,
   Upload,
   WandSparkles,
@@ -33,6 +34,7 @@ import {
   HardDrive,
 } from 'lucide-react'
 import { categories, type Category, type Project } from '../../packages/schema'
+import { assetUsage } from '../../packages/library'
 import { useStudio, tabs, api, locationOf, type Studio, type RecordItem } from './studio'
 import { Icon, download } from './controls'
 import { Stage } from './Stage'
@@ -41,10 +43,11 @@ import { Assistant } from './Assistant'
 import { DiveAgent } from './DiveAgent'
 import './styles.css'
 import { Analyze } from './Analyze'
+type SavedProject = { id: string; title: string; revision: number }
 type State = {
   project: Project
   history: RecordItem[]
-  projects: { id: string; title: string }[]
+  projects: SavedProject[]
 }
 const phases = [Terminal, Images, Film, MousePointerClick, WandSparkles, Settings2]
 function LayersPanel({ s }: { s: Studio }) {
@@ -146,22 +149,41 @@ function LayersPanel({ s }: { s: Studio }) {
         </button>
         <div className="assets">
           {p.assets.map((a) => (
-            <button key={a.id} title={a.name + ' · 레이어에 추가'} onClick={() => s.add(a)}>
-              <span className="thumb">
-                <img src={locationOf(p, a.id)} />
-              </span>
-              <span>
-                {a.category && <small>{a.category} · </small>}
-                {a.name}
-              </span>
-            </button>
+            <div className="asset-card" key={a.id}>
+              <button className="asset-add" title={a.name + ' · 레이어에 추가'} onClick={() => s.add(a)}>
+                <span className="thumb">
+                  <img src={locationOf(p, a.id)} />
+                </span>
+                <span>
+                  {a.category && <small>{a.category} · </small>}
+                  {a.name}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="delete-item"
+                aria-label={a.name + ' 에셋 삭제'}
+                title={assetUsage(p, a.id).length ? '사용 중 · 연결된 레이어/에셋을 먼저 정리하세요' : '에셋 삭제'}
+                onClick={() => {
+                  if (assetUsage(s.data.current, a.id).length) {
+                    // Surface the dependency instead of deleting a live asset.
+                    s.removeAsset(a.id).catch(s.report)
+                    return
+                  }
+                  if (confirm('"' + a.name + '" 에셋을 라이브러리에서 삭제할까요? 실행 취소와 이전 버전을 위해 파일은 보존됩니다.'))
+                    s.removeAsset(a.id).catch(s.report)
+                }}
+              >
+                <Trash2 />
+              </button>
+            </div>
           ))}
         </div>
       </div>
     </aside>
   )
 }
-function StudioApp({ state, open }: { state: State; open: (id: string) => Promise<void> }) {
+function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOnEmpty?: boolean) => Promise<void> }) {
   const s = useStudio(state.project, state.history)
   const { p, tab, setTab } = s
   const [menu, toggle] = useState(false),
@@ -169,6 +191,8 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
     [left, L] = useState(true),
     [right, R] = useState(true)
   const [projects, list] = useState(state.projects)
+  const [deleting, setDeleting] = useState<string>()
+  const deletion = useRef(false)
   const [widths, width] = useState([0, 0])
   // A repair/AI request from any tab must be visible even if the right panel was closed.
   useEffect(() => { if (s.ai) R(true) }, [s.ai])
@@ -196,9 +220,30 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
     if (path === 'backup') download(r, 'project.wallpaperdive')
     else await open(r.id)
   }
+  async function deleteProject(d: SavedProject) {
+    if (deletion.current || !confirm('"' + d.title + '" 저장된 프로젝트를 삭제할까요? 데이터 폴더의 휴지통에 보관됩니다.')) return
+    deletion.current = true
+    setDeleting(d.id)
+    try {
+      const current = await s.flush()
+      const { projects: remaining }: { projects: SavedProject[] } = await api('delete-project', {
+        id: d.id,
+        revision: d.id === current.id ? current.revision : d.revision,
+        confirmed: true,
+      })
+      list(remaining)
+      if (d.id === current.id) {
+        await open(remaining[0]?.id, false)
+        toggle(false)
+      }
+    } finally {
+      deletion.current = false
+      setDeleting(undefined)
+    }
+  }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if(document.querySelector('.workshop'))return
+      if(deletion.current || document.querySelector('.workshop'))return
       if (e.ctrlKey && e.key.toLowerCase() === 's') {
         e.preventDefault()
         s.flush().catch(s.report)
@@ -213,7 +258,7 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
         e.preventDefault()
         s.play((v) => !v)
       }
-      if (e.key === 'Escape') toggle(false)
+      if (e.key === 'Escape' && !deletion.current) toggle(false)
     }
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
@@ -351,8 +396,8 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
         <Icon i={PanelRight} title="속성 패널" click={() => R(!right)} />
       </footer>
       {menu && (
-        <div className="shade" onMouseDown={() => toggle(false)}>
-          <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="shade" onMouseDown={() => !deletion.current && toggle(false)}>
+          <div className="modal" inert={!!deleting} aria-busy={!!deleting} onMouseDown={(e) => e.stopPropagation()}>
             <h3>
               <FolderOpen />
               프로젝트
@@ -383,19 +428,28 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
             </div>
             <h4>저장된 프로젝트</h4>
             {projects.map((d) => (
-              <button
-                className="wide"
-                key={d.id}
-                onClick={() =>
-                  s
-                    .flush()
-                    .then(() => open(d.id))
-                    .then(() => toggle(false))
-                    .catch(s.report)
-                }
-              >
-                {d.title} {p.id === d.id && <Check />}
-              </button>
+              <div className="saved-project-row" key={d.id}>
+                <button
+                  className="wide"
+                  title={d.title}
+                  onClick={() =>
+                    s
+                      .flush()
+                      .then(() => open(d.id))
+                      .then(() => toggle(false))
+                      .catch(s.report)
+                  }
+                >
+                  <span>{d.title}</span> {p.id === d.id && <Check />}
+                </button>
+                <button
+                  type="button"
+                  className="delete-item"
+                  aria-label={d.title + ' 프로젝트 삭제'}
+                  title="프로젝트 삭제"
+                  onClick={() => deleteProject(d).catch(s.report)}
+                ><Trash2 /></button>
+              </div>
             ))}
             <h4>복원 및 백업</h4>
             <div className="chips">
@@ -443,7 +497,7 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
           </div>
         </div>
       )}
-      <DiveAgent s={s} showRight={()=>R(true)} restoredSheet={true}/>
+      <DiveAgent s={s} showRight={()=>R(true)} restoredSheet={false}/>
       {s.error && (
         <button className="error" onClick={() => s.setError('')}>
           {s.error}
@@ -456,11 +510,11 @@ function StudioApp({ state, open }: { state: State; open: (id: string) => Promis
 function App() {
   const [state, show] = useState<State>(),
     [error, fail] = useState('')
-  async function open(id?: string) {
+  async function open(id?: string, sampleOnEmpty = true) {
     const { projects } = await api('list')
     const selected =
-      id || projects[0]?.id || (await api('create', { title: '노을빛 해안선', sample: true })).id
-    show({ ...(await api('open', { id: selected })), projects })
+      id || projects[0]?.id || (await api('create', { title: sampleOnEmpty ? '노을빛 해안선' : '새 프로젝트', sample: sampleOnEmpty })).id
+    show({ ...(await api('open', { id: selected })), projects: projects.length ? projects : (await api('list')).projects })
   }
   useEffect(() => {
     open().catch((e) => fail(e.message))
