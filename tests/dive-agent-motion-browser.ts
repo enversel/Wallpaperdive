@@ -8,10 +8,22 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {once} from 'node:events'
 import {facialBrowserFixture} from './facial-browser-fixture'
+import sharp from 'sharp'
+import {createHash} from 'node:crypto'
+import {addMotionVariant} from '../apps/server/motion-variants'
+import {OpenBoneInstance,seekAnimation} from '@openbone/runtime'
 import {validateRigDocument} from '../packages/openbone-contract'
 const dir=mkdtempSync(join(tmpdir(),'Dive motion fixture ')),port=process.env.WD_DIVE_MOTION_PORT||'47897',origin='http://127.0.0.1:'+port,home=join(dir,'data')
 mkdirSync(home)
 const fixture=await facialBrowserFixture(),file=join(dir,'fixture.wallpaperdive')
+// Simulate a user who already approved a successful closed-lash ImageGen.
+const fr=fixture.project.layers[0].boneRig!,fd=validateRigDocument(fr.document,fr.assetIds),lashIndex=fr.parts.findIndex(p=>p.name==='eyelash'),lashSlot='slot_part_'+lashIndex,lb=fr.parts[lashIndex].box
+const closed=await sharp(Buffer.from('<svg width="'+lb.width+'" height="'+lb.height+'" xmlns="http://www.w3.org/2000/svg"><path d="M1 11 Q14 17 27 11 M49 11 Q62 17 75 11" stroke="#302030" stroke-width="3" fill="none"/></svg>')).png().toBuffer()
+const closedId=createHash('sha256').update(closed).digest('hex')+'.png'
+fixture.files[closedId]=closed.toString('base64')
+fixture.project.assets.push({id:closedId,name:'closed lash.png',source:'fixture closed lash',width:lb.width,height:lb.height,bytes:closed.length,alpha:true,transparent:true})
+fr.document=addMotionVariant(fd,lashSlot,'closed_lash',{id:closedId,width:lb.width,height:lb.height}) as unknown as Record<string,unknown>
+fr.assetIds.push(closedId)
 writeFileSync(file,JSON.stringify(fixture))
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/(KEY|TOKEN|SECRET|PASSWORD|^PATH$)/i.test(k)))
 const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...env,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:home},stdio:['ignore','pipe','inherit']})
@@ -28,7 +40,7 @@ try{
   const page=await browser.newPage({viewport:{width:1440,height:900}}),errors:string[]=[]
   page.on('pageerror',e=>errors.push(e.message));page.on('dialog',d=>d.accept());page.setDefaultTimeout(15000)
   const caps={text:'ready',imageInput:'ready',structuredOutput:'ready',nativeImageGenerate:'unavailable',referenceImageEdit:'unavailable',cancellation:'ready',modelCatalog:'ready',effortOptions:'ready'}
-  await page.route(origin+'/detect',r=>r.fulfill({json:{providers:['claude','codex'].map(id=>({id,found:true,ready:true,authentication:'authenticated',status:'fixture',models:[{model:id+'-fixture',isDefault:true,defaultReasoningEffort:'standard',supportedReasoningEfforts:[{reasoningEffort:'standard'}]}],capabilities:caps})),imageProviders:[{id:'manual',ready:true,status:'fixture',resolutions:[],capabilities:{generate:'unavailable',referenceImageEdit:'unavailable',transparentOutput:'unknown'}}],ready:true,subscription:false,status:'fixture',diagnostic:'',feature:false,skill:false}}))
+  await page.route(origin+'/detect',r=>r.fulfill({json:{providers:['claude','codex'].map(id=>({id,found:true,ready:true,authentication:'authenticated',status:'fixture',models:[{model:id+'-fixture',isDefault:true,defaultReasoningEffort:'standard',supportedReasoningEfforts:[{reasoningEffort:'standard'}]}],capabilities:caps})),imageProviders:[{id:'manual',ready:true,status:'fixture',resolutions:[],capabilities:{generate:'unavailable',referenceImageEdit:'unavailable',transparentOutput:'unknown'}},{id:'codex',ready:true,status:'fixture',resolutions:[],capabilities:{generate:'ready',referenceImageEdit:'ready',transparentOutput:'ready'}}],ready:true,subscription:false,status:'fixture',diagnostic:'',feature:false,skill:false}}))
   await page.goto(origin)
   await page.locator('header button.project').click()
   await page.locator('input[type=file][accept=".wallpaperdive"]').setInputFiles(file)
@@ -74,6 +86,31 @@ try{
   assert.deepEqual(next.animations.filter(a=>a.id!==clip.id),d.animations.filter(a=>a.id!==clip.id))
   target='missing_clip';await send();await agent.getByText(/요청한 기존 애니메이션 ID를 찾을 수 없습니다/).first().waitFor()
   assert.equal(requests.length,2);assert.deepEqual((await read()).boneRig.document,next);assert.deepEqual(errors,[])
-  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip.')
+  // Real /dive/agent-plan AND /dive/rig-edit, not intercepted proposals.
+  await page.unroute(origin+'/dive/agent-plan');await page.unroute(origin+'/dive/rig-edit')
+  let generic=0;await page.route(origin+'/generate',r=>{generic++;return r.abort()})
+  const actualRequests:any[]=[];await page.route(origin+'/dive/rig-edit',r=>{actualRequests.push(r.request().postDataJSON());return r.continue()})
+  const phrase='Idle을 유지하며 3초마다 눈 깜빡이기'
+  // Select a mock-ready image provider to prove an existing texture is reused
+  // even when hybrid is allowed. Actual provider subprocess is not installed.
+  await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
+  const imageSelect=page.getByLabel('이미지 제공자',{exact:true})
+  await imageSelect.selectOption('codex')
+  await agent.getByLabel('모션 ImageGen 혼합').check()
+  await agent.getByLabel('Dive 요청',{exact:true}).fill(phrase);await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await gate.getByText(/기존 Idle 애니메이션 수정 요청/).waitFor()
+  assert.equal(generic,0);assert.equal(actualRequests.length,0)
+  await approve.click();await gate.getByAltText('수정 포즈').waitFor()
+  assert.equal(actualRequests.length,1);assert.equal(actualRequests[0].hybrid.provider,'codex');assert.equal(actualRequests[0].prompt,phrase)
+  assert.deepEqual((await read()).boneRig.document,next)
+  await approve.click();await gate.waitFor({state:'hidden'})
+  let actual=next
+  for(let i=0;i<60;i++){actual=validateRigDocument((await read()).boneRig.document,rig.assetIds);if(actual.skeleton.slots.some(s=>s.id.startsWith('wd_eye_mask_')))break;await page.waitForTimeout(100)}
+  assert(actual.skeleton.slots.some(s=>s.id.startsWith('wd_eye_mask_')));assert.deepEqual(actual.images,next.images)
+  assert.deepEqual(actual.animations.filter(a=>a.id!==clip.id),next.animations.filter(a=>a.id!==clip.id))
+  const inst=new OpenBoneInstance(actual);const anim=actual.animations.find(a=>a.id===clip.id)!
+  try{for(const time of [0,1.5,2,4.5,5.9]){seekAnimation(inst.skeleton,anim,time);const isClosed=time===1.5||time===4.5;assert.equal(inst.skeleton.slotById_(lashSlot)!.attachmentName==='closed_lash',isClosed)}}finally{inst.dispose()}
+  assert.equal(generic,0);assert.deepEqual(errors,[])
+  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
