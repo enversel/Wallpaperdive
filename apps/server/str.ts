@@ -13,7 +13,7 @@ import {isSeeThroughEngineId} from '../../packages/see-through.ts'
 import {writeLayeredPsd} from './psd.ts'
 import {bytes,local,atomic,read,check,Problem} from './storage.ts'
 import {logEvent} from './diagnostics.ts'
-import {changedMask,readRepair,mergeRepair,generateStrRepair} from './str-repair.ts'
+import {changedMask,readRepair,mergeRepair,generateStrRepair,applyWholeVisible} from './str-repair.ts'
 import {request} from './providers.ts'
 import type {RigEvidenceLayer} from './rig-evidence.ts'
 
@@ -22,11 +22,11 @@ const id64=z.string().regex(/^[a-f0-9]{64}$/)
 const layerId=z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
 const startSchema=ref.extend({engineId:z.string().refine(isSeeThroughEngineId),resolution:z.union([z.literal(1024),z.literal(1280)]).default(1280),groupOffload:z.boolean().default(false),brief:z.string().trim().max(4000).default(''),confirmed:z.literal(true)})
 const reviewSchema=ref.extend({document:wpdlSchema})
-const exportSchema=ref.extend({job:id64,review:id64,confirmed:z.literal(true),allowMissing:z.boolean().default(false),allowExcluded:z.boolean().default(false),allowIncomplete:z.boolean().default(false)})
+const exportSchema=ref.extend({job:id64,review:id64,confirmed:z.literal(true),allowMissing:z.boolean().default(false),allowExcluded:z.boolean().default(false),allowIncomplete:z.boolean().default(false),allowWhole:z.boolean().default(false)})
 const metaSchema=z.strictObject({document:wpdlSchema,candidates:z.array(layerId).min(1),engineId:z.string(),resolution:z.number(),groupOffload:z.boolean()})
 const resultSchema=z.strictObject({document:wpdlSchema,parts:z.array(layerId).min(1),usable:z.array(layerId).optional(),missing:z.int().nonnegative(),empty:z.array(z.string()),unfinished:z.array(z.string())})
 type Meta=z.infer<typeof metaSchema>
-export type StrRow={id:string,name:string,role:string,visible:number,hidden:number,missing:number,excluded:number,weak:number,candidate:boolean,candidateId?:string,changed:boolean,repaired:boolean,width:number,height:number}
+export type StrRow={id:string,name:string,role:string,visible:number,hidden:number,missing:number,excluded:number,weak:number,candidate:boolean,candidateId?:string,changed:boolean,repaired:boolean,whole:boolean,regenerated:number,sourceFallback:number,width:number,height:number}
 export type StrReview={job:string,review:string,rows:StrRow[],unassigned:number,foreground:number,empty:string[],unfinished:string[],missing:number,excluded:number,partial:number,ready:boolean}
 const err=(s:string):never=>{throw new Problem('STR · '+s)}
 const dir=(job:string)=>'str-'+id64.parse(job)
@@ -98,10 +98,12 @@ async function candidate(p:Project,j:string,m:Meta,part:UMask){
  return sharp(file,{limitInputPixels:12_000_000}).extract({left:b.x,top:b.y,width:b.width,height:b.height}).ensureAlpha().raw().toBuffer()
 }
 async function build(p:Project,a:Asset,d:Wpdl,m:Meta,includeCandidatePreview=false){
- const source=await src(p,a),plan=makeUecoPlan({...d,excludeUnassigned:true},source,null),baseline=includeCandidatePreview?makeUecoPlan(m.document,source,null):undefined,parts:DecomposedPart[]=[],candidateParts:DecomposedPart[]=[],rows:StrRow[]=[]
+ const source=await src(p,a),plan=makeUecoPlan({...d,excludeUnassigned:true},source,null),baseline=includeCandidatePreview?makeUecoPlan(m.document,source,null):undefined,parts:DecomposedPart[]=[],candidateParts:DecomposedPart[]=[],previousParts:DecomposedPart[]=[],rows:StrRow[]=[]
  let missing=0,partial=0
  for(const [i,x] of plan.parts.entries()){
-  const raw=await candidate(p,d.strJob!,m,x),patch=await readRepair(p,d.strJob!,a,x),c=mergeRepair(raw,patch,x),r=uecoRaster(source,a.width,x,plan.parts.length-i,c?{rgba:c,box:x.box}:undefined)
+  const raw=await candidate(p,d.strJob!,m,x),patch=await readRepair(p,d.strJob!,a,x),prior=mergeRepair(raw,patch,x),whole=await readRepair(p,d.strJob!,a,x,true),c=whole??prior,r=uecoRaster(source,a.width,x,plan.parts.length-i,c?{rgba:c,box:x.box}:undefined)
+  const coverage=whole?applyWholeVisible(x,r.part.rgba,whole):{replaced:0,fallback:0}
+  if(whole&&includeCandidatePreview)previousParts.push(uecoRaster(source,a.width,x,plan.parts.length-i,prior?{rgba:prior,box:x.box}:undefined).part)
   let weak=0
   if(c)for(let k=0;k<x.hidden.length;k++)if(x.hidden[k]&&!x.padding?.[k]&&c[k*4+3]>=32&&c[k*4+3]<224)weak++
   // No accidental source pixel graft into hidden regions; actual alpha and RGBA are preserved.
@@ -111,12 +113,13 @@ async function build(p:Project,a:Asset,d:Wpdl,m:Meta,includeCandidatePreview=fal
    // Diagnostic only: use the generated RGBA (including its real alpha) in
    // the approved visible/hidden region. An explicitly unlinked manual layer
    // remains original-only. Never feed these preview pixels to PSD/export.
-   if(raw){const rgba=new Uint8Array(c!.length);for(let k=0;k<x.visible.length;k++)if(x.visible[k]||x.hidden[k])rgba.set(c!.subarray(k*4,k*4+4),k*4);candidateParts.push({...r.part,rgba})}
+   if(whole)candidateParts.push(r.part)
+   else if(raw){const rgba=new Uint8Array(c!.length);for(let k=0;k<x.visible.length;k++)if(x.visible[k]||x.hidden[k])rgba.set(c!.subarray(k*4,k*4+4),k*4);candidateParts.push({...r.part,rgba})}
    else candidateParts.push(r.part)
   }
-  rows.push({id:x.layer.id,name:x.layer.name,role:x.layer.role,visible:x.visibleCount,hidden:x.hiddenCount,missing:requiredMissing,excluded:x.invalidHidden,weak,candidate:!!raw,candidateId:candidateId(m,x),changed:!!baseline&&changedMask(x,baseline.parts.find(v=>v.layer.id===x.layer.id)),repaired:!!patch,width:x.box.width,height:x.box.height})
+  rows.push({id:x.layer.id,name:x.layer.name,role:x.layer.role,visible:x.visibleCount,hidden:x.hiddenCount,missing:requiredMissing,excluded:x.invalidHidden,weak,candidate:!!raw,candidateId:candidateId(m,x),changed:!!baseline&&changedMask(x,baseline.parts.find(v=>v.layer.id===x.layer.id)),repaired:!!patch,whole:!!whole,regenerated:coverage.replaced,sourceFallback:coverage.fallback,width:x.box.width,height:x.box.height})
  }
- return {source,plan,parts,candidateParts,rows,missing,partial}
+ return {source,plan,parts,candidateParts,previousParts,rows,missing,partial}
 }
 export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
  const q=reviewSchema.parse(input),a=asset(p,q),document=wpdlSchema.parse({...q.document,excludeUnassigned:true}),m=verifyDoc(p,a,document),job=document.strJob!
@@ -133,6 +136,7 @@ export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
   write(p,job,'review-'+review+'.png',await png(compositeParts(a.width,a.height,r.parts),a.width,a.height))
   fs.writeFileSync(pathFor(p,job,'review-'+review,'_candidate-composite.png'),await png(compositeParts(a.width,a.height,r.candidateParts),a.width,a.height))
   for(const v of r.parts)fs.writeFileSync(pathFor(p,job,'review-'+review,v.id+'.png'),await png(v.rgba,v.box.width,v.box.height))
+  for(const v of r.previousParts)fs.writeFileSync(pathFor(p,job,'review-'+review,'_previous-'+v.id+'.png'),await png(v.rgba,v.box.width,v.box.height))
   atomic(JSON.stringify({document,parts:r.parts.map(p=>p.id),usable,missing:r.missing,empty,unfinished:r.plan.unfinished}),p.id,dir(job),'review-'+review+'.json')
   for(const f of fs.readdirSync(pathFor(p,job)))if(/^review-[a-f0-9]{64}(\.(json|png))?$/.test(f)&&!f.startsWith('review-'+review))fs.rmSync(pathFor(p,job,f),{recursive:true,force:true})
  }catch(e){throw e}
@@ -141,18 +145,19 @@ export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
 }
 /** One confirmed call for one changed layer. Bind it to the reviewed snapshot. */
 export async function repairStr(p:Project,input:unknown,signal:AbortSignal){
- const q=ref.extend({job:id64,review:id64,layer:layerId,confirmed:z.literal(true),provider:z.literal('codex'),model:request.shape.model,effort:request.shape.effort}).parse(input),a=asset(p,q)
+ const q=ref.extend({job:id64,review:id64,layer:layerId,mode:z.enum(['partial','full']).default('partial'),confirmed:z.literal(true),provider:z.literal('codex'),model:request.shape.model,effort:request.shape.effort}).parse(input),a=asset(p,q)
  const snapshot=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(q.job),'review-'+q.review+'.json').toString())),d=snapshot.document,m=verifyDoc(p,a,d)
  if(d.strJob!==q.job||digest(JSON.stringify(d))!==q.review)err('검수본 불일치')
  const r=await build(p,a,d,m,true),row=r.rows.find(v=>v.id===q.layer),part=r.plan.parts.find(v=>v.layer.id===q.layer)
  if(!part||!row)err('검수본에 해당 레이어가 없습니다.')
  if(!row!.changed)err('변경된 레이어만 추가 복원할 수 있습니다.')
- if(!row!.missing)err('유효한 미복원 가림이 없습니다.')
+ if(q.mode==='partial'&&!row!.missing)err('유효한 미복원 가림이 없습니다.')
+ if(q.mode==='full'&&!row!.visible&&!row!.hidden)err('전체 복원할 유효 영역이 없습니다.')
  if(row!.excluded)logEvent('str-repair-excluded',{outcome:'ok',stats:{invalidHiddenPixels:row!.excluded,repairPixels:row!.missing}})
- const prior=mergeRepair(await candidate(p,q.job,m,part!),await readRepair(p,q.job,a,part!),part!)
+ const prior=await readRepair(p,q.job,a,part!,true)??mergeRepair(await candidate(p,q.job,m,part!),await readRepair(p,q.job,a,part!),part!)
  // Every request explicitly authorizes exactly one call. No automatic retry.
- const patch=await generateStrRepair(p,a,q.job,part!,r.source,prior,{model:q.model,effort:q.effort},signal)
- const document=wpdlSchema.parse({...d,layers:d.layers.map(v=>v.id===q.layer?{...v,strRepair:patch.id}:v)})
+ const patch=await generateStrRepair(p,a,q.job,part!,r.source,prior,{model:q.model,effort:q.effort},signal,q.mode)
+ const document=wpdlSchema.parse({...d,layers:d.layers.map(v=>v.id===q.layer?(q.mode==='full'||v.strFullRepair?{...v,strFullRepair:patch.id}:{...v,strRepair:patch.id}):v)})
  const status=await reviewStr(p,{id:q.id,revision:q.revision,asset:q.asset,document})
  return {document,status,filled:patch.filled}
 }
@@ -162,6 +167,7 @@ export function strPreview(p:Project,aId:string,job:string,review:string,kind:st
  const r=id64.parse(review),v=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(job),'review-'+r+'.json').toString()))
  if(kind==='composite')return read(MAX_CANDIDATES,p.id,dir(job),'review-'+r+'.png')
  if(kind==='_candidate-composite')return read(MAX_CANDIDATES,p.id,dir(job),'review-'+r,'_candidate-composite.png')
+ if(kind.startsWith('_previous-')){const id=layerId.parse(kind.slice(10));if(!v.parts.includes(id)||!v.document.layers.find(l=>l.id===id)?.strFullRepair)err('이전 복원본 없음');return read(MAX_CANDIDATES,p.id,dir(job),'review-'+r,kind+'.png')}
  if(!v.parts.includes(kind))err('레이어 없음')
  return read(MAX_CANDIDATES,p.id,dir(job),'review-'+r,layerId.parse(kind)+'.png')
 }
@@ -176,6 +182,7 @@ export async function exportStr(p:Project,input:unknown){
  if((saved.empty.length||saved.unfinished.length||r.plan.empty.length||r.plan.unfinished.length||usable.length!==r.parts.length)&&!q.allowIncomplete)err('빈 또는 미완성 레이어를 제외한 결과를 승인하세요.')
  if(r.missing&&!q.allowMissing)err('복원되지 않은 픽셀을 검토하고 명시적으로 승인하세요.')
  if(r.rows.some(x=>x.excluded>0)&&!q.allowExcluded)err('가림 범위 밖의 칠을 제외한 검수 결과를 승인하세요.')
+ if(r.rows.some(x=>x.whole)&&!q.allowWhole)err('전체 생성된 파츠의 가시 픽셀 교체를 승인하세요.')
  const plan=semanticPlan.parse({parts:usable.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,pivot:p.pivot,points:[[p.box.x/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,(p.box.y+p.box.height)/a.height],[p.box.x/a.width,(p.box.y+p.box.height)/a.height]]}))})
  return writeLayeredPsd(a.width,a.height,a.id,plan,usable,true)
 }

@@ -43,6 +43,7 @@ for(const [i,p] of parts.entries()){fs.copyFileSync(i?${JSON.stringify(alphaBack
 fs.writeFileSync(args[2],JSON.stringify({width:${w},height:${h},engineId:q.engineId,provider:'cuda',parts}));console.log('ok')
 `)
 const repaired=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).composite([{input:await sharp({create:{width:896,height:896,channels:4,background:'#00ff00'}}).png().toBuffer(),left:64,top:64}]).png().toBuffer()
+const fullRedraw=await sharp({create:{width:1024,height:1024,channels:4,background:'#00000000'}}).composite([{input:await sharp({create:{width:896,height:896,channels:4,background:'#d89050'}}).png().toBuffer(),left:64,top:64}]).png().toBuffer()
 installCli(dir,`const args=process.argv.slice(2),fs=require('node:fs'),send=x=>console.log(JSON.stringify(x))
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
@@ -58,6 +59,15 @@ else if(args[0]==='app-server'){
  if(method==='account/read')reply({account:{type:'chatgpt'}})
  if(method==='thread/start')reply({thread:{id:threadId},modelProvider:'openai',model:p.model,approvalPolicy:p.approvalPolicy,cwd:p.cwd,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}})
  if(method==='turn/start'){reply({turn:{id:turnId}});const text=p.input[0].text
+ if(text.includes('STR SELECTED WHOLE LAYER REDRAW')){
+  const assert=require('node:assert/strict'),refs=p.input.filter(v=>v.type==='localImage'),sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default
+  assert.equal(refs.length,3);assert(text.includes('back hair'))
+  const mask=await sharp(refs[1].path).ensureAlpha().raw().toBuffer()
+  for(const [x,y] of [[210,210],[810,810]])assert.deepEqual([...mask.subarray((y*1024+x)*4,(y*1024+x)*4+4)],[255,30,145,255])
+  fs.appendFileSync(${JSON.stringify(calls)},'full-redraw\\n')
+  const item={id:'whole',type:'imageGeneration',status:'completed',result:'${fullRedraw.toString('base64')}'}
+  event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
  if(text.includes('STR SELECTED LAYER MASKED INPAINT')){
   const assert=require('node:assert/strict')
   assert.equal(p.input.filter(v=>v.type==='localImage').length,3)
@@ -214,6 +224,35 @@ try{
  const repairedResult=readLayeredPsd(readFileSync(repairedPsd),w,h,d.asset);assert.deepEqual(compositeParts(w,h,repairedResult.parts),expected)
  const filled=repairedResult.parts.find(p=>p.id==='st_back')!,fi=((50-filled.box.y)*filled.box.width+50-filled.box.x)*4
  assert.deepEqual(Array.from(filled.rgba.subarray(fi,fi+4)),[0,255,0,255])
+ // Whole-part restoration is available even after all hidden pixels were filled.
+ await dialog.getByRole('button',{name:'back hair 전체 파츠 복원 (1회)',exact:true}).click()
+ await dialog.getByRole('button',{name:'전체 복원 취소',exact:true}).waitFor()
+ const selectedBytes=async()=>{const url=await dialog.getByAltText('조립본',{exact:true}).getAttribute('src');return sharp(await (await page.request.get(origin+url)).body()).ensureAlpha().raw().toBuffer()}
+ const visibleIndex=((90-filled.box.y)*filled.box.width+90-filled.box.x)*4
+ assert.deepEqual([... (await selectedBytes()).subarray(visibleIndex,visibleIndex+4)],[216,144,80,255])
+ await dialog.getByRole('button',{name:'이전 복원본 비교',exact:true}).click()
+ assert.deepEqual([... (await selectedBytes()).subarray(visibleIndex,visibleIndex+4)],[40,90,170,255])
+ await dialog.getByRole('button',{name:'전체 복원본 보기',exact:true}).click()
+ const wholeWpdl=join(dir,'whole.wpdl'),saveWhole=page.waitForEvent('download')
+ await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click();await (await saveWhole).saveAs(wholeWpdl)
+ const wd=wpdlSchema.parse(JSON.parse(readFileSync(wholeWpdl,'utf8')));assert(wd.layers[1].strFullRepair);assert.equal(wd.layers[1].strRepair,rd.layers[1].strRepair)
+ const wholePsd=join(dir,'whole.psd'),wholeExport=page.waitForEvent('download')
+ await dialog.getByRole('button',{name:'PSD 저장',exact:true}).click();await (await wholeExport).saveAs(wholePsd)
+ const wr=readLayeredPsd(readFileSync(wholePsd),w,h,d.asset),wholeBack=wr.parts.find(p=>p.id==='st_back')!
+ assert.deepEqual(wholeBack.box,filled.box)
+ assert.deepEqual([...wholeBack.rgba.subarray(visibleIndex,visibleIndex+4)],[216,144,80,255])
+ assert.deepEqual([...wholeBack.rgba.subarray(fi,fi+4)],[216,144,80,255])
+ assert.deepEqual(wr.parts.find(p=>p.id==='st_front')!.rgba,repairedResult.parts.find(p=>p.id==='st_front')!.rgba)
+ await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(wholeWpdl)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByRole('button',{name:'전체 복원 취소',exact:true}).waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw')
+ await dialog.getByRole('button',{name:'전체 복원 취소',exact:true}).click()
+ await dialog.getByRole('button',{name:'전체 복원 취소',exact:true}).waitFor({state:'detached'})
+ assert.deepEqual([... (await selectedBytes()).subarray(visibleIndex,visibleIndex+4)],[40,90,170,255])
  // Reopen the older WPDL and ensure it does not implicitly mutate.
  await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
@@ -221,7 +260,7 @@ try{
  await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
  await dialog.getByText('가림 미복원 0px',{exact:true}).waitFor()
- assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair')
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw')
  await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
  // Force-proceed an unfinished layer BETWEEN two valid layers, plus a closed
@@ -242,7 +281,7 @@ try{
  await dialog.getByLabel('복원 후보 연결').selectOption('st_back')
  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
  await dialog.getByText('02　복원본 검수').waitFor()
- assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair')
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw')
  // Actual browser overflow regression at a short viewport.
  await page.setViewportSize({width:1100,height:620})
  const scroll=dialog.getByLabel('파츠 시트와 조립본 스크롤 영역')
@@ -267,6 +306,18 @@ try{
  const result=readLayeredPsd(readFileSync(psd),w,h,d.asset);assert.equal(result.parts.length,2)
  assert.deepEqual(compositeParts(w,h,result.parts),expected)
  const lower=result.parts.find(p=>p.id==='st_back')!,idx=((50-lower.box.y)*lower.box.width+50-lower.box.x)*4;assert.deepEqual([...lower.rgba.slice(idx,idx+4)],[0,255,0,255])
+ // Feed the approved full replacement, not the original-only texture, into
+ // the actual rig workflow; keep the unfinished row to verify index remapping.
+ const rigWhole=join(dir,'rig-whole.wpdl')
+ writeFileSync(rigWhole,JSON.stringify(wpdlSchema.parse({...d,layers:[d.layers[0],unfinished,{...d.layers[1],strFullRepair:wd.layers[1].strFullRepair},blank]})))
+ await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(rigWhole)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByRole('button',{name:'전체 복원 취소',exact:true}).waitFor()
+ await dialog.getByRole('button',{name:'실제 PSD 조립본',exact:true}).click()
+ assert.deepEqual(await compositeAt(90,90),[216,144,80,255])
  await dialog.getByRole('button',{name:'리깅 시작',exact:true}).click()
  await dialog.getByText('03　리깅 전 텍스처 업스케일 (선택)').waitFor()
  const upscale=dialog.getByLabel('업스케일 모델')
@@ -291,11 +342,11 @@ try{
  await dialog.getByText('05　리깅 검수').waitFor()
  await dialog.getByText(/최초 검수는 기본 자세입니다/).waitFor()
  await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click()
- await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint')
+ await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw\njoint')
  await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor();await page.getByRole('button',{name:'원본 텍스처로 되돌리기'}).click();await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor({state:'detached'})
  await page.getByRole('button',{name:'현재 리그 진단 · 로그 기록'}).click()
  await page.getByText('확인된 IK 체인: 팔 0 / 다리 0 · 방향 미확정 0',{exact:true}).waitFor()
- assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint')
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw\njoint')
  // Real STR-to-rig UI: one approved planning image and one optional rendered
  // review request. The fake Codex supplies native keys only, never an image.
  await page.getByLabel('OpenBone 모션 요청').fill('앞머리를 부드럽게 살랑이게 해줘')
@@ -304,7 +355,7 @@ try{
  await page.getByText('비전 검수: pass',{exact:true}).waitFor()
  await page.getByText(/동작 의도 검수:/).waitFor()
  assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
- assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw\njoint\nmotion\nmotion-review')
  await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click()
  await page.getByRole('button',{name:'모션 수정 승인',exact:true}).waitFor({state:'detached'})
  // The same fixture has no legs: a full gait request should fail before
@@ -312,12 +363,12 @@ try{
  await page.getByLabel('OpenBone 모션 요청').fill('제자리에서 두 걸음 걷기')
  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
  await page.getByText(/모션 계획 중단.*CLI 호출 없음/).waitFor()
- assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw\njoint\nmotion\nmotion-review')
  // Facial request on the hair-only model: acknowledged deficiency before any CLI/ImageGen call.
  await page.getByLabel('OpenBone 모션 요청').fill('화면 왼쪽 눈을 윙크하고 기본 자세로 돌아오기')
  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
  await page.getByText(/표정.*계획 중단.*CLI 호출 없음|모션 계획 중단.*표정.*CLI 호출 없음/).waitFor()
- assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw\njoint\nmotion\nmotion-review')
  const logfile=join(dir,'projects','logs','Wallpaperdive.log')
  // Decision logging is asynchronous and deliberately cannot block the editor.
  const until=Date.now()+5000;while(!readFileSync(logfile,'utf8').includes('"phase":"motion-decision"')&&Date.now()<until)await new Promise(r=>setTimeout(r,50))
@@ -370,6 +421,6 @@ try{
  const secondRig=await readRig();assert.deepEqual(secondRig.assetIds,firstRig.assetIds);assert.deepEqual(secondRig.document.animations.find((a:any)=>a.name==='Idle'),firstIdle);assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1);assert(secondRig.document.skeleton.slots.some((s:any)=>s.id.startsWith('wd_eye_mask_')));assert(secondRig.document.animations.find((a:any)=>a.name==='Hover').timelines.some((t:any)=>t.target==='deform'))
  const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-eye-qa'&&e.stats.blocked===0).length>=2);assert(faceRows.some(e=>e.phase==='motion-puppet-qa'&&e.stats.maxDisplacement>0));assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
  assert.deepEqual(errors,[])
- console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform.')
+ console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
