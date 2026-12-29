@@ -491,6 +491,7 @@ export async function productionTurn(
   emit: (e: object) => void,
   transient?:ReadonlyMap<string,Buffer>,
   outputSchema?:Record<string,unknown>,
+  visionAttachmentLimit:4|5=4,
 ) {
   // Transient reviewed buffers are server-created, content-addressed, and
   // validated by attachedAssets for both vision and masked image repair.
@@ -505,7 +506,7 @@ export async function productionTurn(
     throw new Problem('저장 상태와 모델을 확인하세요')
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'wd-job-')))
   try {
-    const inputs = attachedAssets(p,q,transient).map(({data},i) => {
+    const inputs = attachedAssets(p,q,transient,image?4:visionAttachmentLimit).map(({data},i) => {
       const dest = path.join(dir, q.attachments[i])
       fs.writeFileSync(dest, data, { flag: 'wx' })
       return { type: 'localImage', path: dest }
@@ -650,11 +651,11 @@ export async function productionTurn(
   }
 }
 
-export async function analyzeVision(p: Project,q: Selection & {provider?:ConversationProviderId},instruction:string,signal:AbortSignal,emit:(e:object)=>void,transient?:ReadonlyMap<string,Buffer>,outputSchema?:Record<string,unknown>) {
+export async function analyzeVision(p: Project,q: Selection & {provider?:ConversationProviderId},instruction:string,signal:AbortSignal,emit:(e:object)=>void,transient?:ReadonlyMap<string,Buffer>,outputSchema?:Record<string,unknown>,visionAttachmentLimit:4|5=4) {
  const provider=q.provider??'codex'
- if(provider==='codex')return productionTurn(p,q,instruction,false,signal,emit,transient,outputSchema)
+ if(provider==='codex')return productionTurn(p,q,instruction,false,signal,emit,transient,outputSchema,visionAttachmentLimit)
  if(provider==='mock')throw new Problem('로컬 고정 제안은 이미지 분석을 지원하지 않습니다')
- const result=await otherTurn(provider,q,instruction,attachedAssets(p,q,transient),signal,emit,MAX_ANALYSIS_CHARS)
+ const result=await otherTurn(provider,q,instruction,attachedAssets(p,q,transient,visionAttachmentLimit),signal,emit,MAX_ANALYSIS_CHARS)
  signal.throwIfAborted();check(p)
  return result
 }

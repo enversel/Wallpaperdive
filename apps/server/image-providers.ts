@@ -12,9 +12,9 @@ function geminiModel(){const m=process.env.WALLPAPERDIVE_GEMINI_IMAGE_MODEL||'';
 /** The optional transient map is server-only. The caller must provide an
  * inspected content-addressed asset in its working project view. Unregistered
  * buffers are never accepted from a request or looked up by arbitrary paths. */
-export function attachedAssets(p:Project,q:Selection,transient?:ReadonlyMap<string,Buffer>) {
+export function attachedAssets(p:Project,q:Selection,transient?:ReadonlyMap<string,Buffer>,maxAttachments:4|5=4) {
  if (q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다')
- if(q.attachments.length>4||new Set(q.attachments).size!==q.attachments.length)throw new Problem('첨부 이미지 개수 또는 중복 오류')
+ if(q.attachments.length>maxAttachments||new Set(q.attachments).size!==q.attachments.length)throw new Problem('첨부 이미지 개수 또는 중복 오류')
  if(transient&&[...transient.keys()].some(id=>!q.attachments.includes(id)))throw new Problem('임시 첨부 목록 불일치')
  let total=0
  return q.attachments.map(value=>{

@@ -55,7 +55,15 @@ else if(args[0]==='app-server'){
  if(method==='turn/start'){reply({turn:{id:turnId}});const text=p.input[0].text
  if(!text.includes('Infer rigging roles'))throw Error('Unexpected AI call: '+text.slice(0,120))
  fs.appendFileSync(${JSON.stringify(calls)},'joint\\n')
- const c=JSON.parse(text.split('\\n').at(-1));event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({parts:c.layers.map(l=>({id:l.id,role:l.role,side:l.side,parentId:null,pivot:l.pivot,joint:null}))})}})
+ const c=JSON.parse(text.split('\\n').at(-1));const assert=require('node:assert/strict')
+ assert.equal(p.input.filter(v=>v.type==='localImage').length,5)
+ assert.deepEqual(Object.keys(c.imageReferences),['original','composite','parts','depth','masks'])
+ assert.equal(c.evidence.sourceWidth,128);assert.equal(c.evidence.sourceHeight,128)
+ assert.deepEqual(c.evidence.layers.map(l=>l.id),['st_front','st_back'])
+ assert(c.evidence.layers.every(l=>l.depthPixels>0&&Math.abs(l.meanDepth-128/255)<.001))
+ assert(c.evidence.relations.some(v=>v.front==='st_front'&&v.back==='st_back'&&v.overlapPixels>=800&&v.contactCenter))
+ for(const input of p.input.filter(v=>v.type==='localImage'))assert(fs.statSync(input.path).size>0)
+ event('item/completed',{item:{type:'agentMessage',text:JSON.stringify({parts:c.layers.map(l=>({id:l.id,role:l.role,side:l.side,parentId:null,pivot:l.pivot,joint:null}))})}})
  event('turn/completed',{turn:{id:turnId,status:'completed'}})}
  })}`)
 const isolated=Object.fromEntries(Object.entries(process.env).filter(([k])=>k.toUpperCase()!=='PATH'&&!/WALLPAPERDIVE_.*KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY/i.test(k)))

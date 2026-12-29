@@ -12,6 +12,7 @@ import {isSeeThroughEngineId} from '../../packages/see-through.ts'
 import {writeLayeredPsd} from './psd.ts'
 import {bytes,local,atomic,read,check,Problem} from './storage.ts'
 import {logEvent} from './diagnostics.ts'
+import type {RigEvidenceLayer} from './rig-evidence.ts'
 
 const ref=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
 const id64=z.string().regex(/^[a-f0-9]{64}$/)
@@ -131,4 +132,37 @@ export async function exportStr(p:Project,input:unknown){
  if(r.missing&&!q.allowMissing)err('복원되지 않은 픽셀을 검토하고 명시적으로 승인하세요.')
  const plan=semanticPlan.parse({parts:r.parts.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,pivot:p.pivot,points:[[p.box.x/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,(p.box.y+p.box.height)/a.height],[p.box.x/a.width,(p.box.y+p.box.height)/a.height]]}))})
  return writeLayeredPsd(a.width,a.height,a.id,plan,r.parts,true)
+}
+
+/** Link approved native masks and immutable Marigold maps to the exact PSD
+ * layers being analyzed. No inference or reconstruction is performed here. */
+export async function strRigMasks(p:Project,a:Asset,reference:{job:string;review:string},layers:{id:string;box:DecomposedPart['box'];rgba:Uint8Array}[],signal:AbortSignal){
+ const job=id64.parse(reference.job),review=id64.parse(reference.review)
+ const saved=resultSchema.parse(JSON.parse(read(MAX_DOC,p.id,dir(job),'review-'+review+'.json').toString())),d=saved.document,m=verifyDoc(p,a,d)
+ if(d.strJob!==job||digest(JSON.stringify(d))!==review||saved.empty.length||saved.unfinished.length)err('관절 분석용 STR 검수본 불일치')
+ const source=await src(p,a),plan=makeUecoPlan(d,source,null)
+ if(plan.parts.length!==layers.length||saved.parts.length!==layers.length)err('PSD 레이어와 STR 검수본 불일치')
+ const byId=new Map(layers.map(l=>[l.id,l])),evidence:RigEvidenceLayer[]=[]
+ for(const x of plan.parts){
+  signal.throwIfAborted()
+  const l=byId.get(x.layer.id),b=x.box
+  if(!l||!saved.parts.includes(x.layer.id)||JSON.stringify(l.box)!==JSON.stringify(b)||l.rgba.length!==b.width*b.height*4)err('PSD 파트와 STR 원본 좌표 불일치')
+  const reviewed=await sharp(read(MAX_CANDIDATES,p.id,dir(job),'review-'+review,x.layer.id+'.png')).ensureAlpha().raw().toBuffer()
+  if(reviewed.length!==l!.rgba.length)err('PSD 파트 크기 불일치')
+  // RGB under zero alpha is not visual evidence and may be normalized by a PSD reader.
+  for(let k=0;k<reviewed.length;k+=4){if(reviewed[k+3]!==l!.rgba[k+3]||reviewed[k+3]&&[0,1,2].some(c=>reviewed[k+c]!==l!.rgba[k+c]))err('PSD 픽셀과 승인된 STR 검수본 불일치')}
+  const cid=candidateId(m,x),n=b.width*b.height
+  let depth:Uint8Array|undefined,depthValid:Uint8Array|undefined
+  if(cid){
+   depth=await sharp(read(MAX_CANDIDATES,p.id,dir(job),cid+'-depth.png'),{limitInputPixels:12_000_000}).extract({left:b.x,top:b.y,width:b.width,height:b.height}).greyscale().raw().toBuffer()
+   const rgba=await candidate(p,job,m,x)
+   depthValid=new Uint8Array(n)
+   for(let k=0;k<n;k++)if(rgba![k*4+3]>=16&&(x.visible[k]||x.hidden[k]))depthValid[k]=1
+  }
+  evidence.push({id:x.layer.id,box:b,rgba:l!.rgba,visible:x.visible,hidden:x.hidden,depth,depthValid,candidateId:cid})
+ }
+ // Ownership is indexed by original document order. Review-ready means no
+ // skipped/unclosed layers; verify rather than assuming a correspondence.
+ if(d.layers.length!==evidence.length||d.layers.some((l,i)=>l.id!==evidence[i].id))err('STR 소유권 레이어 순서 불일치')
+ return {layers:evidence,owner:plan.owner}
 }

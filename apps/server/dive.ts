@@ -13,6 +13,8 @@ import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
 import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, decompositionCompositeBytes,psdMetadataPlan,mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { createRig, exportRigHtml } from './openbone.ts'
+import {buildRigEvidence,type RigEvidenceLayer} from './rig-evidence.ts'
+import {strRigMasks} from './str.ts'
 import { bytes, check, inspect, Problem } from './storage.ts'
 
 const source=z.strictObject({id:uid,revision:z.int().nonnegative(),asset:hash})
@@ -94,20 +96,54 @@ export async function textDirectDive(p:Project,input:unknown,signal:AbortSignal)
 const psdJoint=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
 const psdJointPlan=z.strictObject({parts:z.array(z.strictObject({id:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/),role:z.enum(decompositionRoles),side:z.enum(['center','left','right']),parentId:z.string().nullable(),pivot:psdJoint,joint:psdJoint.nullable().optional()})).min(1).max(MAX_SEMANTIC_PARTS)})
 export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
- const q=jobRequest.extend({...selection,provider,confirmed:z.literal(true),brief:z.string().max(4000),lockRoles:z.boolean().optional()}).parse(input)
+ const q=jobRequest.extend({...selection,provider,confirmed:z.literal(true),brief:z.string().max(4000),lockRoles:z.boolean().optional(),strReview:z.strictObject({job:z.string().regex(/^[a-f0-9]{64}$/),review:z.string().regex(/^[a-f0-9]{64}$/)}).optional()}).parse(input)
  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
  return withDecompositionDraft(p.id,q.job,async d=>{
   if(!d.psd)throw new Problem('PSD 첨부 초안이 필요합니다.')
   const png=decompositionCompositeBytes(p.id,q.job),preview=await inspect(png,'psd-composite.png','PSD 실제 합성')
   const assets=[...p.assets.filter(a=>a.id!==preview.id),preview]
   const attachments=preview.id===d.source.id?[preview.id]:[d.source.id,preview.id]
-  const {lockRoles,...selectionQ}=q
-  const prompt=(lockRoles?'STR: preserve every existing role and screen side exactly; infer parents and joints only. ':'')+'Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD and defines the user-assigned visual overlap (first/high in STR means front), not anatomical parenting. Names and side describe SCREEN left or right. Respect the existing layer role where possible, and use the exact existing IDs; do not change visual order. A stylized visible eyebrow over hair still attaches to the face, not the hair. Never move or change layer opacity. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief})
-  const {answer}=await analyzeVision({...p,assets},{...selectionQ,attachments},prompt,signal,()=>{},new Map([[preview.id,png]]))
+  const transient=new Map([[preview.id,png]])
+  const w=d.source.width,h=d.source.height
+  const rasters:Pick<RigEvidenceLayer,'id'|'box'|'rgba'>[]=[]
+  for(const part of d.parts.slice().sort((a,b)=>b.zOrder-a.zOrder)){
+   signal.throwIfAborted()
+   const rgba=await sharp(decompositionBytes(p.id,q.job,part.id)).ensureAlpha().raw().toBuffer()
+   rasters.push({id:part.id,box:part.box,rgba})
+  }
+  let evidence:Awaited<ReturnType<typeof buildRigEvidence>>
+  if(q.strReview){
+   const r=await strRigMasks(p,d.source,q.strReview,rasters,signal)
+   if(r.layers.some((l,i)=>l.id!==rasters[i]?.id))throw new Problem('STR 레이어 순서가 PSD와 일치하지 않습니다.')
+   evidence=await buildRigEvidence(w,h,r.layers,r.owner,signal)
+  }else{
+   // Imported PSD without a verified STR review: derive overlap from actual
+   // alpha and visible order, explicitly omit unavailable Marigold evidence.
+   const owner=new Uint32Array(w*h),layers:RigEvidenceLayer[]=[]
+   for(const [i,l] of rasters.entries()){
+    signal.throwIfAborted()
+    const b=l.box,n=b.width*b.height,visible=new Uint8Array(n),hidden=new Uint8Array(n)
+    for(let k=0;k<n;k++)if(l.rgba[k*4+3]){
+     const j=(b.y+Math.floor(k/b.width))*w+b.x+k%b.width
+     if(owner[j])hidden[k]=1;else{owner[j]=i+1;visible[k]=1}
+    }
+    layers.push({...l,visible,hidden})
+   }
+   evidence=await buildRigEvidence(w,h,layers,owner,signal)
+  }
+  const imageReferences:Record<string,number>={original:1,composite:attachments.length}
+  for(const {kind,data} of evidence.images){
+   const a=await inspect(data,'joint-'+kind+'.png','관절 근거 시트')
+   if(!attachments.includes(a.id)){assets.push(a);attachments.push(a.id);transient.set(a.id,data)}
+   imageReferences[kind]=attachments.indexOf(a.id)+1
+  }
+  const {lockRoles,strReview,...selectionQ}=q
+  const prompt=(lockRoles||strReview?'STR: preserve every existing role and screen side exactly; infer parents and joints only. ':'')+'Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD and defines the user-assigned visual overlap (first/high in STR means front), not anatomical parenting. Names and side describe SCREEN left or right. Respect the existing layer role where possible, and use the exact existing IDs; do not change visual order. A stylized visible eyebrow over hair still attaches to the face, not the hair. Never move or change layer opacity. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Images are numbered 1-based by imageReferences; sheets share numbered part IDs, but sheet positions are NOT source coordinates. Use exact sourceBox and CPU-computed normalized contact/overlap centers as candidate joint anchors; select a center when anatomically appropriate, otherwise infer a joint from the actual rendered parts. Depth is relative, not a skeleton; missing depth must not be guessed as far. Occlusion is not parenting. Use the same source-space joint where consecutive limbs meet, not the centers of disconnected rectangular crops. '+(strReview?'Ownership is the approved STR mask; depth exists only where the original candidate supports it. ':'No verified Marigold depth; masks are geometric alpha overlaps from imported PSD, not ground truth. ')+'Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief,imageReferences,evidence:evidence.metadata})
+  const {answer}=await analyzeVision({...p,assets},{...selectionQ,attachments},prompt,signal,()=>{},transient,undefined,5)
   signal.throwIfAborted();check(p)
   const proposed=psdJointPlan.parse(parseModelJson(answer)),byId=new Map(proposed.parts.map(v=>[v.id,v]))
   if(proposed.parts.length!==d.plan.parts.length||byId.size!==proposed.parts.length||d.plan.parts.some(v=>!byId.has(v.id)))throw new Problem('PSD 레이어 ID가 일치하지 않습니다.')
-  const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,...(lockRoles?{role:v.role,side:v.side}:{}),joint:update.joint??undefined}})})
+  const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,...(lockRoles||strReview?{role:v.role,side:v.side}:{}),joint:update.joint??undefined}})})
   return {plan}
  })
 }
