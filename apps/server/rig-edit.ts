@@ -7,6 +7,7 @@ import {inspectMotion,inspectMeshFolds,renderMotionReference} from './motion-rev
 import {deriveMotionConstraints,validateMotionAnatomy} from '../../packages/motion-anatomy.ts'
 import {deriveMotionIntent,inspectMotionIntent,partialMotionReason} from '../../packages/motion-intent.ts'
 import {reviewJointSeams} from './motion-joint-review.ts'
+import {startMotionLog,logMotionPlan,logMotionQA,logMotionFailure,stageMotionDiagnostic} from './rig-diagnostics.ts'
 import {generateMotionVariants,addMotionVariant} from './motion-variants.ts'
 import {imageIds} from './other-providers.ts'
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
@@ -132,7 +133,8 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
   return {id:part.id,name:part.name,role:part.role,side:verified?.side==='left'||verified?.side==='right'?verified.side:region?.side,verified:!!verified,box:part.box,joint:region?.joint??region?.pivot,bone:slot?.bone,slot:slot?.id,attachments:slot?Object.keys(d.skeleton.skins[0].attachments[slot.id]??{}):[],tipBones}
  })
  const intent=deriveMotionIntent(q.prompt,target?.duration??d.animations.find(v=>v.name==='Idle')!.duration,anatomy.filter(a=>a.verified),d,constraints.chains)
- const unsupported=target?partialMotionReason(intent):undefined
+ const trace=startMotionLog(d,intent,constraints,q.allowPartial,q.animation),unsupported=target?partialMotionReason(intent):undefined
+ logEvent('motion-preflight',{...trace,outcome:unsupported&&!q.allowPartial?'error':unsupported?'warning':'ok',reason:unsupported?'motion-missing-chain':undefined,stats:{blocked:unsupported&&!q.allowPartial?1:0,partialAllowed:q.allowPartial?1:0}})
  if(unsupported&&!q.allowPartial)throw new Problem('모션 계획 중단 · '+unsupported+' · 원본 리그를 수정하거나 부분 동작 제안을 명시적으로 허용하세요. CLI 호출 없음.')
  const context={anatomy,partialMotionAllowed:!!unsupported&&q.allowPartial,anatomicalConstraints:constraints,motionIntent:intent,sideConvention:'All STR part side labels are SCREEN left/right (image coordinates), not physical left/right. For physical left/right, never silently assume frontal facing when source does not establish it.',canvas:[d.width,d.height],artboardBones:motionAnatomy(d),slotOrder:d.skeleton.slots.map(s=>s.id),hybrid:!!q.hybrid,bones:d.skeleton.bones.map(x=>({id:x.id,name:x.name,parent:x.parent,x:x.x,y:x.y,rotation:x.rotation,scaleX:x.scaleX,scaleY:x.scaleY,slots:d.skeleton.slots.filter(s=>s.bone===x.id).map(s=>s.name)})),animations:d.animations.filter(a=>!target||a.id===target.id).map(x=>({id:x.id,name:x.name,duration:x.duration,timelines:x.timelines.slice(0,64).map(t=>({target:t.target,id:t.id,property:t.property,keyCount:t.keys.length,keys:t.keys.slice(0,4)}))})),user:q.prompt,previousDiagnostics:q.feedback}
  const contextJson=JSON.stringify(context)
@@ -145,10 +147,16 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
  const reference=q.visual?await renderMotionReference(d,pngs,(target??d.animations.find(v=>v.name==='Idle')!).id,constraints):undefined
  const ref=reference?await inspect(reference,'motion-setup-evidence.png','모션 계획용 현재 리깅'):undefined
  const transient=ref&&reference?new Map([[ref.id,reference]]):undefined
- const response=await analyzeVision(ref?{...p,assets:[...p.assets.filter(a=>a.id!==ref.id),ref]}:p,{...q,attachments:ref?[ref.id]:[]},prompt,signal,()=>{},transient,outputSchema)
- const proposal=parseRigEditAnswer(response.answer)
- const compiled=compileBones(rig,proposal,q.animation)
- logEvent('motion-plan',{outcome:'ok',stats:{bones:proposal.ops.length,anchors:proposal.ik.length,parts:proposal.variants.length,outputCount:proposal.phases.length}})
+ const plannerStart=performance.now();logEvent('motion-planner',{...trace,provider:q.provider,outcome:'start',stats:{attachments:ref?1:0,motionPlanBytes:Buffer.byteLength(contextJson)}})
+ const response=await analyzeVision(ref?{...p,assets:[...p.assets.filter(a=>a.id!==ref.id),ref]}:p,{...q,attachments:ref?[ref.id]:[]},prompt,signal,()=>{},transient,outputSchema).catch(e=>{logMotionFailure('motion-planner',trace,e,'unknown',performance.now()-plannerStart);throw e})
+ let proposal:RigEditProposal
+ try{proposal=parseRigEditAnswer(response.answer)}catch(e){logMotionFailure('motion-planner',trace,e,'provider-format',performance.now()-plannerStart);throw e}
+ try{logMotionPlan(trace,d,proposal,performance.now()-plannerStart)}catch{/* diagnostic only */}
+ const compileStart=performance.now();logEvent('motion-compile',{...trace,outcome:'start',stats:{trackCount:proposal.ops.length,chainCount:proposal.ik.length}})
+ let compiled:ReturnType<typeof compileBones>
+ try{compiled=compileBones(rig,proposal,q.animation)}catch(e){logMotionFailure('motion-compile',trace,e,'motion-constraint',performance.now()-compileStart);throw e}
+ logEvent('motion-anatomy',{...trace,outcome:compiled.anatomy.warnings.length?'warning':'ok',stats:{samples:compiled.anatomy.samples,warnings:compiled.anatomy.warnings.length,elapsedMs:performance.now()-compileStart}})
+ logEvent('motion-compile',{...trace,outcome:'ok',stats:{chainCount:compiled.reports.length,elapsedMs:performance.now()-compileStart}})
  const clip=target??d.animations.find(v=>v.name==='Idle')!
  // Validate the entire proposed switch plan without spending image generation.
  // Placeholder uses the existing texture only for shape/reference validation.
@@ -164,7 +172,7 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
  const preIntent=target?inspectMotionIntent(intent,d,preflight,clip.id,proposal):undefined
  // A contradictory action must not spend ImageGen calls. Users may revise
  // the prompt, but nothing is silently generated/retried to fix a bad plan.
- if(proposal.variants.length&&preIntent?.blocking.length)throw new Problem('동작 의도 불일치: '+preIntent.blocking.join(' · ')+' · 추가 이미지 생성 없이 기존 모션 유지')
+ if(proposal.variants.length&&preIntent?.blocking.length){logEvent('motion-intent-qa',{...trace,outcome:'error',reason:'motion-intent-mismatch',stats:{blocked:preIntent.blocking.length,warnings:preIntent.warnings.length}});throw new Problem('동작 의도 불일치: '+preIntent.blocking.join(' · ')+' · 추가 이미지 생성 없이 기존 모션 유지')}
  const generated=await generateMotionVariants(p,compiled.document,pngs,proposal,q.hybrid,signal,rig.parts)
  if(proposal.variants.length)logEvent('motion-variant',{provider:q.hybrid?.provider,outcome:'ok',stats:{parts:proposal.variants.length,outputCount:generated.assets.length}})
  const assetIds=[...new Set(generated.document.images.map(a=>a.src))]
@@ -174,16 +182,20 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
   signal.throwIfAborted();check(p)
   return {proposal,document,time:clip.duration*.5,original:original.toString('base64'),preview:changed.toString('base64'),assets:generated.assets,assetIds}
  }
+ const reviewStart=performance.now();logEvent('motion-review',{...trace,outcome:'start'})
  const review=await inspectMotion(d,document,pngs,clip.id,proposal,compiled.reports)
  review.qa.anatomy=compiled.anatomy
  review.qa.intent=inspectMotionIntent(intent,d,document,clip.id,proposal)
- review.qa.jointSeams=compiled.anatomy.samples?await reviewJointSeams(document,pngs,clip.id,review.qa.times,compiled.constraints):[]
+ const seams=await reviewJointSeams(document,pngs,clip.id,review.qa.times,compiled.constraints,compiled.anatomy.samples>0)
+ review.qa.jointSeams=seams.reports;review.qa.jointCoverage=seams.coverage
  const priorFolds=new Map(inspectMeshFolds(d,clip.id).map(f=>[f.slot,f.flips]))
  review.qa.meshFolds=inspectMeshFolds(document,clip.id).filter(f=>f.flips>(priorFolds.get(f.slot)??0))
- review.qa.warnings=[...new Set([...review.qa.warnings,...compiled.anatomy.warnings,...compiled.reports.flatMap(r=>r.anatomyWarning?[r.anatomyWarning]:[]),...review.qa.intent.warnings,...review.qa.jointSeams.flatMap(j=>j.warning?[j.warning]:[]),...review.qa.meshFolds.map(f=>f.slot+' · '+f.time.toFixed(2)+'초: 메쉬 삼각형 부분 뒤집힘 '+f.flips+'개')])]
+ review.qa.warnings=[...new Set([...review.qa.warnings,...compiled.anatomy.warnings,...compiled.reports.flatMap(r=>r.anatomyWarning?[r.anatomyWarning]:[]),...review.qa.intent.warnings,...review.qa.jointSeams.flatMap(j=>j.warning?[j.warning]:[]),...(seams.coverage.total&&compiled.anatomy.samples&&seams.coverage.checked<seams.coverage.total?['그림 관절 연결 일부 미측정 ('+seams.coverage.checked+'/'+seams.coverage.total+'). 원본 접촉·슬롯 연결을 직접 확인하세요.']:[]),...review.qa.meshFolds.map(f=>f.slot+' · '+f.time.toFixed(2)+'초: 메쉬 삼각형 부분 뒤집힘 '+f.flips+'개')])]
 
+ try{logMotionQA(trace,document,review.qa,compiled.constraints,performance.now()-reviewStart)}catch{/* diagnostic only */}
  // Only if explicitly authorized: compare actual rendered sheets, never trust the model's original plan self-assessment.
  if(q.visual){
+  const visualStart=performance.now();logEvent('motion-visual-qa',{...trace,provider:q.provider,outcome:'start'})
   try{
    const refs=await Promise.all([inspect(review.beforeSheet,'motion-before.png'),inspect(review.afterSheet,'motion-after.png')])
    const trans=new Map([[refs[0].id,review.beforeSheet],[refs[1].id,review.afterSheet]])
@@ -193,8 +205,9 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
    const verdict=await analyzeVision({...p,assets:[...p.assets.filter(a=>!trans.has(a.id)),...records]},{...q,attachments:records.map(a=>a.id)},'WALLPAPERDIVE MOTION RENDER REVIEW. Review the actual native OpenBone rendered contact sheets at the printed timestamps, first existing and second changed (if identical only one ref). Check requested action, anatomy, contact, cropped/duplicated limbs, facial identity, front-back layering, pose continuity and recovery. Cross-check whether the semantic action actually occurs across phases, rather than simply trusting the described phases. Report warnings, not automatic approval. Return only JSON. '+JSON.stringify({request:q.prompt,phases:proposal.phases,times:review.qa.times}),signal,()=>{},trans,schema)
    review.qa.visual=output.parse(parseModelJson(verdict.answer))
   }catch(err){signal.throwIfAborted();check(p);review.qa.visual={status:'unavailable',findings:['비전 검수 응답 실패. 렌더 시트는 직접 확인하세요.']}}
+  logEvent('motion-visual-qa',{...trace,provider:q.provider,outcome:review.qa.visual?.status==='pass'?'ok':'warning',reason:review.qa.visual?.status==='unavailable'?'motion-visual-unavailable':undefined,stats:{findings:review.qa.visual?.findings.length??0,elapsedMs:performance.now()-visualStart}})
  }
  signal.throwIfAborted();check(p)
- logEvent('motion-review',{outcome:review.qa.warnings.length||review.qa.intent?.blocking.length||review.qa.visual?.status==='warn'?'warning':'ok',stats:{outputCount:review.qa.times.length,warnings:review.qa.warnings.length+(review.qa.intent?.blocking.length??0)+(review.qa.visual?.findings.length??0),anchors:review.qa.ik.length}})
- return {proposal,document,time:review.time,original:review.original.toString('base64'),preview:review.preview.toString('base64'),beforeSheet:review.beforeSheet.toString('base64'),afterSheet:review.afterSheet.toString('base64'),qa:review.qa,assets:generated.assets,assetIds}
+ const diagnosticToken=stageMotionDiagnostic(p,trace,!!review.qa.intent?.blocking.length)
+ return {diagnosticToken,proposal,document,time:review.time,original:review.original.toString('base64'),preview:review.preview.toString('base64'),beforeSheet:review.beforeSheet.toString('base64'),afterSheet:review.afterSheet.toString('base64'),qa:review.qa,assets:generated.assets,assetIds}
 }

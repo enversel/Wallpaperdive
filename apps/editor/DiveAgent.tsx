@@ -10,7 +10,7 @@ import {getAssemblyIntervention} from './assembly-intervention'
 import {project,type Project,type Layer} from '../../packages/schema'
 import {createRigClip,playableClips} from '../../packages/rig-clips'
 import {validateRigDocument} from '../../packages/openbone-runtime'
-import {post,providerNames,type Studio} from './studio'
+import {api,post,providerNames,type Studio} from './studio'
 import './dive-agent.css'
 
 type Message={role:'user'|'agent';text:string}
@@ -406,8 +406,10 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    targetId=created.id;updateLayer(l,{boneRig:{...r,document:created.document as unknown as Record<string,unknown>}})
   }
   const staging=x.data.current
+  let diagnosticToken:string|undefined
   try{
    const response=await json('dive/rig-edit',{...(await x.flush()),layer:l.id,provider:x.provider,model:x.model,effort:x.effort,animation:targetId,prompt:step.brief,confirmed:true,visual,hybrid},signal)
+   diagnosticToken=response.diagnosticToken
    validateRigDocument(response.document,response.assetIds??r.assetIds)
    if(response.qa?.intent?.blocking?.length)throw Error('동작 의도 불일치 · '+response.qa.intent.blocking.join(' · '))
    if(latest.current.data.current!==staging)throw Error('프로젝트가 바뀌어 제안이 적용되지 않았습니다.')
@@ -415,7 +417,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    if(latest.current.data.current!==staging)throw Error('검토 중 프로젝트가 변경되었습니다.')
    const now=getLayer(l.id)
    commit({...staging,assets:[...new Map([...staging.assets,...(response.assets??[])].map(a=>[a.id,a])).values()],layers:staging.layers.map(v=>v.id===now.id?{...v,boneRig:{...now.boneRig!,assetIds:response.assetIds??now.boneRig!.assetIds,document:response.document}}:v)})
+   if(diagnosticToken)void api('dive/motion-decision',{id:x.p.id,token:diagnosticToken,accept:true}).catch(()=>{});diagnosticToken=undefined
   }catch(e){
+   if(diagnosticToken)void api('dive/motion-decision',{id:x.p.id,token:diagnosticToken,accept:false}).catch(()=>{})
    if(!existing&&latest.current.data.current===staging){commit(base);await latest.current.flush().catch(()=>{})}
    throw e
   }

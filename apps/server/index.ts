@@ -21,6 +21,7 @@ import {DdayPlanError,planDday,remaskSamday,extendSamday,approveSamdayForeground
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
+import {logRigSource,decideMotionDiagnostic,diagnoseSavedRig} from './rig-diagnostics.ts'
 import {prepareDraftUpscale} from './rig-upscale.ts'
 import {inferAnchoredOcclusion,anchoredOwnershipMap,AnchorOrderError} from './anchored.ts'
 import { reviewAssemblySheet } from './assembly-review.ts'
@@ -155,7 +156,9 @@ const server = http.createServer(async (req, res) => {
     if (route === '/dive/psd-import') {
       const id=uid.parse(url.searchParams.get('id')),p=load(id)
       const revision=z.coerce.number().int().nonnegative().parse(url.searchParams.get('revision'))
-      return send(await importDecompositionPsd(p,{id,revision,asset:url.searchParams.get('asset'),confirmed:url.searchParams.get('confirmed')==='true'},data))
+      const started=performance.now(),draft=await importDecompositionPsd(p,{id,revision,asset:url.searchParams.get('asset'),confirmed:url.searchParams.get('confirmed')==='true'},data)
+      try{logRigSource(draft,performance.now()-started,data.length)}catch{/* no-op */}
+      return send(draft)
     }
     if(route==='/str/export'){const input=JSON.parse(data.toString()),p=load(uid.parse(input.id));res.setHeader('Content-Disposition','attachment; filename=STR.psd');return binary(await exportStr(p,input),'image/vnd.adobe.photoshop')}
     if(route==='/ueco/export'){const input=JSON.parse(data.toString()),p=load(uid.parse(input.id));res.setHeader('Content-Disposition','attachment; filename="UECO.psd"');return binary(await exportUeco(p,input),'image/vnd.adobe.photoshop')}
@@ -218,7 +221,10 @@ const server = http.createServer(async (req, res) => {
       busy = true
       const modelRequest=!(route==='/dday/candidate'&&input?.samStage==='local-cut')&&['/str/repair','/ueco/restore','/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
-      if(modelRequest)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
+      // Motion preflight may reject locally; the rig-edit handler records its
+      // actual provider planning stage only after that guard.
+      const providerScoped=modelRequest&&route!=='/dive/rig-edit'
+      if(providerScoped)logEvent('provider-start',{provider:input?.provider,outcome:'start'})
       const job = new AbortController(),
         signal = requestSignal(job.signal,(route==='/dive/prepare'&&input?.samEngine||route==='/dive/see-through'||route==='/dive/see-refine'||route==='/str/start'||route==='/dive/rig-upscale')?undefined:requestDeadline(route,input?.provider,modelRequest))
       res.once('close', () => job.abort())
@@ -272,10 +278,10 @@ const server = http.createServer(async (req, res) => {
         return
       } catch(error) {
         modelFailed=true
-        if(modelRequest)logEvent('provider-error',{provider:input?.provider,error,outcome:'error',reason:isTimeout(error)?'provider-timeout':undefined})
+        if(providerScoped)logEvent('provider-error',{provider:input?.provider,error,outcome:'error',reason:isTimeout(error)?'provider-timeout':undefined})
         throw error
       } finally {
-        if(modelRequest&&!modelFailed)logEvent('provider-complete',{provider:input?.provider,outcome:'ok'})
+        if(providerScoped&&!modelFailed)logEvent('provider-complete',{provider:input?.provider,outcome:'ok'})
         busy = false
       }
     }
@@ -289,6 +295,7 @@ const server = http.createServer(async (req, res) => {
           ),
         ),
       )
+    if(route==='/dive/motion-decision')return send(decideMotionDiagnostic(p,input))
     check({ ...p, revision: input.revision })
     if(route==='/str/open')return send(await openStr(p,input))
     if(route==='/str/review')return send(await reviewStr(p,input))
@@ -307,6 +314,7 @@ const server = http.createServer(async (req, res) => {
     if(route==='/dday/undo-cut')return send(await undoDdayCut(p,input))
     if(route==='/dday/decide')return send(await decideDday(p,input))
     if(route==='/dday/replan')return send(await replanDday(p,input))
+    if(route==='/dive/rig-diagnostic')return send(diagnoseSavedRig(p,input))
     if (route === '/dive/psd-plan') return send(applyPsdMetadata(p,input))
     if (route === '/dive/normalize-alpha') return send(await normalizeSourceAlpha(p,input))
     if (route === '/dive/sheet-recover') return send(await recoverAssemblySheet(p,input))

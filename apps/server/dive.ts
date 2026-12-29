@@ -7,6 +7,8 @@ import sharp from 'sharp'
 import { boneRig, effects, hash, uid, type BoneRig, type Project, type Asset } from '../../packages/schema.ts'
 import {parseAnchoredVisible} from '../../packages/anchored.ts'
 import {logEvent} from './diagnostics.ts'
+import {traceRigDraft,logRigEvidence,logRigJointPlan,logRigBuilt} from './rig-diagnostics.ts'
+import {validateRigDocument} from '../../packages/openbone-contract.ts'
 import {buildAnchoredRepairGuide,alignAnchoredOutput} from './anchored.ts'
 import { semanticPlan,decompositionRoles } from '../../packages/decomposition.ts'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
@@ -102,6 +104,8 @@ export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
  return withDecompositionDraft(p.id,q.job,async d=>{
   if(!d.psd)throw new Problem('PSD 첨부 초안이 필요합니다.')
+  const rigTrace=traceRigDraft(q.job),evidenceStart=performance.now()
+  logEvent('rig-evidence',{rigTrace,outcome:'start',stats:{parts:d.parts.length,sourceWidth:d.source.width,sourceHeight:d.source.height}})
   const png=decompositionCompositeBytes(p.id,q.job),preview=await inspect(png,'psd-composite.png','PSD 실제 합성')
   const assets=[...p.assets.filter(a=>a.id!==preview.id),preview]
   const attachments=preview.id===d.source.id?[preview.id]:[d.source.id,preview.id]
@@ -139,13 +143,16 @@ export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
    if(!attachments.includes(a.id)){assets.push(a);attachments.push(a.id);transient.set(a.id,data)}
    imageReferences[kind]=attachments.indexOf(a.id)+1
   }
+  try{logRigEvidence(rigTrace,d.plan,evidence.metadata,attachments.length,performance.now()-evidenceStart)}catch{/* never interrupt rig inference for logging */}
   const {lockRoles,strReview,...selectionQ}=q
   const prompt=(lockRoles||strReview?'STR: preserve every existing role and screen side exactly; infer parents and joints only. ':'')+'Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD and defines the user-assigned visual overlap (first/high in STR means front), not anatomical parenting. Names and side describe SCREEN left or right. Respect the existing layer role where possible, and use the exact existing IDs; do not change visual order. A stylized visible eyebrow over hair still attaches to the face, not the hair. Never move or change layer opacity. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Images are numbered 1-based by imageReferences; sheets share numbered part IDs, but sheet positions are NOT source coordinates. Use exact sourceBox and CPU-computed normalized contact/overlap centers as candidate joint anchors; select a center when anatomically appropriate, otherwise infer a joint from the actual rendered parts. Depth is relative, not a skeleton; missing depth must not be guessed as far. Occlusion is not parenting. Use the same source-space joint where consecutive limbs meet, not the centers of disconnected rectangular crops. '+(strReview?'Ownership is the approved STR mask; depth exists only where the original candidate supports it. ':'No verified Marigold depth; masks are geometric alpha overlaps from imported PSD, not ground truth. ')+'Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief,imageReferences,evidence:evidence.metadata})
+  const planStart=performance.now();logEvent('rig-joint-proposal',{rigTrace,provider:q.provider,outcome:'start',stats:{parts:d.parts.length,attachments:attachments.length}})
   const {answer}=await analyzeVision({...p,assets},{...selectionQ,attachments},prompt,signal,()=>{},transient,undefined,5)
   signal.throwIfAborted();check(p)
   const proposed=psdJointPlan.parse(parseModelJson(answer)),byId=new Map(proposed.parts.map(v=>[v.id,v]))
   if(proposed.parts.length!==d.plan.parts.length||byId.size!==proposed.parts.length||d.plan.parts.some(v=>!byId.has(v.id)))throw new Problem('PSD 레이어 ID가 일치하지 않습니다.')
   const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,...(lockRoles||strReview?{role:v.role,side:v.side}:{}),joint:update.joint??undefined}})})
+  try{logRigJointPlan(rigTrace,plan,'proposal',d.plan,performance.now()-planStart)}catch{/* diagnostic only */}
   return {plan}
  })
 }
@@ -238,7 +245,8 @@ export async function prepareRig(p:Project,input:unknown){
   if(incomplete.length&&!q.allowIncompleteRestoration)throw new Problem('실제 가림 복원 미완료 '+incomplete.length+'개. 복원을 마치거나 미복원 상태로 진행을 명시적으로 승인하세요.')
   const chosen=draft.parts.filter(part=>!draft.anchored||draft.anchored.includeBase||part.id!=='base')
   if(!chosen.length)throw new Problem('선택한 캐릭터 파트가 없습니다.')
-  const mark=fingerprint(draft.parts)
+  const mark=fingerprint(draft.parts),rigTrace=traceRigDraft(q.job),buildStart=performance.now()
+  logEvent('rig-native-build',{rigTrace,outcome:'start',stats:{parts:chosen.length,sourceWidth:a.width,sourceHeight:a.height}})
   const result=await createRig({width:a.width,height:a.height,name:'Character',motion:q.motion,pixel:q.pixel,parts:chosen.map((part,zOrder)=>({...part,zOrder,png:decompositionBytes(p.id,q.job,part.id,'image')}))})
   check(p)
   if(fingerprint(getDecompositionDraft(p.id,q.job).parts)!==mark)throw new Problem('복원 파트가 변경되었습니다. 다시 리깅하세요.')
@@ -247,21 +255,27 @@ export async function prepareRig(p:Project,input:unknown){
   const up=q.upscaleToken?getDraftUpscale(p,q.job,q.upscaleToken):undefined
   if(up){bone=remapRigTextures(bone,up.map,2);result.preview=await renderRigPreview(bone.document,new Map(up.assets.map(a=>[a.id,bytes(p.id,a.id)])),0,'Idle',2)}
   if(incomplete.length)result.manifest.warnings.unshift('미복원·부분복원 '+incomplete.length+'개 · 사용자가 미완료 상태로 진행을 승인했습니다.')
+  const stats={...result.manifest.stats}
+  let chainSummary:ReturnType<typeof logRigBuilt>|undefined
+  try{chainSummary=logRigBuilt(rigTrace,bone,validateRigDocument(bone.document,bone.assetIds),result.manifest.stats,result.manifest.warnings.length,performance.now()-buildStart,result.manifest.meshAudit)}catch{/* diagnostic analysis cannot prevent registration */}
+  logEvent('rig-preview-ready',{rigTrace,outcome:'ok',stats:{elapsedMs:performance.now()-buildStart,outputBytes:result.preview.length,textureScale:bone.textureScale??1}})
+  const visibleStats={...stats,...chainSummary}
   const id=randomUUID(),expires=Date.now()+900_000
   if(pending.size>=3)pending.delete(pending.keys().next().value!)
-  pending.set(id,{id,project:p.id,revision:p.revision,job:q.job,fingerprint:mark,bone,preview:result.preview,stats:result.manifest.stats,warnings:result.manifest.warnings,expires,roles:result.manifest.roles,upscaleAssets:up?.assets})
+  pending.set(id,{id,project:p.id,revision:p.revision,job:q.job,fingerprint:mark,bone,preview:result.preview,stats:visibleStats,warnings:result.manifest.warnings,expires,roles:result.manifest.roles,upscaleAssets:up?.assets})
   setTimeout(()=>pending.delete(id),900_000).unref()
-  return {job:id,bone,stats:result.manifest.stats,warnings:result.manifest.warnings,roles:result.manifest.roles,assets:up?.assets??[]}
+  return {job:id,bone,stats:visibleStats,warnings:result.manifest.warnings,roles:result.manifest.roles,assets:up?.assets??[]}
 }
 export async function decideRig(p:Project,input:unknown){
   const q=jobRequest.extend({accept:z.boolean()}).parse(input),d=lookup(p.id,q.job)
-  if(!q.accept){pending.delete(d.id);return {ok:true}}
+  if(!q.accept){pending.delete(d.id);logEvent('rig-decision',{rigTrace:traceRigDraft(d.job),outcome:'rejected'});return {ok:true}}
   if(d.revision!==p.revision||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다. 다시 리깅하세요.')
   const current=getDecompositionDraft(p.id,d.job)
   if(fingerprint(current.parts)!==d.fingerprint)throw new Problem('가림 복원 후 다시 리깅하세요.')
   const finished=await finishDecomposition(p,d.job,true)
   if(!finished.ok||!finished.assets)throw new Problem('파트 승인 실패')
   pending.delete(d.id)
+  logEvent('rig-decision',{rigTrace:traceRigDraft(d.job),outcome:'ok',stats:{parts:d.bone.parts.length,textureScale:d.bone.textureScale??1}})
   return {ok:true,bone:d.bone,assets:[...finished.assets,...d.upscaleAssets??[]],source:current.source,qa:current.qa}
 }
 

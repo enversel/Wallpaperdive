@@ -15,7 +15,7 @@ import { root, resolveStorageRoot, Problem } from './storage.ts'
  */
 export type LogLevel = 'off'|'errors'|'normal'|'debug'
 const phases = [
- 'rig-upscale','str-inference','str-review','ueco-mask','ueco-image','ueco-hidden-review','server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
+ 'rig-source','rig-evidence','rig-evidence-part','rig-evidence-contact','rig-joint-proposal','rig-joint-proposal-part','rig-joint-accepted','rig-joint-accepted-part','rig-native-build','rig-recheck','rig-part-binding','rig-chain-audit','rig-chain','rig-chain-incomplete','rig-preview-ready','rig-decision','motion-intent','motion-preflight','motion-planner','motion-plan-track','motion-plan-ik-target','motion-compile','motion-anatomy','motion-ik-chain','motion-intent-qa','motion-seam-coverage','motion-seam-skipped','motion-joint-seam','motion-mesh-fold','motion-visual-qa','motion-decision','rig-upscale','str-inference','str-review','ueco-mask','ueco-image','ueco-hidden-review','server-start','server-error','client-error','sheet-checkpoint','sheet-recovery','request-start','request-end','request-error','input-validated',
  'provider-selected','provider-start','provider-answer','provider-complete','provider-error','image-output',
  'sheet-stage','sheet-alpha','sheet-key','sheet-inventory','sheet-approval','sheet-plan',
  'decomposition-plan','sam-predict','see-through-predict','see-through-refine','sheet-prepare','sheet-part','sheet-composite','sheet-review','anchor-order','anchor-checkpoint','anchor-recover','assembly-plan-validated','assembly-components',
@@ -29,7 +29,7 @@ const routes = new Set([
  '/', '/list','/delete-project','/create','/import','/save','/detect','/upload','/inspect-image','/open','/restore','/duplicate','/export','/backup',
  '/chat','/generate','/suggest','/split','/decide','/parts/decide','/draft/key','/draft/reset',
  '/dive/rig-upscale','/str/start','/str/open','/str/review','/str/repair','/str/export','/dive/engines','/dive/see-through','/dive/see-refine','/dive/analyze','/dive/direct','/dive/prepare','/dive/repair','/dive/repair-file','/dive/repair-decide',
- '/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
+ '/dive/rig-diagnostic','/dive/motion-decision','/dive/manual-repair','/dive/rig','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/decide','/dive/finish','/dive/standalone',
  '/dive/sheet-generate','/dive/sheet-import','/dive/sheet-reopen','/dive/sheet-key','/dive/sheet-approve',
  '/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/parallel-dday/reassemble','/parallel-dday/recover-sheet','/parallel-dday/open','/parallel-dday/approve','/parallel-dday/export',
  '/dday/plan','/dday/start','/dday/open','/dday/candidate','/dday/sam-review','/dday/sam-remask','/dday/sam-budget','/dday/sam-foreground','/dday/adjust','/dday/decide','/dday/replan','/dday/reuse','/dday/delete-candidate','/dday/undo-cut','/dday/export','/dive/psd-import','/ueco/prepare','/ueco/status','/ueco/restore','/ueco/export','/dive/psd-export','/dive/psd-plan','/dive/psd-analyze',
@@ -40,7 +40,7 @@ const outcomes = new Set(['ok','error','cancelled','rejected','start','warning']
 const reasons = new Set([
  'invalid-input','invalid-image','no-alpha','opaque-output','alpha-halo','alpha-empty','alpha-fringe',
  'sheet-connected','component-count','components-empty','component-assignment','invalid-plan','invalid-hierarchy','empty-mask',
- 'invalid-rig','validation-failed','revision-mismatch','expired','provider-unavailable','provider-timeout','provider-refused',
+ 'rig-missing-chain','rig-binding-mismatch','rig-mesh-no-trace','rig-mesh-alpha-loss','motion-missing-chain','motion-constraint','motion-hinge-limit','motion-bend-reversal','motion-chain-invalid','motion-limb-transform','motion-joint-turn-limit','motion-duplicate-chain','motion-target-time','motion-target-contact','motion-intent-mismatch','motion-contact-error','motion-target-error','motion-intent-unavailable','motion-gait-insufficient','motion-joint-seam','motion-mesh-fold','motion-visual-unavailable','motion-seam-no-motion','motion-seam-no-chain','motion-seam-parent-unknown','motion-seam-slot-missing','motion-seam-slot-multiple','motion-seam-rest-alpha-missing','motion-seam-rest-gap','invalid-rig','validation-failed','revision-mismatch','expired','provider-unavailable','provider-timeout','provider-refused',
  'provider-quota','provider-format','eco-missing-candidate','eco-empty-layer','eco-hidden-support-uncertain','eco-partial-overlap-uncertain','eco-hidden-outside-support','eco-outside-source-silhouette','eco-hidden-area-excess','eco-ownership-uncertain','eco-exposure-seam-gap','eco-seed-weak','eco-seed-unconfirmed','studio-render','dive-render','storage-unavailable','budget-exceeded','cancelled','unsupported','unknown',
 ])
 const planFields=new Set(['parts','id','name','role','side','parentId','zOrder','points','holes','pivot','joint','occludedBy','repairPoints','repairHoles','confidence','unknown'])
@@ -52,20 +52,45 @@ const knownErrorCodes = new Set([
  'PROVIDER_ANSWER_LIMIT','DECOMPOSITION_JSON_SYNTAX','DECOMPOSITION_SCHEMA','DECOMPOSITION_GEOMETRY','ANCHOR_ORDER_JSON','ANCHOR_ORDER_SCHEMA','ANCHOR_ORDER_GEOMETRY','ASSEMBLY_COMPONENT_LIMIT','ASSEMBLY_PIXEL_LIMIT','ASSEMBLY_ALPHA_EMPTY','ASSEMBLY_INVALID_PLAN',
  'ERR_HTTP_HEADERS_SENT','UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','UND_ERR_SOCKET',
 ])
+const sides=new Set(['left','right','center','unknown','both','unspecified'])
+const limbKinds=new Set(['arm','leg'])
+const joints=new Set(['shoulder','elbow','wrist','hip','knee','ankle'])
+const bends=new Set(['positive','negative','ambiguous','rest'])
+const motionKinds=new Set(['walk','sit','stand','squat','wave','raise-arms','hair','idle','free'])
+const sideBases=new Set(['screen','physical','unspecified'])
+const channels=new Set(['rotation','x','y','scaleX','scaleY'])
+const meshes=new Set(['mesh','region','none'])
+const meshModes=new Set(['traced','grid','region'])
+const clipKinds=new Set(['Idle','Hover','React','Recover','custom','setup'])
 const allowedStats = [
  'width','height','bytes','inputBytes','outputBytes','sourceWidth','sourceHeight','sheetWidth','sheetHeight',
  'pixels','visiblePixels','transparentPixels','opaquePixels','partialAlphaPixels','alphaPixels','fringePixels','trimmedPixels',
  'usedDirectML','overlapPixels','unassignedPixels','nearOpaquePixels','removedPixels','keyedPixels','connectedPixels','discardedPixels','repairPixels','repairFilledPixels','ignoredPixels','sourcePixels','outputPixels','sourceEligible','sourceEdges','matches','inliers','assignedPixels',
  'components','parts','ignored','alphaThreshold','omittedPixels','omittedAlphaSum','attachments','bones','slots','meshes','triangles','warnings','findings','attempts','alpha','transparent','imageCallsUsed','imageCallsCap','maskClosed','samScore','coverage',
- 'normalizedDigits','jsonOffset','partIndex','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate','anchors','registrationBefore','registrationAfter','registrationDxAbs','registrationDyAbs','registrationDxNegative','registrationDyNegative',
+ 'rigParts','partIndex','parentPartIndex','otherPartIndex','boneIndex','expectedParentBoneIndex','parentBoneIndex','slotIndex','upperBoneIndex','middleBoneIndex','endBoneIndex','targetIndex','keyCount','trackCount','phaseCount','clipCount','clipIndex','chainCount','armChains','legChains','ambiguousChains','boundParts','unboundParts','upperParts','middleParts','endParts','meshVertices','weightedMeshes','boxX','boxY','pivotX','pivotY','jointX','jointY','boneX','boneY','boneRotation','boneLength','textureScale','rootParts','depthPixels','meanDepth','missingHiddenPixels','boundaryContacts','relationCount','depthLayers','jointProvided','parentChanged','roleChanged','sideChanged','contactX','contactY','targetX','targetY','targetAngle','planted','startSec','endSec','timeSec','minValue','maxValue','restFlexion','maxFlexion','extensionTolerance','maxUpperDelta','maxEndDelta','clamped','anatomicalClamped','violation','maxErrorPx','maxPlantErrorPx','maxPlantAngleErrorDeg','samples','blocked','partialAllowed','requestedRepetitions','holdSeconds','maxChange','seam','restGap','maxGap','foldTriangles','jointSeams','seamsTotal','seamsEligible','seamsChecked','seamsSkipped','seamSamplesMissing','meshFolds','estimatedSteps','leftLiftPx','rightLiftPx','leftWaveReversals','rightWaveReversals','pelvisTravelRelativeFeetPx','kneeFlexChangeDeg','estimatedHoldSeconds','leftContactFraction','rightContactFraction','leftAnkleStationarySeconds','rightAnkleStationarySeconds','leftKneeRangeDeg','rightKneeRangeDeg','leftHandLiftPx','rightHandLiftPx','maxObservedChange','maxPositionRangePx','maxRotationRangeDeg','maxScaleRange','frameCount','targetCount','motionPlanBytes','rigDurationMs','leftAnkleDriftPx','rightAnkleDriftPx','normalizedDigits','jsonOffset','pointIndex','revision','inputCount','outputCount','planParts','planComponents','elapsedMs','durationMs','status','silhouetteIoU','rgbaMatchRate','anchors','registrationBefore','registrationAfter','registrationDxAbs','registrationDyAbs','registrationDxNegative','registrationDyNegative',
 ] as const
 type StatsKey=typeof allowedStats[number]
+const signedStats=new Set<StatsKey>(['boneX','boneY','boneRotation','targetX','targetY','targetAngle','minValue','maxValue','restFlexion'])
 export type LogDetails = {
  provider?: unknown
  error?: unknown
  reason?: unknown
  field?: unknown
  partRole?: unknown
+ expectedParentRole?: unknown
+ actualParentRole?: unknown
+ rigTrace?: unknown
+ motionTrace?: unknown
+ side?: unknown
+ limbKind?: unknown
+ joint?: unknown
+ bend?: unknown
+ motionKind?: unknown
+ sideBasis?: unknown
+ channel?: unknown
+ meshKind?: unknown
+ meshMode?: unknown
+ clipKind?: unknown
  outcome?: unknown
  stats?: Partial<Record<StatsKey,number>>
 }
@@ -108,7 +133,7 @@ function safeStats(input:LogDetails['stats']){
  for(const k of allowedStats){
   try{
    const n=input[k]
-   if(typeof n==='number'&&Number.isFinite(n)&&n>=0&&n<=1_000_000_000)result[k]=Math.round(n*10000)/10000
+   if(typeof n==='number'&&Number.isFinite(n)&&n>=(signedStats.has(k)?-1_000_000_000:0)&&n<=1_000_000_000)result[k]=Math.round(n*10000)/10000
   }catch{/* hostile/unexpected getter */}
  }
  return Object.keys(result).length?result:undefined
@@ -124,6 +149,11 @@ function validInteger(value:number|undefined,def:number,lo:number,hi:number){
 export function createDiagnostics(storageRoot:string,options:Options={}){
  const level=levelOf(options.level),maxBytes=validInteger(options.maxBytes,1024*1024,512,8*1024*1024),backups=validInteger(options.backups,3,0,5)
  const context=new AsyncLocalStorage<RequestState>(),states=new WeakMap<RequestTrace,RequestState>()
+ // Only server-created, short-lived unrelated diagnostic traces can be logged.
+ // Never accept a project/job/asset ID from the request as a trace.
+ const traces=new Set<string>()
+ function newDiagnosticTrace(){const t=randomUUID();traces.add(t);if(traces.size>512)traces.delete(traces.keys().next().value!);return t}
+ const safeTrace=(t:unknown)=>typeof t==='string'&&traces.has(t)?t:undefined
  let warned=false
  let canonicalRoot:string|undefined
  const activeName='Wallpaperdive.log'
@@ -208,11 +238,12 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
    const failure=!!error||outcome==='error'||outcome==='cancelled'||safePhase==='server-error'||safePhase==='request-error'||safePhase==='provider-error'||safePhase==='cancelled'
    if(level==='errors'&&!failure)return
    if(state&&level==='normal'&&!failure&&(state.method!=='POST'||state.route==='/parallel-dday/open'&&['request-start','request-end'].includes(safePhase)))return
-   const provider=safeChoice(detail.provider,providers),stats=safeStats(detail.stats),reason=safeChoice(detail.reason,reasons),field=safeChoice(detail.field,planFields),partRole=safeChoice(detail.partRole,partRoles)
+   const provider=safeChoice(detail.provider,providers),stats=safeStats(detail.stats),reason=safeChoice(detail.reason,reasons),field=safeChoice(detail.field,planFields),partRole=safeChoice(detail.partRole,partRoles),expectedParentRole=safeChoice(detail.expectedParentRole,partRoles),actualParentRole=safeChoice(detail.actualParentRole,partRoles)
+   const rigTrace=safeTrace(detail.rigTrace),motionTrace=safeTrace(detail.motionTrace),side=safeChoice(detail.side,sides),limbKind=safeChoice(detail.limbKind,limbKinds),joint=safeChoice(detail.joint,joints),bend=safeChoice(detail.bend,bends),motionKind=safeChoice(detail.motionKind,motionKinds),sideBasis=safeChoice(detail.sideBasis,sideBases),channel=safeChoice(detail.channel,channels),meshKind=safeChoice(detail.meshKind,meshes),meshMode=safeChoice(detail.meshMode,meshModes),clipKind=safeChoice(detail.clipKind,clipKinds)
    append({
     ts:new Date().toISOString(),
     ...(state?{request:state.id,method:state.method,route:state.route}:{route:'system'}),
-    phase:safePhase,...(outcome?{outcome}:{}),...(provider?{provider}:{}),...(reason?{reason}:{}),...(field?{field}:{}),...(partRole?{partRole}:{}),...(error?{error}:{}),...(stats?{stats}:{}),
+    phase:safePhase,...(rigTrace?{rigTrace}:{}),...(motionTrace?{motionTrace}:{}),...(side?{side}:{}),...(limbKind?{limbKind}:{}),...(joint?{joint}:{}),...(bend?{bend}:{}),...(motionKind?{motionKind}:{}),...(sideBasis?{sideBasis}:{}),...(channel?{channel}:{}),...(meshKind?{meshKind}:{}),...(meshMode?{meshMode}:{}),...(clipKind?{clipKind}:{}),...(outcome?{outcome}:{}),...(provider?{provider}:{}),...(reason?{reason}:{}),...(field?{field}:{}),...(partRole?{partRole}:{}),...(expectedParentRole?{expectedParentRole}:{}),...(actualParentRole?{actualParentRole}:{}),...(error?{error}:{}),...(stats?{stats}:{}),
    })
   }catch{/* diagnostics cannot affect an application operation */}
  }
@@ -237,7 +268,7 @@ export function createDiagnostics(storageRoot:string,options:Options={}){
   const outcome=cancelled?'cancelled':state.failed||code===undefined||code>=400?'error':'ok'
   record('request-end',{outcome,stats:{status:code,elapsedMs:Math.max(0,Math.round(performance.now()-state.started))}},state)
  }
- return {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest,startDiagnosticSession}
+ return {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest,startDiagnosticSession,newDiagnosticTrace}
 }
 const diagnostics=createDiagnostics(root,{level:levelOf(process.env.WALLPAPERDIVE_LOG)})
-export const {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest,startDiagnosticSession}=diagnostics
+export const {beginDiagnosticRequest,withDiagnosticRequest,logEvent,endDiagnosticRequest,startDiagnosticSession,newDiagnosticTrace}=diagnostics

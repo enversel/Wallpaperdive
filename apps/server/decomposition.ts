@@ -1,3 +1,4 @@
+import {traceRigDraft,logRigJointPlan} from './rig-diagnostics.ts'
 import {readLayeredPsd,writeLayeredPsd} from './psd.ts'
 import {parseModelJson} from './model-json.ts'
 import fs from 'node:fs'
@@ -493,11 +494,12 @@ export function applyPsdMetadata(p:Project,input:unknown){
  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다.')
  const d=lookup(p.id,q.job)
  if(d.busy)throw new Problem('다른 작업 진행 중')
- const plan=psdMetadataPlan(p,q.job,q.plan)
+ const oldPlan=d.plan,started=performance.now(),plan=psdMetadataPlan(p,q.job,q.plan)
  check(p)
  d.plan=plan
  const byId=new Map(plan.parts.map(v=>[v.id,v]))
  d.chunks=d.chunks.map(c=>({ ...c,raw:{...c.raw,name:byId.get(c.raw.id)!.name,role:byId.get(c.raw.id)!.role,side:byId.get(c.raw.id)!.side,parentId:byId.get(c.raw.id)!.parentId,pivot:byId.get(c.raw.id)!.pivot,joint:byId.get(c.raw.id)!.joint} }))
+ try{logRigJointPlan(traceRigDraft(q.job),plan,'accepted',oldPlan,performance.now()-started)}catch{/* diagnostic only */}
  return publicView(q.job,d)
 }
 

@@ -259,6 +259,9 @@ try{
  await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click()
  await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint')
  await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor();await page.getByRole('button',{name:'원본 텍스처로 되돌리기'}).click();await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor({state:'detached'})
+ await page.getByRole('button',{name:'현재 리그 진단 · 로그 기록'}).click()
+ await page.getByText('확인된 IK 체인: 팔 0 / 다리 0 · 방향 미확정 0',{exact:true}).waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint')
  // Real STR-to-rig UI: one approved planning image and one optional rendered
  // review request. The fake Codex supplies native keys only, never an image.
  await page.getByLabel('OpenBone 모션 요청').fill('앞머리를 부드럽게 살랑이게 해줘')
@@ -276,7 +279,20 @@ try{
  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
  await page.getByText(/모션 계획 중단.*CLI 호출 없음/).waitFor()
  assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\njoint\nmotion\nmotion-review')
+ const logfile=join(dir,'projects','logs','Wallpaperdive.log')
+ // Decision logging is asynchronous and deliberately cannot block the editor.
+ const until=Date.now()+5000;while(!readFileSync(logfile,'utf8').includes('"phase":"motion-decision"')&&Date.now()<until)await new Promise(r=>setTimeout(r,50))
+ const logText=readFileSync(logfile,'utf8'),events=logText.trim().split('\n').map(line=>JSON.parse(line))
+ const rigSource=events.find(e=>e.phase==='rig-source'),audit=events.find(e=>e.phase==='rig-chain-audit'),motion=events.find(e=>e.phase==='motion-intent'&&e.motionKind==='hair')
+ assert(rigSource?.rigTrace&&audit?.rigTrace===rigSource.rigTrace&&motion?.rigTrace===rigSource.rigTrace)
+ assert.equal(audit.stats.armChains,0);assert.equal(audit.stats.legChains,0);assert.equal(audit.stats.boundParts,2)
+ for(const phase of ['rig-evidence','rig-evidence-part','rig-joint-proposal-part','rig-joint-accepted-part','rig-part-binding','rig-chain-incomplete','rig-preview-ready','rig-decision','rig-recheck'])assert(events.some(e=>e.phase===phase&&e.rigTrace===rigSource.rigTrace),phase)
+ for(const phase of ['motion-planner','motion-plan-track','motion-compile','motion-anatomy','motion-intent-qa','motion-seam-coverage','motion-review','motion-visual-qa','motion-decision'])assert(events.some(e=>e.phase===phase&&e.motionTrace===motion.motionTrace),phase)
+ assert(events.some(e=>e.phase==='motion-seam-coverage'&&e.motionTrace===motion.motionTrace&&e.reason==='motion-seam-no-chain'&&e.stats.seamsChecked===0))
+ const denied=events.find(e=>e.phase==='motion-preflight'&&e.reason==='motion-missing-chain'&&e.stats.blocked===1)
+ assert(denied?.motionTrace);assert(!events.some(e=>e.phase==='motion-planner'&&e.motionTrace===denied.motionTrace))
+ assert(!logText.includes(d.asset)&&!logText.includes('st_front')&&!logText.includes('source.png')&&!logText.includes('앞머리를 부드럽게'))
  assert.deepEqual(errors,[])
- console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA and no-CLI missing-chain guard.')
+ console.log('STR browser: BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard and correlated privacy-safe rig diagnostics.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

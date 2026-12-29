@@ -185,3 +185,22 @@ test('ECO diagnostic role and reason are closed vocabulary, no arbitrary names',
  assert.equal(rows(r)[0].partRole,'tail');assert.equal(rows(r)[0].reason,'eco-hidden-area-excess')
  assert.equal(rows(r)[1].partRole,undefined);assert.equal(rows(r)[1].reason,undefined)
 })
+
+test('rig diagnostics correlate only server-minted traces, retain signed safe geometry and reject arbitrary IDs/names',t=>{
+ const root=fixture(t),d=createDiagnostics(root,{warn:false}),first=d.beginDiagnosticRequest('POST','/dive/rig'),later=d.beginDiagnosticRequest('POST','/dive/rig-edit')
+ const trace=d.newDiagnosticTrace(),motion=d.newDiagnosticTrace(),fakeId='12345678-1234-1234-1234-123456789abc',secret='PRIVATE_RIG_NAME_or_prompt'
+ d.withDiagnosticRequest(first,()=>{d.logEvent('rig-part-binding',{rigTrace:trace,partRole:'forearm',side:'left',expectedParentRole:'upper_arm',actualParentRole:'torso',meshKind:'region',outcome:'warning',reason:'invalid-hierarchy',stats:{partIndex:8,parentPartIndex:4,expectedParentBoneIndex:11,parentBoneIndex:7,boneRotation:-85,boxX:123,boneY:-5}})
+  d.logEvent('rig-chain-incomplete',{rigTrace:fakeId,side:secret,partRole:secret,motionKind:secret,expectedParentRole:secret,actualParentRole:secret,stats:{partIndex:2,secret} as LogDetails['stats']})
+ })
+ d.withDiagnosticRequest(later,()=>{d.logEvent('motion-plan-ik-target',{rigTrace:trace,motionTrace:motion,bend:'negative',stats:{targetIndex:0,targetX:-10,targetY:50,timeSec:0,targetAngle:-60,planted:1}})
+  d.logEvent('motion-seam-skipped',{rigTrace:trace,motionTrace:motion,limbKind:'arm',joint:'shoulder',reason:'motion-seam-rest-gap',outcome:'warning',stats:{restGap:5}})})
+ d.endDiagnosticRequest(first,200);d.endDiagnosticRequest(later,200)
+ const raw=fs.readFileSync(filename(root),'utf8'),lines=rows(root)
+ assert(!raw.includes(fakeId));assert(!raw.includes(secret))
+ const binding=lines.find(x=>x.phase==='rig-part-binding'),target=lines.find(x=>x.phase==='motion-plan-ik-target')
+ assert.equal(binding.rigTrace,trace);assert.equal(target.rigTrace,trace);assert.equal(target.motionTrace,motion);assert.notEqual(binding.request,target.request)
+ assert.equal(binding.stats.boneRotation,-85);assert.equal(binding.stats.boneY,-5);assert.equal(binding.actualParentRole,'torso')
+ assert.equal(target.stats.targetX,-10);assert.equal(target.stats.targetAngle,-60)
+ assert.equal(lines.find(x=>x.phase==='motion-seam-skipped').reason,'motion-seam-rest-gap')
+ assert.equal(lines.find(x=>x.phase==='rig-chain-incomplete').rigTrace,undefined)
+})

@@ -112,7 +112,7 @@ async function renderChecks(f:Awaited<ReturnType<typeof figure>>,d:OpenBoneDocum
  assert(q.qa.seam<.005)
  assert.equal(q.qa.warnings.length,0,JSON.stringify(q.qa))
  const constraints=deriveMotionConstraints(f.rig,f.document),seams=await reviewJointSeams(d,f.pngs,clip,q.qa.times,constraints)
- assert(seams.length>=8,JSON.stringify(seams));assert(seams.every(v=>!v.warning),JSON.stringify(seams))
+ assert(seams.reports.length>=8,JSON.stringify(seams));assert(seams.reports.every(v=>!v.warning),JSON.stringify(seams));assert.equal(seams.coverage.total,12);assert(seams.coverage.checked>=8)
  assert.equal(inspectMeshFolds(d,clip).length,0)
  const planning=await renderMotionReference(f.document,f.pngs,clip,constraints);assert(planning.length>1000);assert.equal((await sharp(planning).metadata()).height,height+36)
 }

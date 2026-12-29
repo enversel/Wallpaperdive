@@ -36,6 +36,7 @@ export interface RigManifest {
   warnings:string[]
   roles:{part:string;role:string;slot:string;bone:string}[]
   clips:string[]
+  meshAudit:{part:string;mode:'region'|'traced'|'grid';reason?:'rig-mesh-no-trace'|'rig-mesh-alpha-loss';alphaPixels:number}[]
 }
 function hashPng(b:Buffer){return createHash('sha256').update(b).digest('hex')+'.png'}
 const flex=new Set(['hair','front_hair','back_hair','tail','skirt','cloth','sleeve'])
@@ -101,7 +102,7 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
  const by=new Map<string,{p:RigPartInput;slot:string;image:string;attachment:string;alpha:Uint8Array}>()
  const masks=new Map<string,PartMask>()
  const pngs=new Map<string,Buffer>()
- const warnings:string[]=[]
+ const warnings:string[]=[],meshAudit:RigManifest['meshAudit']=[]
  for(let i=0;i<parts.length;i++){
   const p=parts[i],b=p.box
   if(b.x+b.width>width||b.y+b.height>height||p.asset.width!==b.width||p.asset.height!==b.height||hashPng(p.png)!==p.asset.id)throw Error('파츠 크기/해시 불일치')
@@ -109,7 +110,8 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
   if(meta.format!=='png'||meta.width!==b.width||meta.height!==b.height||(meta.pages??1)!==1)throw Error('PNG 파츠 형식 오류')
   const rgba=await sharp(p.png,{limitInputPixels:12_000_000}).toColourspace('srgb').ensureAlpha().raw().toBuffer()
   const alpha=new Uint8Array(b.width*b.height)
-  for(let k=0;k<alpha.length;k++)alpha[k]=rgba[4*k+3]
+  let alphaPixels=0
+  for(let k=0;k<alpha.length;k++){alpha[k]=rgba[4*k+3];if(alpha[k])alphaPixels++}
   if(!alpha.some(v=>v>0))throw Error('빈 파츠는 리깅할 수 없습니다')
   const slot='slot_part_'+i,image='img_part_'+i,attachment='part_'+i
   pngs.set(p.asset.id,p.png)
@@ -121,11 +123,14 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
   // Use native traced geometry for the parts that need deformation, otherwise an exact quad.
   const traced=flex.has(p.role)?traceMesh(alpha,b.width,b.height,placement,{threshold:0,padding:2,maxHull:48,interior:Math.max(4,Math.floor(Math.min(b.width,b.height)/5),Math.ceil(Math.max(b.width,b.height)/20))}):null
   if(traced&&coversAlpha(traced,alpha,b.width,b.height)){
+   meshAudit.push({part:p.id,mode:'traced',alphaPixels})
    store.apply('addMesh',{slot,name:attachment,image,...traced,activate:true})
   }else if(flex.has(p.role)){
+   meshAudit.push({part:p.id,mode:'grid',reason:traced?'rig-mesh-alpha-loss':'rig-mesh-no-trace',alphaPixels})
    warnings.push(p.name+': 원본 픽셀 보존을 위해 격자 메쉬 사용')
    store.apply('addMesh',{slot,name:attachment,image,...placement,cols:4,rows:6,activate:true})
   }else{
+   meshAudit.push({part:p.id,mode:'region',alphaPixels})
    store.apply('addRegion',{slot,name:attachment,image,...placement,activate:true})
   }
  }
@@ -223,7 +228,7 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
   stats.vertices+=a.vertices.length/2;stats.triangles+=a.triangles.length/3;if(a.weights)stats.weightedMeshes++
  }
  const preview=await renderRigPreview(document,pngs,0)
- return {document,manifest:{engineVersion:OPENBONE_VERSION,stateMachine:sm,stats,warnings:[...new Set(warnings)].slice(0,32),roles,clips:document.animations.map(a=>a.name)},preview}
+ return {document,manifest:{engineVersion:OPENBONE_VERSION,stateMachine:sm,stats,warnings:[...new Set(warnings)].slice(0,32),roles,clips:document.animations.map(a=>a.name),meshAudit},preview}
 }
 function checkedPngs(document:unknown,pngs:ReadonlyMap<string,Buffer>){
  const d=validateRigDocument(document,[...pngs.keys()])
