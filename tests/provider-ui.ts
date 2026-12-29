@@ -126,9 +126,16 @@ try {
     await page.locator('.layername').filter({hasText:'노을 하늘'}).first().click()
     await page.getByLabel('에셋 분류').selectOption('캐릭터')
     await click('AI 투명 에셋 재생성')
+    // The manual-mode notice can already be visible for the previous cloud.png
+    // attachment. Wait for the actual new intent to reach the controlled textarea
+    // and replace the attachment, not for a notice that predates this action.
+    await page.waitForFunction(()=>document.querySelector<HTMLTextAreaElement>('.assistant textarea')?.value.includes('첨부한 인물'))
     await page.getByText(/전송되지 않습니다/).waitFor()
     assert.equal(await imageSelect.inputValue(),'manual','repair must not switch to Codex or another image service')
     assert.ok((await prompt.inputValue()).includes('첨부한 인물'))
+    assert.equal(await page.locator('.assistant').getByLabel('cloud.png',{exact:true}).count(),0,'old reference must be replaced')
+    assert.ok(await page.locator('.assistant').getByLabel('sky.png',{exact:true}).isChecked(),'repair must attach the selected asset')
+    assert.equal(generations.length,1,'preparing a repair must not transmit anything')
     assert.ok(await page.getByRole('button',{name:'이미지 생성',exact:true}).isDisabled())
     await imageSelect.selectOption('gemini-api')
     assert.equal(await chatSelect.inputValue(),'claude')
@@ -138,6 +145,8 @@ try {
     assert.equal(generations.length,2)
     assert.equal(generations[1].provider,'gemini-api')
     assert.equal(generations[1].attachments.length,1)
+    assert.notEqual(generations[1].attachments[0],generations[0].attachments[0],'repair must send the newly selected asset, not the stale one')
+    assert.ok(generations[1].prompt.includes('첨부한 인물'),'request must use the new repair prompt')
     await page.getByLabel('도우미 작업',{exact:true}).selectOption('chat')
     assert.equal(await imageSelect.inputValue(),'gemini-api')
     assert.equal(await page.getByLabel('추론',{exact:true}).inputValue(),'high')
