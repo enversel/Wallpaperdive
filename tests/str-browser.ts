@@ -205,6 +205,9 @@ try{
  // Paint unowned background: it must be excluded and disclosed, not lock repair/export.
  await dialog.getByRole('button',{name:'가려진 부분 브러시',exact:true}).click()
  const stray=await coord(10,110);await page.mouse.click(stray.x,stray.y)
+ // A narrow erased seam between visible and hidden pixels under front hair.
+ await dialog.getByLabel('브러시 반경 (원본 px)').selectOption('2')
+ const seam=await coord(58,59);await page.mouse.click(seam.x,seam.y,{button:'right'})
  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
  await dialog.getByText('02　복원본 검수').waitFor()
  await dialog.getByLabel('미복원 파츠 목록').getByRole('button',{name:/back hair.*후보 미연결/}).waitFor()
@@ -227,6 +230,7 @@ try{
  // Whole-part restoration is available even after all hidden pixels were filled.
  await dialog.getByRole('button',{name:'back hair 전체 파츠 복원 (1회)',exact:true}).click()
  await dialog.getByRole('button',{name:'전체 복원 취소',exact:true}).waitFor()
+ await dialog.getByText(/접합 틈 보정 [1-9][0-9]*px/).waitFor()
  const selectedBytes=async()=>{const url=await dialog.getByAltText('조립본',{exact:true}).getAttribute('src');return sharp(await (await page.request.get(origin+url)).body()).ensureAlpha().raw().toBuffer()}
  const visibleIndex=((90-filled.box.y)*filled.box.width+90-filled.box.x)*4
  assert.deepEqual([... (await selectedBytes()).subarray(visibleIndex,visibleIndex+4)],[216,144,80,255])
@@ -242,6 +246,9 @@ try{
  assert.deepEqual(wholeBack.box,filled.box)
  assert.deepEqual([...wholeBack.rgba.subarray(visibleIndex,visibleIndex+4)],[216,144,80,255])
  assert.deepEqual([...wholeBack.rgba.subarray(fi,fi+4)],[216,144,80,255])
+ const bridgeIndex=((59-filled.box.y)*filled.box.width+58-filled.box.x)*4
+ assert.equal(filled.rgba[bridgeIndex+3],0)
+ assert.deepEqual([...wholeBack.rgba.subarray(bridgeIndex,bridgeIndex+4)],[216,144,80,255])
  assert.deepEqual(wr.parts.find(p=>p.id==='st_front')!.rgba,repairedResult.parts.find(p=>p.id==='st_front')!.rgba)
  await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
