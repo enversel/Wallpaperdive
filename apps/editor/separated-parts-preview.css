@@ -1,0 +1,59 @@
+/* The ownership comparison and contact sheet share the existing canvas area. */
+.dive-ownership-review {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+.dive-separated-preview {
+  padding: 14px 0 4px;
+  margin-top: 12px;
+  border-top: 1px solid var(--border, #414750);
+}
+.dive-separated-heading h4 {
+  margin: 0 0 5px;
+}
+.dive-separated-heading p {
+  margin: 0 0 12px;
+  font-size: 12px;
+  opacity: .8;
+}
+.dive-separated-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(132px, 100%), 1fr));
+  gap: 8px;
+}
+.dive-separated-card {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border, #414750);
+  border-radius: 6px;
+  overflow: hidden;
+  background: #191e25;
+}
+.dive-separated-image {
+  display: grid;
+  place-items: center;
+  height: 128px;
+  padding: 6px;
+  background: repeating-conic-gradient(#15191f 0 25%, #303641 0 50%) 50%/16px 16px;
+}
+.dive-separated-image img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.dive-separated-card figcaption {
+  display: grid;
+  gap: 3px;
+  padding: 7px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.dive-separated-card figcaption span,
+.dive-separated-card figcaption code {
+  opacity: .82;
+  font-size: 11px;
+}

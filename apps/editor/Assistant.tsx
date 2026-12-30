@@ -1,64 +1,119 @@
+import {JobElapsed} from './JobElapsed'
 import { useRef, useState, useEffect } from 'react'
 import { Sparkles, RefreshCw, Send, Square, X } from 'lucide-react'
-import { apply, type Change, type Project } from '../../packages/schema'
-import { api, post, tabs, type Studio } from './studio'
+import {
+  apply,
+  categories,
+  type Asset,
+  type Category,
+  type Change,
+  type Project,
+} from '../../packages/schema'
+import { api, post, tabs, providerNames, imageProviderNames, type Studio, type ConversationProvider, type ImageProvider, type Capability } from './studio'
 import { Check, Icon } from './controls'
-import type { detect } from '../server/providers'
-type Info = Awaited<ReturnType<typeof detect>>
-export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
-  const { p, report } = s
-  const [info, show] = useState<Info>(),
-    [provider, choose] = useState('manual'),
-    [model, pick] = useState(''),
-    [effort, setEffort] = useState('')
-  const [input, type] = useState(''),
-    [job, start] = useState(''),
-    [files, attach] = useState<string[]>([])
+const capabilityLabel: Record<Capability, string> = {
+  ready: '사용 가능',
+  unknown: '미확인',
+  unavailable: '미지원',
+  error: '오류',
+}
+export function Assistant({ s }: { s: Studio }) {
+  const { p, report, provider, activeProvider, activeImageProvider, providerInfo: info } = s
+  const [mode, setMode] = useState<'chat' | 'image'>('chat')
+  const [chatPrompt, setChatPrompt] = useState(''), [imagePrompt, setImagePrompt] = useState('')
+  const [chatFiles, setChatFiles] = useState<string[]>([]), [imageFiles, setImageFiles] = useState<string[]>([])
+  const [job, start] = useState('')
   const [change, set] = useState<{ base: Project; id?: string; q: Change }>()
-  const [generate, image] = useState(false),
-    [alpha, transparent] = useState(false),
-    [blob, stage] = useState<Blob>()
+  const source = s.imageProvider
+  const [alpha, transparent] = useState(false), [draft, stage] = useState<Asset>()
+  const [requestedAlpha, requested] = useState(false), [matteColor, setMatteColor] = useState('#ff00ff'), [matteTolerance,setMatteTolerance]=useState(30)
+  const [style, describe] = useState(''),
+    [resolution, resize] = useState('1536×1024'),
+    [sheet, split] = useState(false)
   const cancel = useRef<AbortController | null>(null)
+  const imageMode = mode === 'image'
+  const input = imageMode ? imagePrompt : chatPrompt,
+    type = imageMode ? setImagePrompt : setChatPrompt,
+    files = imageMode ? imageFiles : chatFiles,
+    attach = imageMode ? setImageFiles : setChatFiles
+  const generate = imageMode && source !== 'manual'
+  const models = imageMode ? s.imageModels : s.availableModels,
+    model = imageMode ? s.imageModel : s.model,
+    effort = imageMode ? s.imageEffort : s.effort,
+    pick = imageMode ? s.pickImageModel : s.pick,
+    setEffort = imageMode ? s.setImageEffort : s.setEffort
+  const selected = models.find((m) => m.model === model)
+  const diveTarget = s.layer && !s.layer.locked && s.layer.assetId &&
+    p.assets.find((a) => a.id === s.layer!.assetId)?.category === '캐릭터' ? s.layer : undefined
+  const refs = p.assets.filter((a) => files.includes(a.id))
+  const refsAllowed = imageMode
+    ? activeImageProvider?.capabilities.referenceImageEdit === 'ready'
+    : activeProvider?.capabilities.imageInput === 'ready'
+  const resolutions = activeImageProvider?.resolutions ?? []
+  const target = resolutions.includes(resolution) ? resolution : resolutions[0]
+  const selectedName = imageMode ? imageProviderNames[source] : providerNames[provider]
+  const chatReady = provider === 'mock' || (provider !== 'manual' && activeProvider?.ready && activeProvider.capabilities.text === 'ready')
+  const imageReady = generate && activeImageProvider?.ready && activeImageProvider.capabilities.generate === 'ready' && !!target
+  const canRequest = (imageMode ? imageReady : chatReady) &&
+    files.length === refs.length && (!refs.length || refsAllowed) &&
+    refs.reduce((n, a) => n + a.bytes, 0) <= 20 * 1024 ** 2
+  function choose(value: ConversationProvider) {
+    s.chooseProvider(value)
+    setChatFiles([])
+    setMode('chat')
+  }
+  function chooseImage(value: ImageProvider) {
+    s.setImageProvider(value)
+    setMode('image')
+  }
+  useEffect(() => {
+    if (!s.imageIntent || job || draft) return
+    // Do not switch accounts/vendors merely because the user requested a repair.
+    // The user selects a reference-compatible image provider and confirms sending.
+    setMode('image')
+    setImageFiles(s.imageIntent.id?[s.imageIntent.id]:[])
+    setImagePrompt(s.imageIntent.prompt)
+    transparent(s.imageIntent.transparent??['캐릭터', '모브', '이펙트'].includes(s.imageIntent.category))
+    if(s.imageIntent.reset){split(s.imageIntent.sheet===true);describe('')}
+    s.setImageIntent(undefined)
+  }, [s.imageIntent, job, draft])
+  useEffect(() => {
+    if (source !== 'manual'&&!s.imageIntent) transparent(['캐릭터', '모브', '이펙트'].includes(s.category))
+  }, [source, s.category])
   useEffect(() => () => cancel.current?.abort(), [])
-  const selected = info?.models.find((m) => m.model === model)
   async function run() {
-    if (!input.trim() || job) return
-    const base = p,
-      id = s.selected
-    if (
-      generate &&
-      !confirm(
-        'https://api.openai.com/v1/images/generations 에 문구를 전송합니다. 1536 × 1024 이미지 한 장의 API 비용이 발생할 수 있습니다. 진행할까요?',
-      )
-    )
-      return
+    if (!input.trim() || job || !canRequest || (generate && draft)) return
+    const base = p, id = s.selected
+    if (!imageMode && refs.length && !confirm(
+      providerNames[provider] + '에 선택한 이미지와 요청 내용을 전송할까요?\n' + refs.map((a) => a.name).join(', '),
+    )) return
+    if (generate && !confirm([
+      selectedName,
+      s.category + ' · ' + (style || '자유 스타일') + ' · 목표 ' + target + ' · ' +
+        (alpha ? '투명 요청' : '불투명') + ' · ' + (sheet ? '파트 시트' : '단일 구성'),
+      '참조 전송 · ' + (refs.map((a) => a.name).join(', ') || '없음'),
+      '설명과 위 설정을 보내 이미지 한 장을 요청할까요?',
+    ].join('\n'))) return
     const controller = (cancel.current = new AbortController())
     start('응답 대기 중')
     set(undefined)
     try {
       const ref = await s.flush()
-      if (generate) {
-        const response = await post(
-          'generate',
-          { prompt: input, transparent: alpha, confirmed: true },
-          controller.signal,
-        )
-        if (!response.ok) throw Error((await response.json()).error)
-        stage(await response.blob())
-        return
-      }
+      const common = { ...ref, model, effort, attachments: refs.map((a) => a.id), prompt: input }
       const response = await post(
-        'chat',
-        {
-          ...ref,
-          phase: tabs[s.tab],
-          layer: id,
-          provider,
-          model,
-          effort,
-          attachments: files,
-          prompt: input,
-        },
+        generate ? 'generate' : 'chat',
+        generate
+          ? {
+              ...common,
+              confirmed: true,
+              provider: source,
+              style,
+              resolution: target,
+              category: s.category,
+              transparent: alpha,
+              sheet,
+            }
+          : { ...common, phase: tabs[s.tab], layer: id, provider },
         controller.signal,
       )
       if (!response.ok) throw Error((await response.json()).error)
@@ -74,6 +129,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
           const e = JSON.parse(line)
           if (e.error) throw Error(e.error)
           if (e.status) start(e.status)
+          if (e.draft) {stage(e.draft); requested(e.requestedAlpha === true)}
           if (e.record) {
             s.setRecords((r) => [...r, e.record].slice(-30))
             type('')
@@ -91,7 +147,7 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
   }
   const open = s.ai || s.tab === 0
   return (
-    <div className={open ? 'assistant open' : 'assistant'} hidden={!open}>
+    <div className={open ? 'assistant open' : 'assistant'} hidden={!open} data-agent-image-mode={mode} data-agent-job={job?'busy':'idle'} data-agent-draft={draft?'ready':'none'}>
       <h3>
         <Sparkles />
         AI 도우미
@@ -107,200 +163,230 @@ export function Assistant({ s, imageAPI }: { s: Studio; imageAPI: boolean }) {
       </h3>
       <fieldset disabled={!!job}>
         <div className="row">
-          대화 제공자
-          <Icon
-            i={RefreshCw}
-            title="CLI 탐지"
-            click={async () => {
-              start('설치 및 인증 확인 중')
-              try {
-                show(await api('detect'))
-                pick('')
-                setEffort('')
-              } catch (e) {
-                report(e)
-              } finally {
-                start('')
-              }
-            }}
-          >
+          대화·분석 제공자
+          <Icon i={RefreshCw} title="CLI 탐지" click={s.refreshProviders} disabled={s.providerChecking}>
             CLI 탐지
           </Icon>
         </div>
-        <select
-          aria-label="대화 제공자"
-          value={provider}
-          onChange={(e) => {
-            choose(e.target.value)
-            pick('')
-            setEffort('')
-            attach([])
-          }}
-        >
-          <option value="manual">수동 편집</option>
-          <option disabled={!info?.ready} value="codex">
-            Codex · {info?.status || '탐지 필요'}
-          </option>
-          <option value="mock">로컬 테스트 · 고정 제안</option>
+        <select aria-label="대화 제공자" value={provider} onChange={(e) => choose(e.target.value as ConversationProvider)}>
+          <option value="manual">{providerNames.manual}</option>
+          {(['codex', 'claude', 'gemini', 'grok', 'cursor', 'antigravity'] as const).map((id) => {
+            const detected = info?.providers.find((v) => v.id === id)
+            return <option key={id} value={id} disabled={!detected?.ready}>
+              {providerNames[id]} · {detected?.status || '탐지 필요'}
+            </option>
+          })}
+          <option value="mock">{providerNames.mock}</option>
         </select>
+        {s.providerChecking && <p>설치 · 계정 · 모델 확인 중…</p>}
         {info && (
           <details>
-            <summary>
-              {info.version || 'Codex'} · {info.status}
-            </summary>
-            {info.other.map((v) => (
-              <p key={v.id}>
-                {v.id} · {v.found ? '경로 감지' : '경로 없음'} · 연결 미지원
-              </p>
-            ))}
+            <summary>CLI 연결 및 기능 상태</summary>
+            {(['codex', 'claude', 'gemini', 'grok', 'cursor', 'antigravity'] as const).map((id) => {
+              const v = info.providers.find((entry) => entry.id === id)
+              return <div key={id}>
+                <p>{providerNames[id]} · {v?.version || '버전 미확인'} · {v?.status || '탐지 필요'}</p>
+                {v?.authentication === 'unknown' && <p>계정 상태 미확인 · 실제 요청에서 확인합니다.</p>}
+                {v?.authentication === 'required' && <p>해당 CLI의 공식 로그인 후 다시 탐지하세요.</p>}
+                {v && <p>대화 {capabilityLabel[v.capabilities.text]} · 이미지 분석 {capabilityLabel[v.capabilities.imageInput]}
+                  {' · '}구조화 제안 {capabilityLabel[v.capabilities.structuredOutput]} · 모델 목록 {capabilityLabel[v.capabilities.modelCatalog]}
+                  {' · '}추론 {capabilityLabel[v.capabilities.effortOptions]} · 이미지 생성 {capabilityLabel[v.capabilities.nativeImageGenerate]}
+                  {' · '}참조 편집 {capabilityLabel[v.capabilities.referenceImageEdit]} · 중지 {capabilityLabel[v.capabilities.cancellation]}</p>}
+              </div>
+            })}
+            {info.diagnostic && <p>Codex 진단 · {info.diagnostic}</p>}
           </details>
         )}
-        {!info && (
-          <p>Codex CLI가 설치되어 있다면 탐지를 실행하세요. 다른 CLI 5종은 경로만 확인합니다.</p>
-        )}
-        {provider === 'codex' && (
-          <>
-            {!info?.models.length && <p>모델 목록을 받지 못했습니다. CLI 기본 설정으로 요청합니다.</p>}
-            <select
-              aria-label="모델"
-              value={model}
-              onChange={(e) => {
-                pick(e.target.value)
-                setEffort('')
-              }}
-            >
-              <option value="">CLI 기본 모델</option>
-              {info?.models.map((m) => (
-                <option key={m.model}>{m.model}</option>
-              ))}
-            </select>
-            <select
-              aria-label="추론"
-              disabled={!selected}
-              value={effort}
-              onChange={(e) => setEffort(e.target.value)}
-            >
-              <option value="">기본 추론</option>
-              {selected?.supportedReasoningEfforts.map((v) => (
-                <option key={v.reasoningEffort}>{v.reasoningEffort}</option>
-              ))}
-            </select>
-          </>
-        )}
-        <h4>이미지 제공자</h4>
-        <select
-          aria-label="이미지 제공자"
-          value={generate ? 'api' : 'local'}
-          onChange={(e) => image(e.target.value === 'api')}
-        >
-          <option value="local">파일 가져오기</option>
-          <option value="api" disabled={!imageAPI}>
-            OpenAI Images {imageAPI ? '' : '· 서버 키 필요'}
-          </option>
+        <h4>이미지 제공자 · 별도 선택</h4>
+        <select aria-label="이미지 제공자" value={source} onChange={(e) => chooseImage(e.target.value as ImageProvider)}>
+          <option value="manual">{imageProviderNames.manual}</option>
+          {(['codex', 'api', 'gemini-api'] as const).map((id) => {
+            const detected = info?.imageProviders.find((v) => v.id === id)
+            return <option key={id} value={id} disabled={!detected?.ready}>
+              {imageProviderNames[id]} · {detected?.status || '탐지 필요'}
+            </option>
+          })}
         </select>
-        {generate ? (
+        <p>대화·이미지 제공자 및 모델·추론 설정은 이 브라우저에 별도로 저장됩니다. 서버 재실행 후에도 유지되며, 실제 지원 여부는 다시 확인합니다.</p>
+        <label className="row">도우미 작업
+          <select aria-label="도우미 작업" value={mode} onChange={(e) => setMode(e.target.value as typeof mode)}>
+            <option value="chat">대화 · 분석</option>
+            <option value="image">이미지 생성 · 복원</option>
+          </select>
+        </label>
+        {((!imageMode && provider !== 'manual' && provider !== 'mock') || generate) && <>
+          <h4>{imageMode ? '이미지 생성 모델' : '대화·분석 모델'}</h4>
+          {imageMode && source !== 'codex' ? <p>
+            {activeImageProvider?.model || '기본 모델'} · 독립 API 설정(대화 모델과 별개)
+          </p> : <>
+            <select aria-label="모델" value={model} onChange={(e) => pick(e.target.value)}>
+              <option value="">CLI 기본 모델</option>
+              {models.map((m) => <option key={m.model} value={m.model}>{m.model}{m.isDefault ? ' · 기본' : ''}</option>)}
+            </select>
+            <select aria-label="추론" disabled={!selected?.supportedReasoningEfforts.length} value={effort}
+                onChange={(e) => setEffort(e.target.value)}>
+              <option value="">기본 추론</option>
+              {selected?.supportedReasoningEfforts.map((v) => <option key={v.reasoningEffort}>{v.reasoningEffort}</option>)}
+            </select>
+          </>}
+          {!imageMode && activeProvider?.authentication === 'unknown' &&
+            <p>로그인 여부는 실제 요청에서 확인됩니다. 오류 시 해당 CLI에서 로그인 후 다시 탐지하세요.</p>}
+        </>}
+        {imageMode && source === 'manual' && <p>
+          파일을 직접 가져오거나, 이미지 생성·편집을 지원하는 제공자를 선택하세요.
+          {refs.length > 0 && ' 첨부 및 복원 요청은 선택한 제공자에게 직접 보내기 전까지 전송되지 않습니다.'}
+        </p>}
+        {generate && (
           <>
+            <label className="row">
+              목적
+              <select aria-label="생성 분류" value={s.category} onChange={(e) => {
+                s.categorize(e.target.value as Category)
+                transparent(['캐릭터', '모브', '이펙트'].includes(e.target.value))
+              }}>
+                {categories.map((c) => <option key={c}>{c}</option>)}
+              </select>
+            </label>
+            <input placeholder="스타일 · 예: 수채화" maxLength={160} value={style} onChange={(e) => describe(e.target.value)} />
+            <label className="row">
+              목표 크기
+              <select aria-label="이미지 목표 크기" value={target || ''} onChange={(e) => resize(e.target.value)}>
+                {resolutions.length ? resolutions.map((v) => <option key={v}>{v}</option>) : <option value="">미확인</option>}
+              </select>
+            </label>
             <Check text="투명 배경" value={alpha} set={transparent} />
-            <p>OpenAI API · gpt-image-1.5 · 1536 × 1024</p>
-          </>
-        ) : (
-          <>
-            {s.records.length > 0 && (
-              <details>
-                <summary>로컬 기록 ({s.records.length})</summary>
-                {s.records.map((r, i) => (
-                  <p key={i}>
-                    {r.provider} {r.model} · {r.prompt}
-                    <br />
-                    {r.answer}
-                  </p>
-                ))}
-              </details>
-            )}
-            {provider === 'codex' && (
-              <>
-                <p>
-                  Codex에 현재 단계, 선택 레이어 설정과 효과, 요청 문구, 아래 첨부만 전송됩니다. 계정
-                  한도가 소모될 수 있습니다.
-                </p>
-                <details>
-                  <summary>첨부 {files.length}개</summary>
-                  {p.assets.map((a) => (
-                    <Check
-                      key={a.id}
-                      text={a.name}
-                      value={files.includes(a.id)}
-                      set={(v) =>
-                        attach(v ? [...files, a.id].slice(0, 4) : files.filter((id) => id !== a.id))
-                      }
-                    />
-                  ))}
-                </details>
-                {files.map((id) => (
-                  <small key={id}>{p.assets.find((a) => a.id === id)?.name} </small>
-                ))}
-              </>
-            )}
+            {alpha && activeImageProvider?.capabilities.transparentOutput !== 'ready' &&
+              <p>실제 투명 출력은 보장되지 않습니다. 결과를 확인하고 단색 배경 제거·수동 보정할 수 있습니다.</p>}
+            <Check text="파트 시트 구성 요청" value={sheet} set={split} />
+            <p>한 장 · {source === 'codex' ? 'ChatGPT 계정 한도 사용' : '선택한 API 계정 과금'} · 결과의 투명도와 실제 크기를 검사합니다.</p>
+            {activeImageProvider &&
+              <p>생성 {capabilityLabel[activeImageProvider.capabilities.generate]} · 참조 이미지 편집 {capabilityLabel[activeImageProvider.capabilities.referenceImageEdit]}</p>}
           </>
         )}
-        {(generate || provider !== 'manual') && (
+        {!imageMode && s.records.length > 0 && (
+          <details>
+            <summary>로컬 기록 ({s.records.length})</summary>
+            {s.records.map((r, i) => <p key={i}>{r.provider} {r.model} · {r.prompt}<br />{r.answer}</p>)}
+          </details>
+        )}
+        {!imageMode && provider !== 'manual' && provider !== 'mock' && <p>
+          요청 내용은 {providerNames[provider]}의 선택 계정으로 전송되며 해당 계정의 사용량이 적용될 수 있습니다.
+        </p>}
+        {files.length !== refs.length && <p className="warn">첨부 에셋이 변경됐습니다. <button onClick={() => attach([])}>첨부 해제</button></p>}
+        {(refsAllowed || refs.length > 0) && (
           <>
-            <textarea
-              value={input}
-              maxLength={4000}
-              onChange={(e) => type(e.target.value)}
-              placeholder={generate ? '생성할 이미지 설명' : '장면을 어떻게 바꿀까요?'}
-            />
-            <button
-              className="primary wide"
-              disabled={!input.trim() || (!generate && provider === 'codex' && !info?.ready)}
-              onClick={run}
-            >
-              <Send />
-              {generate ? '이미지 생성' : provider === 'mock' ? '테스트 제안 요청' : 'Codex에 전송'}
-            </button>
+            {!imageMode && refsAllowed && <p>현재 단계·선택 레이어·효과·요청 및 선택한 첨부 이미지만 전송합니다.</p>}
+            {!refsAllowed && refs.length > 0 && <p className="warn">선택한 제공자는 참조 이미지 입력·편집 여부가 확인되지 않았습니다. 첨부를 해제하거나 지원되는 제공자를 선택하세요. 첨부 없이 몰래 전송하지 않습니다.</p>}
+            <details open={!!refs.length}>
+              <summary>참조 첨부 {refs.length}/4 · 최대 20 MiB</summary>
+              {refsAllowed && <label className="outline">
+                사진 추가 · 라이브러리에 보관
+                <input hidden type="file" multiple accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
+                  const uploaded = Array.from(e.target.files ?? [])
+                  e.target.value = ''
+                  try {
+                    const added = await s.upload(uploaded, false, undefined, true)
+                    attach((old) => [...new Set([...old, ...added.map((a) => a.id)])].slice(0, 4))
+                  } catch (err) { report(err) }
+                }} />
+              </label>}
+              {p.assets.filter((a) => refsAllowed || files.includes(a.id)).map((a) => <Check key={a.id} text={a.name}
+                value={files.includes(a.id)} set={(v) => attach((old) => v && refsAllowed
+                  ? [...new Set([...old,a.id])].slice(0, 4) : old.filter((id) => id !== a.id))} />)}
+              {refs.reduce((n, a) => n + a.bytes, 0) > 20 * 1024 ** 2 && <p className="warn">참조 이미지 합계 20 MiB를 초과했습니다.</p>}
+            </details>
           </>
         )}
+        {(!imageMode && (provider !== 'manual' || diveTarget)) || imageMode ? <>
+          <textarea value={input} maxLength={4000} onChange={(e) => type(e.target.value)}
+            placeholder={imageMode ? '생성하거나 복원할 이미지 설명' : '장면을 어떻게 바꿀까요?'} />
+          {(imageMode || provider !== 'manual') && <button className="primary wide" data-agent-target={imageMode?'image-generate':undefined}
+            disabled={!input.trim() || !canRequest || (s.providerChecking && (imageMode || provider !== 'mock')) || (generate && !!draft)}
+            onClick={run}>
+            <Send />
+            {imageMode ? '이미지 생성' : provider === 'mock' ? '테스트 제안 요청' : (provider === 'codex' ? 'Codex' : providerNames[provider]) + '에 전송'}
+          </button>}
+          {diveTarget && <button className="outline wide" disabled={!input.trim()} onClick={() => {
+            s.setDiveIntent({ layerId: diveTarget.id, brief: input.trim() })
+            s.setTab(2)
+            s.chat(false)
+          }}><Sparkles /> Dive 제작 시작</button>}
+        </> : <p>수동으로 이미지·레이어·리깅을 편집할 수 있습니다. AI 분석에는 지원되는 대화 제공자를 선택하세요.</p>}
       </fieldset>
       {!job &&
         !change &&
-        !generate &&
-        provider === 'codex' &&
-        s.records.at(-1)?.provider === 'codex' && <p>{s.records.at(-1)?.answer}</p>}
+        !imageMode &&
+        provider !== 'manual' &&
+        s.records.at(-1)?.provider === provider && <p>{s.records.at(-1)?.answer}</p>}
       {job && (
         <p>
-          {job}
+          {job}<JobElapsed active={!!job}/>
           {cancel.current && (
-            <button onClick={() => cancel.current?.abort()}>
+            <button data-agent-cancel onClick={() => cancel.current?.abort()}>
               <Square />
               중지
             </button>
           )}
         </p>
       )}
-      {blob && (
-        <>
-          <img
-            className="generated"
-            ref={(img) => {
-              if (!img) return
-              const url = URL.createObjectURL(blob)
-              img.src = url
-              return () => URL.revokeObjectURL(url)
-            }}
-          />
-          <button
-            onClick={() =>
-              s
-                .upload([new File([blob], 'generated.png')], true)
-                .then(() => stage(undefined))
-                .catch(report)
-            }
-          >
-            승인 및 추가
-          </button>
-          <button onClick={() => stage(undefined)}>거절</button>
-        </>
+      {draft && (
+        <div className="result">
+          <h4>승인 대기 · 15분</h4>
+          <img className="generated" src={'/draft/' + p.id + '/' + draft.generation!.job + '?v=' + draft.id} />
+          <p>
+            {draft.source} · {draft.category} · {draft.width} × {draft.height} ·{' '}
+            {draft.transparent ? '투명 확인' : '불투명'}
+          </p>
+          {requestedAlpha && !draft.transparent && <p className="warn">투명 배경이 아닙니다. 단색 배경을 직접 제거하거나 불투명 원본으로 승인하세요.</p>}
+          {(!draft.transparent || draft.derivedFrom) && <details open>
+            <summary>단색 배경 제거 · 원본 보존</summary>
+            <p>이미지 가장자리에 이어진 선택 색만 제거합니다. 배경색과 비슷한 캐릭터 부분은 미리보기로 확인하세요.</p>
+            <label className="row">배경색<input type="color" value={matteColor} onChange={e=>setMatteColor(e.target.value)}/></label>
+            <label className="row">허용 오차<input type="range" min={0} max={100} value={matteTolerance} onChange={e=>setMatteTolerance(+e.target.value)}/>{matteTolerance}</label>
+            <button disabled={!!job} onClick={async ()=>{
+              start('단색 배경 처리 중')
+              try {stage(await api('draft/key',{...(await s.flush()),job:draft.generation!.job,color:matteColor,tolerance:matteTolerance}))}
+              catch(e){report(e)} finally{start('')}
+            }}>배경 제거 미리보기</button>
+            {draft.derivedFrom && <button disabled={!!job} onClick={async ()=>{
+              try{stage(await api('draft/reset',{...(await s.flush()),job:draft.generation!.job}))}catch(e){report(e)}
+            }}>원본으로 복원</button>}
+          </details>}
+          {[true, false].map((accept) => (
+            <button
+              key={String(accept)} data-agent-target={accept?'image-approve':undefined} data-agent-reject={!accept?'image':undefined}
+              disabled={!!job}
+              onClick={async () => {
+                start('처리 중')
+                try {
+                  if (accept && (p.layers.length >= 64 || p.assets.length + (draft.derivedFrom ? 2 : 1) > 128))
+                    throw Error('레이어 또는 에셋 한도를 확인하세요')
+                  const asset = await api('decide', {
+                    ...(await s.flush()),
+                    job: draft.generation!.job,
+                    accept,
+                    allowOpaque: accept && requestedAlpha && !draft.transparent,
+                  })
+                  if (accept) {
+                    const {original,...value}=asset
+                    s.register([value],undefined,false,original?[original]:[])
+                    s.chat(false)
+                    setImageFiles([])
+                    setImagePrompt('')
+                  }
+                  stage(undefined)
+                } catch (e) {
+                  report(e)
+                  if (!accept) stage(undefined)
+                } finally {
+                  start('')
+                }
+              }}
+            >
+              {accept ? (requestedAlpha && !draft.transparent ? '불투명 원본으로 승인' : '승인 및 추가') : '거절'}
+            </button>
+          ))}
+        </div>
       )}
       {change && (
         <>

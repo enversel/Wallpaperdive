@@ -241,7 +241,7 @@ header {
 }
 .project span,
 .layername span:last-child,
-.assets button span:last-child {
+.assets .asset-add span:last-child {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -418,7 +418,14 @@ h4 button,
   gap: 13px 8px;
   margin-top: 15px;
 }
-.assets button {
+.assets .asset-card {
+  min-width: 0;
+  display: flex;
+  position: relative;
+}
+.assets .asset-add {
+  width: 100%;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -427,11 +434,29 @@ h4 button,
   align-items: flex-start;
   font-size: 11px;
 }
+.delete-item {
+  color: #e69b9b;
+  flex: none;
+  padding: 5px;
+}
+.delete-item:hover:not(:disabled) {
+  background: #73363b;
+  color: #fff;
+}
+.assets .delete-item {
+  position: absolute;
+  right: 3px;
+  top: 3px;
+  padding: 4px;
+  background: #171c25e8;
+  border-color: #555b65;
+}
+.assets .delete-item svg { width: 13px; height: 13px; }
 .assets .thumb {
   width: 100%;
   aspect-ratio: 1.3;
 }
-.assets button span:last-child {
+.assets .asset-add span:last-child {
   max-width: 100%;
 }
 main {
@@ -763,6 +788,14 @@ footer svg.lucide {
   border: 1px solid #343b49;
   border-radius: 12px;
 }
+.saved-project-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.saved-project-row .wide { min-width: 0; flex: 1; justify-content: flex-start; }
+.saved-project-row .wide span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.saved-project-row .wide svg { margin-left: auto; }
 .modal input {
   margin: 12px 0;
 }
@@ -854,3 +887,69 @@ fieldset label,
 .modal label {
   overflow-wrap: anywhere;
 }
+.workshop {
+  width: min(1120px, 94vw);
+  background: var(--panel);
+  border: 1px solid #414750;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.workshop h3 {
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--border);
+}
+.parts-grid {
+  display: grid;
+  grid-template-columns: 1fr 320px;
+  height: min(76vh, 740px);
+}
+.part-canvas {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-width: 0;
+  padding: 18px;
+  overflow: hidden;
+  background: repeating-conic-gradient(#15191f 0 25%, #1c2128 0 50%) 50%/24px 24px;
+}
+.part-canvas svg {
+  touch-action: none;
+  overflow: visible;
+}
+.part-canvas circle {
+  cursor: grab;
+}
+.part-canvas polygon {
+  cursor: pointer;
+}
+.part-canvas canvas {
+  width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+.part-tools {
+  padding: 18px;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+}
+.part-tools input,
+.part-tools select {
+  min-width: 0;
+}
+.warn {
+  color: #ffb979;
+}
+.generated {
+  background: repeating-conic-gradient(#323841 0 25%, #1c2128 0 50%) 50%/20px 20px;
+}
+
+/* Dive review pairs preserve alpha and fit large source artwork. */
+.dive-workshop .part-tools textarea { width: 100%; min-height: 75px; resize: vertical; }
+.dive-workshop .part-tools .row select { max-width: 63%; }
+.dive-workshop .part-canvas img { object-fit: contain; max-width: 100%; max-height: 62vh; }
+.dive-workshop .part-canvas canvas { max-width: 100%; max-height: 62vh; height: auto; }
+.dive-workshop .part-tools .result { margin: 8px 0; padding: 10px; }
+
+.rig-region-preview{position:relative;width:100%;max-height:320px;overflow:hidden;background:#151d29;cursor:crosshair;margin:8px 0}
+.rig-region-preview img{width:100%;height:100%;object-fit:fill;display:block;pointer-events:none}
+.rig-region-preview span{position:absolute;transform:translate(-50%,-50%);border:2px solid;pointer-events:none;background:#56e6c418;box-sizing:border-box}

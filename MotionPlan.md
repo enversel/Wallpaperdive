@@ -1,0 +1,12 @@
+# WallpaperDive 자연어 리깅 모션 (DDAY 후속)
+기준: DDAY 971015a. 기존 분절/복원/PSD 및 승인 정책 변경 금지. 참고: [Agent Sprite Forge (MIT)](https://github.com/0x0funky/agent-sprite-forge), 특히 codeart2d/rig_animate.py, painted_motion.py, animation-review.md. ASF의 코드/문서 아이디어를 참고하되 고해상도 RGBA에 픽셀 팔레트/흑백 알파 제약을 강제하지 않는다. 외부 코드 복사 없이 TS/OpenBone 0.6에 맞춰 자체 구현한다.
+
+## 1. MotionPlan과 IK
+- 선택한 clip 및 실제 body role, part/slot/bone ID, 부모, rest pivot, world 좌표, limb chain, 기존 키를 데이터로 전달. AI는 목표/시간/관절·접지/표정·가림을 선언; 프로그램의 좁은 스키마만 받는다.
+- 기존 ops(setKeys)는 호환 유지. MotionPlan은 요약, 시간별 phase, ops, IK chain targets, attachment switches, draw order, 선택적 변형 이미지 요청을 구조화한다. 본은 현재 리그에 존재해야 하며 숫자/시간/중복/관계/범위 검증. Pose setup/다른 clip 건드리지 않음.
+- 두 뼈대 IK: thigh→shin→foot 또는 upper_arm→forearm→hand의 직계 계층만, 관절 위치는 실제 rest/pose world transform. 목표는 원본 artboard 좌표(y-down); 각 좌표를 skeleton space(y-up)으로 변환. 체인의 길이 및 bend(원본 방향 또는 명시), 필요 시 말단 world angle로 목표 위치에 도달하도록 샘플에서 rotation을 계산해 OpenBone 키로 bake. 부모 등 이미 기획한 움직임을 고려; stretch 금지, 비정상 shear/scale chain/도달불가를 오류 또는 경고로. 접지 구간의 목표는 월드 고정, 샘플 오차와 보간 사이 오차 수치 검증. 단순 스윙은 FK 유지. 루프 0/T 및 단발 rest 복귀 검증. 이동은 root 키, 다리 꼬기는 IK+draw order, 하품은 얼굴 지역+교체 파츠; 각 자세가 원본에 없는 표면이면 hybrid 선택.
+- 렌더/시각 검사: 현재 한 프레임 대신 0, T/8…T, 계획 key/phase와 전환점 등을 제한 샘플. 실제 OpenBone Canvas 렌더, 프레임 시트, 알파 내용/경계 닿음/모션 진행/루프 seam 비교, IK 잔차와 접지 drift. 기존 clip과 비교, 훼손 없는 원본 보존. 숫자는 자연스러운 연기/정체성 보증이 아니다. 명시 허용 시 실제 시트 비전 검수, 경고와 위치를 표시. 사용자 승인/거절 가능; 잘못된 구조는 승인이 아니라 수정 요청 필요.
+- 3. 표정/가림: native slot attachment(variant) stepped timeline, drawOrder 순열. 지정 slot만 교체, 모든 슬롯 유일한 순열, setup 및 타 clip 불변; 앵커/원본 슬롯 위치 그대로 보존. 매칭 크기와 해시/texture budget 검증. 동일 이름/없는 slot·이미지 거부. 눈/입 표현은 기존 자산이 없으면 생성 안 함(옵션 4 필요).
+- 4. ImageGen 혼합: 사용자가 이미지 전송 허용한 경우에만, 현재 사용자가 선택한 제공자. AI 요청은 특정 slot의 variant와 서술만. 기존 part + 원본 전체 포즈 참조 + 물리적 원래 crop/frame 좌표를 전달; true alpha/gutter/shape-size/anchor 검사. 정렬 고정된 기존 texture 공간의 대체 그림만 저장(기존 mesh UV나 region 기하 그대로); 생성한 variant만 native slot switch; 전체 다시 그리거나 기존 assets 덮어쓰지 않음. 실제 알파·프레임·변형 검증에 실패한 파츠만 최대 1회 재요청. 생성 실패 시 이전 문서 유지. 승인 전 자산은 미등록 상태로 저장되고 후보 전체를 검토; 승인 시 문서와 이미지 자산 한 번에 추가. 변형이 crop을 넘겨야 하는 포즈, 180° 회전·다른 카메라에 필요한 새 rig의 자동 생성은 이 단계에서 해결되지 않으며 기존 rig를 다시 분절해야 함.
+- provider별 텍스트/이미지 옵션을 따름. 새로운 외부 API 비용/전송은 명시. AI가 임의 코드, 경로, script, 계층 삭제, 외부 파일 쓸 수 없음.
+- 검사: 실제 native runtime fixture(양쪽 다리, 모션 키, 접지, loop, 비정상 reach, 전환, 얼굴 교체/가림 순서), 복원된 기존 프로젝트 미영향, mock provider end-to-end, asset save/reload/export, Windows CI. 실제 ImageGen의 미술 품질은 실기 별도.

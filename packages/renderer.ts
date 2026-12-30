@@ -1,5 +1,34 @@
-import type { Layer, Pose, Project } from './schema'
+import type { Layer, Pose, Project, RigClickRegion } from './schema'
+import {drawClock,clockTickPeriod} from './clock'
+import {clickSprites,sampleClickSprite,MAX_CLICK_SPRITES,type ClickSprite} from './click-image'
 
+// Installed only in the editor and rig-capable export bundle. Ordinary scenes
+// never import OpenBone or start an additional animation loop.
+export interface FrameRig {
+  canvas: HTMLCanvasElement
+  advance(seconds: number): void
+  draw(): void
+  pointer(type: 'move' | 'down' | 'up', x: number, y: number): void
+  resize(width:number,height:number): void
+  playClip?(animation:string):boolean
+  dispose(): void
+  reset?(): void
+  seek?(seconds:number): void
+  pause?(): void
+  resume?(): void
+}
+type RigLoader = (doc: Record<string,unknown>, resolveImage: (id:string)=>string) => Promise<FrameRig>
+let loadBoneRig: RigLoader | undefined
+export function setRigLoader(loader: RigLoader) { loadBoneRig = loader }
+
+
+export function inRegion(u:number,v:number,r:{area:'rect'|'circle';hx:number;hy:number;hw:number;hh:number}){
+    const a=(u-r.hx)*2/r.hw,b=(v-r.hy)*2/r.hh
+    return r.area==='circle'?a*a+b*b<=1:Math.abs(a)<=1&&Math.abs(b)<=1
+  }
+export function findRigClickRegion(zones:readonly RigClickRegion[],u:number,v:number){
+ return zones.findLast(r=>inRegion(u,v,r))
+}
 export function sample(l: Layer, t: number, out: Pose) {
   const keys = l.keys
   if (!keys.length) {
@@ -38,6 +67,20 @@ export function render(
     h = canvas.height,
     design = layout(w, h, p.fit)
   const cache = new Map<string, HTMLImageElement>()
+  const rigs = new Map<string,{document:Layer['boneRig'];player?:FrameRig;failed?:boolean}>()
+  function disposeRig(id:string){ const old=rigs.get(id);rigs.delete(id);old?.player?.dispose() }
+  function updateRigs(next:Project) {
+    for(const [id,r] of rigs) if(!next.layers.some(l=>l.id===id&&l.visible&&l.boneRig?.enabled&&l.boneRig===r.document)) disposeRig(id)
+    for(const l of next.layers){
+      if(!loadBoneRig || !l.visible || !l.boneRig?.enabled || rigs.has(l.id))continue
+      const bone=l.boneRig,entry:{document:Layer['boneRig'];player?:FrameRig;failed?:boolean}={document:bone}
+      rigs.set(l.id,entry)
+      void loadBoneRig(bone.document,src).then(player=>{
+        if(!alive||rigs.get(l.id)!==entry){player.dispose();return}
+        entry.player=player;if(paused||!playing)player.pause?.();player.seek?.(time);wake()
+      }).catch(()=>{if(rigs.get(l.id)===entry){entry.failed=true;console.warn('OpenBone layer could not load; rendering the original image.');wake()}})
+    }
+  }
   let front = 0,
     back = 0,
     opacity = 1
@@ -60,6 +103,7 @@ export function render(
       sh: number
     }
   >()
+  let lastRigTarget = ''
   let alive = true,
     paused = false,
     playing = true,
@@ -84,10 +128,13 @@ export function render(
   let burstX = 0,
     burstY = 0,
     burst = -10
-  let minute = -1,
-    clockText = ''
+  let clockStamp=-1,clockUnit=60000,clockDate=new Date()
+  const imageBursts:ClickSprite[]=[]
+  let clickSeed=0
   const active = new Map<string, number>()
+  const regionActive=new Map<string,number>()
   const pose = { x: 0, y: 0, opacity: 1, scale: 1, rotation: 0, frame: 0 }
+  const parentPose = { ...pose }
   const dots = Array.from({ length: 600 }, (_, i) => ({
     x: (i * 0.6180339) % 1,
     y: Math.sin(i * 74) ** 2,
@@ -99,19 +146,26 @@ export function render(
   }
   function update(next: Project) {
     p = next
+    updateRigs(next)
     front = p.layers.findLastIndex((l) => l.visible)
     back = p.layers.findIndex((l) => l.visible)
     design = layout(w, h, p.fit)
-    for (const id of cache.keys())
-      if (!p.layers.some((l) => l.visible && l.assetId === id)) cache.delete(id)
-    for (const l of p.layers) {
-      if (!l.visible || !l.assetId || cache.has(l.assetId)) continue
-      const img = new Image()
-      img.onload = wake
-      img.src = src(l.assetId)
-      cache.set(l.assetId, img)
+    const needed=new Set<string>()
+    for(const l of p.layers)if(l.visible&&(!l.rig||p.layers.some(x=>x.id===l.rig!.parent&&x.visible))){
+      if(l.assetId)needed.add(l.assetId)
+      if(l.trigger!=='off'&&l.action==='image'&&l.clickImage)needed.add(l.clickImage.assetId)
+    }
+    for(const id of cache.keys())if(!needed.has(id))cache.delete(id)
+    for(const id of needed)if(!cache.has(id)){
+      const img=new Image();img.onload=wake;img.src=src(id);cache.set(id,img)
+    }
+    for(let i=imageBursts.length-1;i>=0;i--){
+      const b=imageBursts[i],l=p.layers.find(l=>l.id===b.layer)
+      if(!l?.visible||(l.rig&&!p.layers.some(x=>x.id===l.rig!.parent&&x.visible))||l.action!=='image'||l.trigger==='off'||l.clickImage?.assetId!==b.effect.assetId||!needed.has(b.effect.assetId))imageBursts.splice(i,1)
     }
     for (const id of active.keys()) if (!p.layers.some((l) => l.id === id)) active.delete(id)
+    const regionKeys=new Set(p.layers.flatMap(l=>(l.rigClickRegions??[]).map(r=>l.id+':'+r.id)))
+    for(const k of regionActive.keys())if(!regionKeys.has(k))regionActive.delete(k)
     for (const id of bounds.keys()) if (!p.layers.some((l) => l.id === id)) bounds.delete(id)
     wake()
   }
@@ -121,11 +175,22 @@ export function render(
     design = layout(w, h, p.fit)
     wake()
   }
+  function localPoint(l:Layer,x:number,y:number){
+    const g=bounds.get(l.id);if(!g)return
+    const dx=x-g.x,dy=y-g.y
+    return {u:(dx*g.a+dy*g.b)/g.width+l.ax,v:(dy*g.a-dx*g.b)/g.height+l.ay}
+  }
   function hit(x: number, y: number, select = false) {
     for (let i = p.layers.length - 1; i >= 0; i--) {
       const l = p.layers[i],
         g = bounds.get(l.id)
-      if (!l.visible || !g || (select ? l.locked : l.trigger === 'off')) continue
+      if (
+        !l.visible ||
+        (l.rig && !p.layers.find((x) => x.id === l.rig!.parent)?.visible) ||
+        !g ||
+        (select ? l.locked : l.trigger === 'off' && !l.boneRig?.enabled)
+      )
+        continue
       const dx = x - g.x,
         dy = y - g.y
       const u = (dx * g.a + dy * g.b) / g.width + l.ax,
@@ -150,13 +215,21 @@ export function render(
         }
         return l
       }
-      const a = ((u - l.hx) * 2) / l.hw,
-        b = ((v - l.hy) * 2) / l.hh
-      if (l.area === 'circle' ? a * a + b * b <= 1 : Math.abs(a) <= 1 && Math.abs(b) <= 1) return l
+      if(l.boneRig?.enabled && u>=0 && u<1 && v>=0 && v<1) return l
+      if (inRegion(u,v,l)) return l
     }
   }
   function fire(l: Layer | undefined, x: number, y: number) {
     if (!l || elapsed - (active.get(l.id) ?? -Infinity) < l.cooldown * 1000) return
+    if(l.action==='image'){
+      const effect=l.clickImage,img=effect&&cache.get(effect.assetId)
+      if(!effect||!img?.naturalWidth)return
+      const boundsOf=bounds.get(l.id)
+      const centerX=effect.anchor==='center'&&boundsOf?boundsOf.x+(l.hx-l.ax)*boundsOf.width*boundsOf.a-(l.hy-l.ay)*boundsOf.height*boundsOf.b:x
+      const centerY=effect.anchor==='center'&&boundsOf?boundsOf.y+(l.hx-l.ax)*boundsOf.width*boundsOf.b+(l.hy-l.ay)*boundsOf.height*boundsOf.a:y
+      const sprites=clickSprites(l.id,effect,centerX/w,centerY/h,elapsed,++clickSeed)
+      imageBursts.splice(0,Math.max(0,imageBursts.length+sprites.length-MAX_CLICK_SPRITES));imageBursts.push(...sprites)
+    }
     active.set(l.id, elapsed)
     if (l.action === 'burst') {
       burst = elapsed
@@ -175,12 +248,39 @@ export function render(
     tx = x / w - 0.5
     ty = y / h - 0.5
     const target = hit(x, y)
-    if (click && target?.trigger === 'click') fire(target, x, y)
-    if (hover !== (target?.id || '')) {
+    const rigTarget = target?.boneRig?.enabled ? target : undefined
+    if(lastRigTarget && lastRigTarget!==rigTarget?.id) rigs.get(lastRigTarget)?.player?.pointer('move',-1e6,-1e6)
+    lastRigTarget=rigTarget?.id||''
+    if(rigTarget){
+      const g=bounds.get(rigTarget.id), player=rigs.get(rigTarget.id)?.player, bone=rigTarget.boneRig!
+      if(g&&player){
+        const dx=x-g.x,dy=y-g.y
+        const u=(dx*g.a+dy*g.b)/g.width+rigTarget.ax
+        const v=(dy*g.a-dx*g.b)/g.height+rigTarget.ay
+        const rx=u*bone.width,ry=v*bone.height
+        player.pointer('move',rx,ry)
+        if(click){
+          // The last-added region wins overlaps; never also fire native React.
+          const zones=rigTarget.rigClickRegions??[]
+          const zone=findRigClickRegion(zones,u,v)
+          if(zones.length){
+            if(zone){
+              const key=rigTarget.id+':'+zone.id
+              if(elapsed-(regionActive.get(key)??-Infinity)>=zone.cooldown*1000&&player.playClip?.(zone.animation))regionActive.set(key,elapsed)
+            }
+          }else{player.pointer('down',rx,ry);player.pointer('up',rx,ry)}
+        }
+        wake()
+      }
+    }
+    const local=target&&localPoint(target,x,y)
+    const effectTarget=target&&local&&target.trigger!=='off'&&inRegion(local.u,local.v,target)?target:undefined
+    if (click && effectTarget?.trigger === 'click') fire(effectTarget, x, y)
+    if (hover !== (effectTarget?.id || '')) {
       const old = p.layers.find((l) => l.id === hover)
       if (old?.trigger === 'exit') fire(old, x, y)
-      if (target?.trigger === 'enter') fire(target, x, y)
-      hover = target?.id || ''
+      if (effectTarget?.trigger === 'enter') fire(effectTarget, x, y)
+      hover = effectTarget?.id || ''
     }
     if (p.effects.parallax || p.layers.some((l) => l.follow)) wake()
   }
@@ -212,6 +312,32 @@ export function render(
     ctx.fillStyle = p.background
     ctx.fillRect(0, 0, w, h)
     const wave = Math.sin((tau * time) / p.duration)
+    function evaluate(l: Layer, pose: Pose) {
+      sample(l, time, pose)
+      if (
+        ((l.keys.length > 1 || l.frames > 1 || l.motion !== 'none') && (p.loop || time < p.duration)) ||
+        (tracking && l.follow)
+      )
+        animate = true
+      const phase = (tau * time) / p.duration
+      const power =
+        l.amplitude * (l.rig ? Math.sin(phase * 2) * (l.rig.kind === 'cloth' ? -1 : 1) : wave)
+      if (l.motion === 'float') pose.y += power * 0.06
+      if (l.motion === 'sway') pose.rotation += power * 10
+      if (l.motion === 'slide') pose.x += power * 0.06
+      if (l.motion === 'breathe' && !l.rig) pose.scale *= 1 + power * 0.06
+      let sy = l.motion === 'blink' ? 1 - 0.96 * Math.pow(Math.max(0, wave), 100) : 1
+      if (l.rig && l.motion === 'breathe') sy = 1 + power * 0.085
+      const progress = (elapsed - (active.get(l.id) ?? -1e6)) / 650
+      if (progress < 1) {
+        animate = true
+        const v = Math.sin(Math.PI * progress)
+        if (l.action === 'bounce') pose.y -= v * 0.1
+        if (l.action === 'spin') pose.rotation += 360 * progress
+        if (l.action === 'flash') pose.opacity *= 1 - v
+      }
+      return sy
+    }
     for (let i = 0; i < p.layers.length; i++) {
       const l = p.layers[i]
       if (!l.visible) continue
@@ -222,38 +348,50 @@ export function render(
             ? cache.get(l.assetId)
             : undefined
       if (img && !img.naturalWidth) continue
-      sample(l, time, pose)
-      if (
-        ((l.keys.length > 1 || l.frames > 1 || l.motion !== 'none') && (p.loop || time < p.duration)) ||
-        (tracking && l.follow)
-      )
-        animate = true
-      const power = l.amplitude * wave
-      if (l.motion === 'float') pose.y += power * 0.06
-      if (l.motion === 'sway') pose.rotation += power * 10
-      if (l.motion === 'slide') pose.x += power * 0.06
-      if (l.motion === 'breathe') pose.scale *= 1 + power * 0.06
-      let sy = l.motion === 'blink' ? 1 - 0.96 * Math.pow(Math.max(0, wave), 100) : 1
-      const progress = (elapsed - (active.get(l.id) ?? -1e6)) / 650
-      if (progress < 1) {
-        animate = true
-        const v = Math.sin(Math.PI * progress)
-        if (l.action === 'bounce') pose.y -= v * 0.1
-        if (l.action === 'spin') pose.rotation += 360 * progress
-        if (l.action === 'flash') pose.opacity *= 1 - v
-      }
+      const liveRig=l.boneRig?.enabled ? rigs.get(l.id)?.player : undefined
+      const parent = l.rig ? p.layers.find((x) => x.id === l.rig!.parent) : undefined
+      if (l.rig && !parent?.visible) continue
+      const sy = evaluate(l, pose)
+      const parentY = parent ? evaluate(parent, parentPose) : 1
       const rows = Math.ceil(l.frames / l.columns)
-      const sw = img ? (img.naturalWidth - l.gap * (l.columns - 1)) / l.columns : 16
-      const sh = img ? (img.naturalHeight - l.gap * (rows - 1)) / rows : 9
+      const sw = liveRig ? l.boneRig!.width : img ? (img.naturalWidth - l.gap * (l.columns - 1)) / l.columns : 16
+      const sh = liveRig ? l.boneRig!.height : img ? (img.naturalHeight - l.gap * (rows - 1)) / rows : 9
       if (sw <= 0 || sh <= 0) continue
+      // Parts keep the full original canvas. Their pose is relative to the base;
+      // rotating at a pivot must leave the neutral composition unchanged.
+      const world = parent ? parentPose : pose
       const size =
-        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * pose.scale
-      const width = p.fit === 'stretch' ? w * pose.scale : sw * size
-      const height = (p.fit === 'stretch' ? h * pose.scale : sh * size) * sy
-      const follow = l.follow + (f.parallax * (i + 1)) / p.layers.length
-      const x = w / 2 + design.w * (pose.x - 0.5 + mx * follow),
-        y = h / 2 + design.h * (pose.y - 0.5 + my * follow),
-        angle = (pose.rotation * tau) / 360
+        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * world.scale
+      const bw = p.fit === 'stretch' ? w * world.scale : sw * size
+      const bh = (p.fit === 'stretch' ? h * world.scale : sh * size) * parentY
+      const width = bw * (parent ? pose.scale : 1),
+        height = bh * sy * (parent ? pose.scale : 1)
+      const root = parent ?? l
+      const follow =
+        root.follow + (f.parallax * ((parent ? p.layers.indexOf(parent) : i) + 1)) / p.layers.length
+      let x = w / 2 + design.w * (world.x - 0.5 + mx * follow),
+        y = h / 2 + design.h * (world.y - 0.5 + my * follow)
+      const rootAngle = (world.rotation * tau) / 360
+      const angle = rootAngle + (parent ? (pose.rotation * tau) / 360 : 0)
+      if (parent && l.rig) {
+        const dx = (l.rig.px - parent.ax) * bw,
+          dy = (l.rig.py - parent.ay) * bh
+        const ux = (l.ax - l.rig.px) * width,
+          uy = (l.ay - l.rig.py) * height
+        x +=
+          dx * Math.cos(rootAngle) -
+          dy * Math.sin(rootAngle) +
+          ux * Math.cos(angle) -
+          uy * Math.sin(angle) +
+          design.w * (pose.x - 0.5 + mx * l.follow)
+        y +=
+          dy * Math.cos(rootAngle) +
+          dx * Math.sin(rootAngle) +
+          uy * Math.cos(angle) +
+          ux * Math.sin(angle) +
+          design.h * (pose.y - 0.5 + my * l.follow)
+        pose.opacity *= world.opacity
+      }
       let g = bounds.get(l.id)
       if (!g) {
         g = { x, y, a: 1, b: 0, width, height, sx: 0, sy: 0, sw, sh }
@@ -271,7 +409,19 @@ export function render(
       ctx.translate(-width * l.ax, -height * l.ay)
       ctx.globalAlpha = pose.opacity * (i === front ? opacity : 1)
       ctx.globalCompositeOperation = l.blend
-      if (img) {
+      if(liveRig){
+        animate = true
+        // Bound the raster target to actual screen coverage and keep the artboard
+        // coordinates for pointer events. Advance on the host's capped frame clock.
+        const targetScale=Math.min(1,2048/Math.max(sw,sh),Math.max(0.1,Math.min(1,Math.max(width/sw,height/sh))))
+        const rw=Math.max(1,Math.round(sw*targetScale)),rh=Math.max(1,Math.round(sh*targetScale))
+        if(liveRig.canvas.width!==rw||liveRig.canvas.height!==rh)liveRig.resize(rw,rh)
+        if(playing)liveRig.advance(Math.min(dt/1000,0.1))
+        liveRig.draw()
+        ctx.imageSmoothingEnabled=!l.pixel
+        ctx.drawImage(liveRig.canvas,0,0,width,height)
+        g.sx=0;g.sy=0;g.sw=sw;g.sh=sh
+      } else if (img) {
         ctx.imageSmoothingEnabled = !l.pixel
         g.sx = (pose.frame % l.columns) * (sw + l.gap)
         g.sy = Math.floor(pose.frame / l.columns) * (sh + l.gap)
@@ -326,22 +476,26 @@ export function render(
       }
     }
     ctx.globalAlpha = 1
+    for(let i=0;i<imageBursts.length;){
+      const b=imageBursts[i],img=cache.get(b.effect.assetId)
+      if(elapsed>=b.start+b.effect.duration*1000||!img?.naturalWidth){imageBursts.splice(i,1);continue}
+      animate=true;i++
+      const sample=sampleClickSprite(b,elapsed,w,h)
+      if(!sample)continue
+      const scale=sample.size/Math.max(img.naturalWidth,img.naturalHeight),ww=img.naturalWidth*scale,hh=img.naturalHeight*scale
+      ctx.save();ctx.globalAlpha=sample.opacity;ctx.imageSmoothingEnabled=true
+      ctx.translate(sample.x,sample.y);ctx.rotate(sample.angle);ctx.drawImage(img,-ww/2,-hh/2,ww,hh);ctx.restore()
+    }
+    const unit=clockTickPeriod(f.clockFormat)
     if (f.clock || f.caption) {
-      ctx.textAlign = 'center'
-      ctx.textBaseline = 'middle'
-      if (f.clock) {
-        ctx.font = '600 ' + h * 0.105 + 'px sans-serif'
-        const currentMinute = Math.floor(Date.now() / 60000)
-        if (currentMinute !== minute) {
-          minute = currentMinute
-          clockText = new Date().toTimeString().slice(0, 5)
-        }
-        ctx.fillText(clockText, w * f.cx, h * f.cy)
+      ctx.textAlign='center';ctx.textBaseline='middle'
+      let captionOffset=0
+      if(f.clock){
+        const current=Math.floor(Date.now()/unit)
+        if(current!==clockStamp||unit!==clockUnit){clockStamp=current;clockUnit=unit;clockDate=new Date()}
+        captionOffset=drawClock(ctx,clockDate,w*f.cx,h*f.cy,h,f.clockStyle,f.clockColor??f.tint,f.clockSize,f.clockFormat)
       }
-      if (f.caption) {
-        ctx.font = h * 0.03 + 'px sans-serif'
-        ctx.fillText(f.caption, w * f.cx, h * (f.cy + (f.clock ? 0.085 : 0)), w * 0.95)
-      }
+      if(f.caption){ctx.fillStyle=f.tint;ctx.font=h*.03+'px sans-serif';ctx.fillText(f.caption,w*f.cx,h*f.cy+captionOffset,w*.95)}
     }
     if (outline) {
       const l = p.layers.find((l) => l.id === outline),
@@ -350,22 +504,27 @@ export function render(
         ctx.save()
         ctx.translate(g.x, g.y)
         ctx.rotate(Math.atan2(g.b, g.a))
-        ctx.translate((l.hx - l.ax) * g.width, (l.hy - l.ay) * g.height)
-        ctx.strokeStyle = '#40ffd4'
-        ctx.lineWidth = 3
-        ctx.beginPath()
-        const a = (l.hw * g.width) / 2,
-          b = (l.hh * g.height) / 2
-        if (l.area === 'circle') ctx.ellipse(0, 0, a, b, 0, 0, tau)
-        else ctx.rect(-a, -b, a * 2, b * 2)
-        ctx.stroke()
+        const zones=[...(l.trigger!=='off'?[{...l,name:'기존 반응'}]:[]),...(l.boneRig?.enabled?l.rigClickRegions??[]:[])]
+        for(const zone of zones){
+          ctx.save()
+          ctx.translate((zone.hx-l.ax)*g.width,(zone.hy-l.ay)*g.height)
+          ctx.strokeStyle='#40ffd4';ctx.lineWidth=3
+          ctx.beginPath()
+          const a=zone.hw*g.width/2,b=zone.hh*g.height/2
+          if(zone.area==='circle')ctx.ellipse(0,0,a,b,0,0,tau)
+          else ctx.rect(-a,-b,a*2,b*2)
+          ctx.stroke()
+          ctx.fillStyle='#40ffd4';ctx.font='14px sans-serif';ctx.textAlign='center'
+          ctx.fillText(zone.name,0,-b-6)
+          ctx.restore()
+        }
         ctx.restore()
       }
     }
     onFrame?.(time)
     clearTimeout(timer)
     if (playing && (animate || (onFrame && (p.loop || time < p.duration)))) wake()
-    else if (f.clock && playing) timer = window.setTimeout(wake, 60005 - (Date.now() % 60000))
+    else if (f.clock && playing) timer = window.setTimeout(wake, unit+5-(Date.now()%unit))
   }
   update(p)
   return {
@@ -404,15 +563,19 @@ export function render(
     limit(value: number) {
       if (Number.isFinite(value) && value > 0) fps = value
     },
+    testRigClip(layer:string,animation:string){const r=rigs.get(layer)?.player;const result=!!r?.playClip?.(animation);if(result)wake();return result},
+    rigStatus(){const r=[...rigs.values()];return {ready:r.filter(x=>x.player).length,loading:r.filter(x=>!x.player&&!x.failed).length,failed:r.filter(x=>x.failed).length}},
     play(v: boolean) {
       playing = v
+      for(const r of rigs.values())if(v&&!paused)r.player?.resume?.();else r.player?.pause?.()
       stamp = performance.now()
       wake()
     },
     seek(t: number) {
       time = t
       elapsed = t * 1000
-      active.clear()
+      active.clear();regionActive.clear();imageBursts.length=0
+      for(const r of rigs.values()) {if(r.player?.seek)r.player.seek(t);else r.player?.reset?.()}
       burst = -10
       stamp = performance.now()
       wake()
@@ -420,6 +583,8 @@ export function render(
     pause(v: boolean) {
       if (paused === v) return
       paused = v
+      lastRigTarget=''
+      for(const r of rigs.values())if(v||!playing)r.player?.pause?.();else r.player?.resume?.()
       cancelAnimationFrame(raf)
       raf = 0
       clearTimeout(timer)
@@ -430,7 +595,8 @@ export function render(
       alive = false
       cancelAnimationFrame(raf)
       clearTimeout(timer)
-      cache.clear()
+      cache.clear();imageBursts.length=0
+      for(const id of rigs.keys()) disposeRig(id)
     },
   }
 }

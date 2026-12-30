@@ -9,14 +9,24 @@
   },
   "scripts": {
     "check": "tsc --noEmit",
-    "bundle": "vite build && esbuild packages/wallpaper.ts --bundle --platform=browser --target=chrome100 --outfile=dist/runtime.js",
+    "bundle": "vite build && esbuild packages/wallpaper.ts --bundle --platform=browser --target=chrome100 --outfile=dist/runtime.js && esbuild packages/wallpaper-bone.ts --bundle --platform=browser --target=chrome100 --minify --outfile=dist/runtime-bone.js && node scripts/openbone-notices.mjs",
     "build": "npm run check && npm run bundle",
     "start": "tsx apps/server/index.ts",
     "dev": "npm run bundle && npm start",
-    "test": "tsx --test tests/*.test.ts",
-    "e2e": "npm run build && tsx tests/browser.ts"
+    "test": "node --import tsx --test tests/*.test.ts",
+    "e2e": "npm run build && node --import tsx tests/browser.ts && node --import tsx tests/effects-browser.ts",
+    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/str-browser.ts && node --import tsx tests/library-browser.ts && node --import tsx tests/dive-agent-motion-browser.ts && node --import tsx tests/rig-pack-browser.ts && node --import tsx tests/soft-runtime-browser.ts",
+    "e2e:str": "npm run build && node --import tsx tests/str-browser.ts"
   },
   "dependencies": {
+    "@napi-rs/canvas": "0.1.100",
+    "@openbone/core": "0.6.0",
+    "@openbone/export": "0.6.0",
+    "@openbone/mcp": "0.6.0",
+    "@openbone/render-canvas": "0.6.0",
+    "@openbone/render-webgl": "0.6.0",
+    "@openbone/runtime": "0.6.0",
+    "ag-psd": "34.4.1",
     "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

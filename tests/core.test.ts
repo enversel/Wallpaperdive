@@ -11,7 +11,7 @@ test('schema v1 round trip, closed properties and reference integrity', () => {
   assert.deepEqual(project.parse(JSON.parse(JSON.stringify(p))), p)
   const l = newLayer()
   for (const invalid of [
-    { schemaVersion: 2 },
+    { schemaVersion: 3 },
     { layers: [l, l] },
     { properties: ['volume'] },
     { duration: 0 },
@@ -78,6 +78,10 @@ test('storage preserves original data, rejects stale writes, links, invalid imag
   const p = await db.create('테스트', true)
   const bytes = readFileSync('samples/sky.png')
   assert.equal((await db.store(p.id, bytes, 'test.png')).id, p.assets[0].id)
+  const meta = await db.inspectMetadata(bytes, 'sky.png')
+  assert.equal(meta.reason, '')
+  assert.ok(meta.width > 0 && meta.height > 0 && meta.frames === 1)
+  await assert.rejects(db.inspectMetadata(bytes, 'test.jpg'))
   await assert.rejects(db.inspect(bytes, 'test.jpg'))
   await assert.rejects(db.inspect(Buffer.from('<script>'), 'test.png'))
   const q = db.save({ ...p, title: 'saved' })
