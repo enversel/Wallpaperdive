@@ -1,0 +1,45 @@
+name: Publish verified v0.1.0 release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v0.1.0.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: github.repository == 'enversel/Wallpaperdive' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Publish approved Wallpaperdive v0.1.0 release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Verify exact approved draft and publish without rebuilding
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: v0.1.0
+          APPROVED_SHA: a5ab72df052e12c71b9c160c286834a14232d9eb
+          APPROVED_SETUP_HASH: bd151be357d19586382e0be83843da70869f321f0b08d99ce9285d97df649f99
+        run: |
+          set -euo pipefail
+          result=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,targetCommitish,assets,url)
+          jq -e --arg sha "$APPROVED_SHA" --arg version "$VERSION" '
+            .tagName == $version and .targetCommitish == $sha and .isPrerelease == false and
+            ([.assets[].name] | sort) == ["SHA256SUMS.txt","Wallpaperdive-Setup.exe"] and
+            any(.assets[]; .name == "Wallpaperdive-Setup.exe" and .size == 27785025) and
+            any(.assets[]; .name == "SHA256SUMS.txt" and .size > 0)
+          ' <<< "$result" >/dev/null
+          if jq -e '.isDraft == true' <<< "$result" >/dev/null; then
+            dir=$(mktemp -d)
+            gh release download "$VERSION" --repo "$GITHUB_REPOSITORY" --pattern Wallpaperdive-Setup.exe --pattern SHA256SUMS.txt --dir "$dir"
+            cd "$dir"
+            printf '%s  Wallpaperdive-Setup.exe\n' "$APPROVED_SETUP_HASH" | sha256sum --check -
+            test "$(awk 'NR==1 {print $1}' SHA256SUMS.txt)" = "$APPROVED_SETUP_HASH"
+            gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --target "$APPROVED_SHA" --draft=false --latest
+          fi
+          result=$(gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" --json isDraft,isPrerelease,tagName,targetCommitish,assets,url,publishedAt)
+          jq -e --arg sha "$APPROVED_SHA" --arg version "$VERSION" '.isDraft == false and .isPrerelease == false and .targetCommitish == $sha and .tagName == $version and (.publishedAt != null)' <<< "$result" >/dev/null
+          jq '{tagName,isDraft,targetCommitish,publishedAt,url,assets:[.assets[]|{name,size,url}]}' <<< "$result"
+          gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq '.tag_name' | grep -Fx "$VERSION"
