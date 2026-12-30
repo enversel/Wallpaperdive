@@ -8,6 +8,13 @@
 </p>
 
 <p align="center">
+  <strong>한국어</strong> ·
+  <a href="README.en.md">English</a> ·
+  <a href="README.zh-CN.md">简体中文</a> ·
+  <a href="README.ja.md">日本語</a>
+</p>
+
+<p align="center">
   <a href="https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe"><img alt="Windows 설치 파일 다운로드" src="https://img.shields.io/badge/Download-Windows%20Setup-087CD1?style=for-the-badge&logo=windows&logoColor=white"/></a>
   <a href="How%20to.md"><img alt="사용법" src="https://img.shields.io/badge/%EC%82%AC%EC%9A%A9%EB%B2%95-Guide-43C6AC?style=for-the-badge"/></a>
 </p>
@@ -98,6 +105,7 @@ Windows에서 일러스트를 직접 편집하고, 캐릭터 리깅과 다양한
 | [AI 제공자 설정](docs/PROVIDERS.md) | CLI 인증·이미지 생성·전송·비용 |
 | [내보내기 가이드](docs/EXPORT.md) | Wallpaper Engine Web 프로젝트 / OpenBone |
 | [테스트 기록](docs/TESTING.md) | 검증 범위와 알려진 제한 사항 |
+| [로컬라이징 계획](docs/LOCALIZATION.md) | 향후 10개 언어 UI·AI·내보내기 설계 (아직 구현 전) |
 
 <details>
 <summary>개발자용: 소스에서 실행</summary>

@@ -1,3 +1,14 @@
+<p align="center">
+  <strong>한국어</strong> ·
+  <a href="docs/how-to.en.md">English</a> ·
+  <a href="docs/how-to.zh-CN.md">简体中文</a> ·
+  <a href="docs/how-to.ja.md">日本語</a>
+</p>
+
+[← README 돌아가기](README.md)
+
+> **v0.1.0 일반 설치판:** [Wallpaperdive-Setup.exe](https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe)로 설치한 후 실행기를 여세요. 첫 실행은 인터넷이 필요합니다. 아래 스크린샷은 기존 개발판의 실행기 화면이며, 새 설치판의 업데이트 확인은 공식 릴리즈 페이지를 엽니다. CLI는 별도 설치·인증해야 하며 npm을 사용하려면 명령 프롬프트에서 Node.js/npm을 이용할 수 있어야 합니다. Gemini 및 Antigravity 등의 전용 인증 프로필은 [제공자 설정](docs/PROVIDERS.md)을 참고하세요.
+
 ## 1. 실행기
 
 분절 엔진과 업스케일러 모델 다운로드. See-through V3는 필수, 사양에 따라 둘 중에서 선택, 나머지는 비필수
