@@ -52,6 +52,17 @@ export function resolveStorageRoot(input: string) {
 export const root = resolveStorageRoot(
   process.env.WALLPAPERDIVE_HOME || path.join(process.env.LOCALAPPDATA || os.homedir(), 'Wallpaperdive'),
 )
+// The release Setup owns the application directory and may replace its build
+// caches. Do not let a custom project data root overlap it in either direction.
+if (fs.existsSync(path.join(process.cwd(), '.wallpaperdive-release'))) {
+  const appRoot = resolveStorageRoot(process.cwd())
+  const isWithin = (parent: string, child: string) => {
+    const rel = path.relative(parent, child)
+    return rel === '' || (!path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep))
+  }
+  if (isWithin(appRoot, root) || isWithin(root, appRoot))
+    throw new Problem('설치 폴더와 프로젝트 데이터 경로를 분리하세요. 프로젝트 데이터는 설치 폴더 밖에 저장해야 합니다.')
+}
 const max = 32 * 1024 ** 2
 
 // The root is selected by the operator at startup. Never accept a path from the API.

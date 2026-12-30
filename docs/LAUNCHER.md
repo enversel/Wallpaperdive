@@ -47,3 +47,15 @@ CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -buildvcs=false -ldfl
 ```
 
 Windows CI는 Git fast-forward/오류 조건과 설치/빌드 로직의 테스트, 네이티브 버튼 생성과 실제 배치 실행 테스트, x64 GUI 바이너리 빌드 및 창 생성 smoke test를 수행합니다. 사용자 PC의 Node.js/Git 환경과 실제 브라우저 동작은 별도 확인이 필요합니다.
+
+## 공개 Setup 설치 (v0.1.0)
+
+공식 GitHub Releases의 `Wallpaperdive-Setup.exe`는 별도의 관리자 권한 없이 Windows 10/11 x64의 `%LOCALAPPDATA%\Programs\Wallpaperdive`에 설치됩니다. 다른 빈 폴더를 선택할 수도 있습니다. 공식 Node.js 22.x Windows x64와 npm을 앱 내부의 `runtime\node`에 동봉하므로 시스템 Node.js/Git 설치나 PATH 변경은 필요하지 않습니다. 최초 실행 시 잠금 파일 기반 npm 패키지 다운로드에 인터넷 연결이 필요합니다. AI/분절 및 업스케일 모델은 동봉하지 않으며 필요한 경우 실행기에서 따로 받습니다.
+
+릴리즈 설치판의 **업데이트 확인** 버튼은 공식 GitHub Releases만 엽니다. 새로운 Setup 설치로 업데이트하며, 실험적인 개발 브랜치로 자동 전환하지 않습니다. 이전 Git 체크아웃의 실행기를 통한 개발 브랜치 갱신 방식은 유지됩니다.
+
+Setup은 별도 폴더의 기존 프로젝트와 모델 데이터를 보존합니다. 기본 데이터 경로는 기존의 `%LOCALAPPDATA%\Wallpaperdive`입니다. 기존 Git 체크아웃과 관리되지 않는 비어 있지 않은 폴더에는 설치하지 않습니다. 앱 제거는 설치된 앱 파일 및 생성된 앱 내부 종속성·빌드 캐시만 삭제하며 프로젝트/모델 데이터를 삭제하지 않습니다. 사용자 지정 모델 폴더도 설치 폴더 밖에 두는 것을 권장합니다.
+
+Setup은 현재 서명되지 않았습니다. 공식 GitHub 릴리즈의 파일과 함께 배포되는 `SHA256SUMS.txt`를 확인하세요. 보안 보호 기능을 끄지 마세요.
+
+릴리즈 워크플로는 main의 설치 파일 변경 또는 수동 실행 시 정확한 커밋을 패키징하고 Windows에서 설치·실행·제거 및 데이터 보존을 검증한 후, 동일 버전이 없을 때만 GitHub Releases에 **미게시 초안**을 작성합니다.

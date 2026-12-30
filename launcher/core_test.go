@@ -323,3 +323,39 @@ func TestNewestBranchTiesAndAliases(t *testing.T) {
 		t.Fatalf("%+v %v", best, e)
 	}
 }
+
+func TestReleaseRuntimeIsolation(t *testing.T) {
+	root := t.TempDir()
+	fixture(t, root)
+	if releaseInstall(root) {
+		t.Fatal("ordinary checkout classified as release")
+	}
+	write(t, filepath.Join(root, releaseMarker), "v0.1.0")
+	if !releaseInstall(root) {
+		t.Fatal("release marker ignored")
+	}
+	if _, err := nodeTool(root); err == nil {
+		t.Fatal("missing bundled runtime fell back to system Node")
+	}
+	node := filepath.Join(root, "runtime", "node", "node.exe")
+	write(t, node, "fixture")
+	write(t, filepath.Join(filepath.Dir(node), "node_modules", "npm", "bin", "npm-cli.js"), "fixture")
+	got, err := nodeTool(root)
+	if err != nil || !samePath(got, node) {
+		t.Fatalf("wrong bundled runtime: %s %v", got, err)
+	}
+	expectedRuntimeDir := filepath.Dir(node)
+	var found bool
+	for _, item := range launcherEnvironment(root) {
+		if k, v, ok := strings.Cut(item, "="); ok && strings.EqualFold(k, "PATH") {
+			found = true
+			first, _, _ := strings.Cut(v, string(os.PathListSeparator))
+			if !samePath(first, expectedRuntimeDir) {
+				t.Fatalf("bundled runtime must be first in child PATH, got %s", v)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("child PATH missing")
+	}
+}

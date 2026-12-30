@@ -186,6 +186,7 @@ func engineAction(ctx context.Context, root, node, action, id string, progress P
 	}
 	cmd := exec.CommandContext(ctx, node, p, action, id)
 	cmd.Dir = root
+	cmd.Env = launcherEnvironment(root)
 	configureHidden(cmd)
 	var out = engineOutput{progress: progress}
 	cmd.Stdout = &out

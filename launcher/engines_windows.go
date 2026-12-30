@@ -220,7 +220,7 @@ func (a *app) engineBegin(action, id string) {
 	writeText(d.status, text)
 	root := a.root
 	go func() {
-		node, e := tool("node")
+		node, e := nodeTool(root)
 		if e != nil {
 			a.emit(jobResult{kind: "engine-finished", err: e})
 			return

@@ -1,74 +1,136 @@
-# Wallpaperdive
+<p align="center">
+  <img src="docs/wallpaperdive-logo.svg" alt="Wallpaperdive 로고" width="120" height="120" />
+</p>
+<h1 align="center">Wallpaperdive</h1>
+<p align="center">
+  <strong>Bring your illustrations to life.</strong><br/>
+  한 장의 그림에서 시작하는 AI 인터랙티브 배경화면 스튜디오
+</p>
 
-Windows용 Wallpaper Engine Web 배경화면을 만드는 한국어 로컬 편집기입니다. 이미지와 키프레임, 마우스 반응, 효과를 한 장면에서 편집합니다. 내보낸 폴더는 Node.js, 계정, 인터넷 연결 없이 실행됩니다.
+<p align="center">
+  <a href="https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe"><img alt="Windows 설치 파일 다운로드" src="https://img.shields.io/badge/Download-Windows%20Setup-087CD1?style=for-the-badge&logo=windows&logoColor=white"/></a>
+  <a href="How%20to.md"><img alt="사용법" src="https://img.shields.io/badge/%EC%82%AC%EC%9A%A9%EB%B2%95-Guide-43C6AC?style=for-the-badge"/></a>
+</p>
+<p align="center">
+  <a href="https://github.com/enversel/Wallpaperdive/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/enversel/Wallpaperdive?label=Release&color=43C6AC"/></a>
+  <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4"/>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-7ECF88"/></a>
+  <img alt="Language: Korean" src="https://img.shields.io/badge/Language-Korean-5B6270"/>
+</p>
 
-![Wallpaperdive에서 노을빛 해안선을 편집하는 화면](docs/studio.png)
+<p align="center">
+  <a href="How%20to.md">📖 사용법</a> ·
+  <a href="https://github.com/enversel/Wallpaperdive/releases">📦 릴리즈 및 설치 파일</a> ·
+  <a href="https://github.com/enversel/Wallpaperdive/issues">💬 오류 제보 및 기능 제안</a>
+</p>
 
-## Dive 제작 모드 (개발 브랜치)
+<p align="center">
+  <img src="https://github.com/user-attachments/assets/cc57beda-1bfc-4b87-9312-c3875864c3b1" alt="Wallpaperdive로 제작한 인터랙티브 캐릭터 배경화면 예시" width="900"/>
+</p>
 
-캐릭터 에셋을 선택해 **Dive 자동 리깅**을 열거나 AI 도우미에서 제작 설명을 작성하고 **Dive 제작 시작**을 누르세요. STR의 로컬 See-through 결과를 직접 검수한 뒤, 실제 OpenBone 0.6.0 엔진에서 메쉬·뼈대·Idle·호버·클릭 반응을 만든 후 독립 웹 월페이퍼로 내보낼 수 있습니다. Codex는 필수 의존성이 아닙니다. 대화 AI와 이미지 생성/편집 AI를 각각 선택할 수 있습니다. [제작 가이드](docs/DIVE.md) · [제공자 설정](docs/PROVIDERS.md) · [검증 기록](docs/TESTING.md). 실제 계정 및 Windows Wallpaper Engine 호환성은 추가 실기 검증 대상입니다.
+## Wallpaperdive란?
 
-## STR · See-through 전용 PSD 제작
+Windows에서 일러스트를 직접 편집하고, 캐릭터 리깅과 다양한 움직임·상호작용을 추가하여 **Wallpaper Engine용 Web 배경화면**을 만드는 무료 오픈소스 제작 도구입니다.
 
-이 브랜치는 **STR 하나만** 제공합니다. CLI 연결 → Dive 자동 리깅 → 열기(WPDL/PSD) 또는 만들기 → 설치된 NF4/BF16 및 옵션 선택 → See-through 분절·복원 → 원본 좌표 편집 → 파츠 검수 → PSD 저장 또는 OpenBone 리깅. [STR 사용법·설계·제한](docs/STR.md). 예전 ECO/DDAY/UECO 제작 버튼은 제거했고, 기존 브랜치는 보존합니다.
+로컬 편집기에 AI를 선택적으로 연결할 수 있으며, 원하는 그림과 움직임을 직접 수정하고 검수할 수 있습니다. 완성된 배경화면은 독립적인 HTML 기반 프로젝트로 내보내며, 재생할 때 Node.js·AI 계정·인터넷 연결이 필요하지 않습니다.
+
+## 주요 기능
+
+|  | 기능 | 설명 |
+| :---: | :--- | :--- |
+| 🧩 | **STR 자동 분절·복원** | See-through V3로 캐릭터 부위를 나누고 가려진 면까지 복원. 원본 좌표 편집, 레이어 순서·올가미·가림 마스크 수정, WPDL 및 PSD 저장 |
+| 🦴 | **OpenBone 자동 리깅** | 2D 뼈대·메쉬·IK, Idle과 클릭·호버 애니메이션. 자연어 제안은 승인 후 적용 |
+| 💬 | **DIVE 채팅** | 자연어로 모션·표정·에셋 제작 요청, 생성 결과 확인 후 적용. 사용자가 선택한 AI 제공자와 연결 |
+| 🔍 | **텍스처 업스케일** | Real-CUGAN 2× / Real-ESRGAN Anime 6B, 전후 비교 및 원본 좌표 유지 |
+| ✨ | **인터랙티브 배경화면** | 포인터 반응, 하트처럼 떠오르는 사용자 이미지, 비·눈·별·시계·패럴랙스 |
+| 📦 | **저장·내보내기** | 프로젝트 백업, OpenBone 에셋 팩, Wallpaper Engine용 독립 Web 프로젝트 출력 |
+
+수동 이미지 편집, 키프레임, 효과와 내보내기에는 AI 계정이 필요하지 않습니다.
+
+<details>
+<summary>편집기 스크린샷</summary>
+
+![Wallpaperdive의 노을빛 해안선 편집 화면](docs/studio.png)
+
+</details>
 
 ## 시작하기
 
-Windows 10/11 x64, Node.js 22.17 이상, 최신 Edge 또는 Chrome을 권장합니다. **Windows 실행기 `WallpaperdiveLauncher.exe`**를 저장소 루트(`start.bat` 옆)에 놓고 실행하면, **업데이트 확인**과 **실행** 버튼으로 공식 전체 브랜치 중 최신 커밋 확인·승인 후 안전한 업데이트/브랜치 전환, 종속성 설치와 빌드, 서버 실행을 할 수 있습니다. Git 업데이트에는 Git for Windows가 필요합니다. [실행기 사용법과 빌드](docs/LAUNCHER.md).
+### 1. 설치
 
-실행기를 사용하지 않아도 기존 수동 실행 방법을 유지합니다. 처음 한 번 저장소 폴더에서 터미널을 열고 실행하세요. 패키지를 받으려면 인터넷이 필요합니다.
+[**Wallpaperdive-Setup.exe 다운로드**](https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe)
 
-```powershell
+- Windows 10/11 x64, 최신 Edge 또는 Chrome 권장
+- 설치 파일에 Node.js/npm 실행 환경이 포함되어 있어 편집기 실행을 위해 Node.js 또는 Git을 따로 설치할 필요가 없습니다.
+- 최초 실행에는 패키지 설치·빌드를 위한 인터넷 연결이 필요합니다.
+- 자동 분절·업스케일에 필요한 모델은 실행기에서 원하는 저장 위치에 별도로 다운로드합니다.
+
+설치 프로그램은 기본적으로 `%LOCALAPPDATA%\Programs\Wallpaperdive` 폴더를 생성합니다. 원하는 새 폴더를 지정해 설치할 수도 있습니다. 설치 후 **WallpaperdiveLauncher.exe**를 실행하세요. 일반 설치판의 새 버전은 [릴리즈 페이지](https://github.com/enversel/Wallpaperdive/releases)에서 받습니다.
+
+### 2. AI와 모델 설정 (선택)
+
+- 캐릭터 자동 분절에는 See-through V3의 NF4 또는 BF16 모델이 필요합니다. PC 사양과 저장 공간에 맞는 모델을 선택하세요.
+- **CLI 연결 → CLI 탐지**에서 로그인되어 있는 AI를 찾아 선택합니다. 별도의 CLI 설치가 필요한 경우 [사용법](How%20to.md)을 따라 주세요. npm으로 CLI를 설치하려면 일반 Windows 명령 프롬프트에 Node.js/npm이 설치되어 있어야 합니다.
+- Codex CLI는 실제 사용을 확인했고, Claude Code 및 Antigravity 등 다른 제공자는 실제 계정 연동을 추가 검증할 예정입니다. 외부 AI 사용량 및 비용은 각 제공자의 계정과 정책을 따릅니다.
+- RTX 3060 12GB에서 BF16 + group offload, 1024px로 시작하는 것을 권장합니다. 실제 사용 시간과 VRAM/RAM 요구량은 이미지와 환경에 따라 달라집니다.
+
+### 3. 첫 배경화면 제작
+
+```text
+그림 등록
+  → See-through 분절 · 복원
+  → 원본 좌표 레이어 편집
+  → 파츠 검수 · 선택 복원
+  → 업스케일 (선택)
+  → OpenBone 리깅 · 애니메이션
+  → 배경 · 이펙트 · 인터랙션
+  → Wallpaper Engine으로 내보내기
+```
+
+스크린샷과 자세한 작업 순서는 **[사용법(How to)](How%20to.md)**에서 확인하세요.
+
+## 문서
+
+| 문서 | 내용 |
+| :--- | :--- |
+| [사용법](How%20to.md) | 설치부터 완성·내보내기까지 스크린샷 가이드 |
+| [STR 제작 가이드](docs/STR.md) | 분절·복원·마스크·WPDL/PSD |
+| [AI 제공자 설정](docs/PROVIDERS.md) | CLI 인증·이미지 생성·전송·비용 |
+| [내보내기 가이드](docs/EXPORT.md) | Wallpaper Engine Web 프로젝트 / OpenBone |
+| [테스트 기록](docs/TESTING.md) | 검증 범위와 알려진 제한 사항 |
+
+<details>
+<summary>개발자용: 소스에서 실행</summary>
+
+개발자가 Git으로 소스 코드를 받아 직접 빌드하는 경우에는 Git for Windows와 Node.js 22.17 이상/npm을 별도로 설치해야 합니다.
+
+```cmd
+git clone https://github.com/enversel/Wallpaperdive.git
+cd Wallpaperdive
 npm ci
 npm run build
 npm start
 ```
 
-[http://127.0.0.1:4731](http://127.0.0.1:4731)을 엽니다. 두 번째부터는 **start.bat**을 더블클릭하면 기본 브라우저도 열립니다. 코드 업데이트 후에는 다시 설치하고 빌드하세요. 실행기의 실행 버튼은 이를 자동 처리합니다. 개발 중에는 `npm run dev`로 한 번 빌드하고 서버를 시작할 수 있습니다.
+브라우저에서 [http://127.0.0.1:4731](http://127.0.0.1:4731)을 열어 주세요.
 
-- 종료할 때는 상단의 **저장됨**을 확인하고 터미널에서 Ctrl+C를 누르세요. 포트가 이미 사용 중이면 먼저 기존 창을 확인하세요. 포트를 바꿀 때는 PowerShell에서 `$env:PORT = '4732'`를 실행한 다음 서버를 시작하세요. 같은 데이터 폴더에 서버 한 개만 사용하세요.
-- 저장 위치는 Windows에서 `%LOCALAPPDATA%\Wallpaperdive`, 다른 OS에서는 홈 디렉터리의 `Wallpaperdive`입니다. 변경하려면 실행 전에 `$env:WALLPAPERDIVE_HOME = 'D:\내 작업\Wallpaperdive'`처럼 전용 폴더를 지정하세요. 저장소 밖의 일반 폴더를 사용하세요. 링크와 정션은 허용하지 않습니다.
-- 첫 실행에는 오리지널 픽셀 아트 **노을빛 해안선**이 열립니다. 미리보기에서 클릭하면 빛이 퍼집니다. 상단 프로젝트 이름을 누르면 빈 장면 생성, 열기, 복제, 백업, 복원을 할 수 있습니다.
+</details>
 
-## 첫 배경화면 만들기
+## 첫 릴리즈 안내
 
-1. **이미지·에셋**에서 PNG, JPEG, WebP를 끌어 놓으세요. 캔버스에서 대상을 움직이고 왼쪽 목록을 끌어 순서를 바꿉니다. 레이어 속성 하단에서 직사각형 마스크로 일부를 새 PNG로 분리할 수 있습니다. 원본에 그려진 부분은 그대로 남습니다.
-2. **애니메이션**에서 프리셋을 선택하거나 재생 막대를 시작점으로 옮겨 키프레임을 추가하세요. 다른 시점에도 추가한 뒤 오른쪽의 시간 버튼을 눌러 값을 바꾸세요. 시간 단위는 초입니다. 첫 키와 마지막 키가 자연스럽게 이어지게 조정하세요.
-3. **상호작용**에서 좌클릭 또는 영역 진입·이탈을 선택하세요. 사각형·타원의 중심과 크기를 정하고 미리보기에서 테스트하세요. 겹친 영역에서는 가장 위에 있는 반응 레이어가 우선합니다.
-4. **효과·이펙트**에서 비, 눈, 별, 시계, 문구, 패럴랙스, 빛의 맥동, 시스템 오디오 반응을 조정합니다. 테스트 신호는 소리를 재생하지 않습니다.
-5. **설정·내보내기**에서 화면 맞춤과 사용자 속성을 확인하세요. **전용 폴더에 내보내기**를 누르고 [가져오기 안내](docs/EXPORT.md)에 따라 Wallpaper Engine에서 적용합니다.
-6. **CLI 연결**은 선택 사항입니다. 수동 편집에는 CLI와 API 키가 필요 없습니다. [제공자와 전송 정보](docs/PROVIDERS.md)를 확인하세요.
+**v0.1.0은 초기 공개판입니다.** AI 리깅·복원 품질은 원본 그림과 모델에 따라 다르며, 실제 다양한 Windows 환경 및 외부 서비스 호환성을 계속 검증하고 있습니다. 중요한 프로젝트는 따로 백업하고, AI 요청과 승인 내용을 확인한 후 진행하세요.
 
-편집기에서 Ctrl+S로 즉시 저장, Ctrl+Z와 Ctrl+Y로 취소와 다시 실행, Space로 재생과 정지, Esc로 미리보기 종료가 가능합니다. 양쪽 패널 경계를 끌어 너비를 조절하고 더블클릭하면 초기화됩니다.
+## 라이선스 및 감사의 말
 
-## 프로젝트와 지원 범위
+Wallpaperdive의 소스 코드는 [MIT License](LICENSE)로 배포됩니다.
 
-프로젝트별 `wallpaperdive.json`과 `assets`, `revisions`, `chats`를 분리합니다. 자동 저장은 마지막 변경 후 450 ms 뒤에 시작합니다. 동시에 편집한 창의 저장 버전이 다르면 덮어쓰기를 거부합니다. 최근 수정된 프로젝트를 다시 엽니다. 이동용 `.wallpaperdive` 백업에는 현재 장면과 보유 에셋이 포함됩니다. 이전 버전과 대화까지 보존하려면 서버를 종료하고 데이터 폴더 전체를 복사하세요.
+- [OpenBone 라이선스](docs/OPENBONE-LICENSE.txt)
+- [See-through 엔진 및 모델 안내](docs/SEE-THROUGH.md)
+- 외부 모델, AI 서비스 및 원본 이미지·소재는 해당 권리자의 별도 라이선스 및 이용 약관을 따릅니다. 모델 가중치는 이 저장소에 포함되지 않습니다.
 
-| 항목 | 현재 지원 |
-| --- | --- |
-| 장면 | 최대 64개 레이어, 128개 에셋, 0.5~120초, 레이어당 키프레임 300개, 스프라이트 256셀 |
-| 원본 | 정지 이미지당 32 MiB, 4천만 픽셀, 한 변 16,384px까지. 전체 2억 픽셀. 동일 파일은 프로젝트 안에서 중복 저장하지 않음 |
-| 백업 | 이동용 백업은 원본 합계 68 MiB까지. 가져오면 새 ID로 복제 |
-| 기존 Wallpaper Engine 프로젝트 | 폴더 메타데이터, 파일별 이미지 호환성, 2K/4K/8K 그룹, 호환 wd_ 속성, atlas 페이지/영역 읽기 전용 분석. 임의 HTML·JS 실행 및 리깅 변환, 배포본 덮어쓰기 미지원 |
-| AI | Codex CLI 대화·구독 ImageGen 실험 기능 및 별도 OpenAI 이미지 API. 구독 생성은 Linux 인증 거절, Windows 미확인. Dive의 다른 CLI는 제한된 헤드리스 대화/지원 비전 adapter, Gemini 이미지 API 및 공식 모델별 실기 확인 대기 |
-| 후속 작업 | SVG·영상·음원 가져오기, 복합 이벤트, 사용자 정의 클립, 고급 세그멘테이션, Live2D·Spine, 압축파일 직접 가져오기, 기존 설치본 업데이트 |
+Wallpaperdive는 Wallpaper Engine 및 각 AI 제공자와 독립된 프로젝트이며 공식 제휴 제품이 아닙니다.
 
-[계획과 설계](PLANS.md) · [테스트 결과 및 실기 점검](docs/TESTING.md) · [공식 제작 가이드](https://docs.wallpaperengine.io/en/web/first/gettingstarted.html) · [공식 AI 레퍼런스](https://docs.wallpaperengine.io/web/ai-reference.md)
-
-MIT 라이선스입니다. Wallpaperdive는 Wallpaper Engine과 독립된 프로젝트입니다.
-
-## 기존 간단한 캐릭터와 파트 분리 (Dive와 별개)
-
-**가져올 분류**에서 캐릭터·모브·소품·배경·전경·이펙트 중 선택합니다. 기존 에셋은 레이어 속성에서 분류를 변경할 수 있습니다. 에셋 분류는 같은 파일을 공유하는 모든 레이어에 적용됩니다. 투명 검사는 완전히 투명한 픽셀과 보이는 픽셀이 모두 있는지 확인합니다. 인물 외곽이 정확히 제거됐다는 보장은 없습니다.
-
-1. 캐릭터 레이어에서 **애니메이트**를 클릭합니다. 다른 단일 이미지에는 **파트 분리**가 표시됩니다. 로컬 가이드는 원본의 알파 범위에 맞춘 시작 도형입니다. 정확한 인체 인식은 하지 않습니다.
-2. 원하면 **CLI 연결**에서 비전 지원 제공자를 고르고 파트 분석에서 한도 사용과 이미지 전송을 확인하세요. 선택한 원본 한 장을 읽기 전용 세션으로 전송합니다. 결과는 이름, 윤곽, 회전 중심과 가려진 영역 설명을 가진 최대 8개 파트의 제안입니다. 자동으로 적용하지 않습니다.
-3. 윤곽의 점과 흰색 피벗을 끌어 맞추세요. **색으로 윤곽 선택**은 클릭한 색과 연결된 영역의 바깥 경계를 따라갑니다. 최대 512px 가이드에서 추적하므로 가는 머리카락이나 내부 구멍은 직접 보정하세요. 최종 분리에는 원래 해상도를 사용합니다. 레이어 순서에서 앞쪽 파트가 겹치는 픽셀을 갖습니다.
-4. **계획 확인 · PNG 분리**를 눌러 합성 애니메이션과 개별 PNG를 확인합니다. 파생본은 기본 레이어 포함 총 5천만 픽셀, 64 MiB까지입니다. 가려진 영역은 자동 복원하지 않으므로 틈이 보이면 범위나 강도를 수정하세요. AI 배경 복원 초안은 참조 원본에서 별도 생성하며 승인 전에는 장면에 반영하지 않습니다. 15분 안에 승인하면 원본을 숨기고 같은 위치에 기본 레이어와 자식 파트를 등록합니다.
-5. 애니메이션 탭에서 부모와 피벗, 강도, 키프레임을 조정합니다. 캐릭터 Idle은 상체의 수직 호흡, 옷과 머리카락의 반대 방향 흔들림, 눈 깜박임과 꼬리 흔들림을 지원합니다. 단일 부모에 연결한 2D 레이어 방식입니다. 원본과 생성 기록은 편집 프로젝트에 남고 표시 중인 파일만 내보냅니다.
-
-
-투명 픽셀이 없는 캐릭터/모브는 **단색 배경 제거**에서 색상과 허용 오차를 선택하고 미리보기를 검토한 뒤 승인할 수 있습니다. 가장자리에서 연결된 색상만 제거하고 원본은 숨긴 상태로 보존합니다. 불투명한 구독 ImageGen 결과도 같은 방식으로 승인 전 변환할 수 있습니다. 복잡한 배경에는 **AI 투명 에셋 재생성**이 참조 이미지를 사용한 별도 생성 요청을 준비하며, 사용자가 생성 버튼을 누르고 전송을 확인해야 합니다.
-
-기존 폴더는 프로젝트 메뉴의 **Wallpaper Engine 폴더 분석**에서 선택합니다. 원본 파일을 수정하지 않고 정지 이미지의 해상도·프레임 수·형식 오류를 각각 표시합니다. 호환 이미지만 골라 레이어 또는 라이브러리에 등록할 수 있고, 다른 실패 파일 때문에 성공 파일을 잃지 않습니다. 기존 코드에 의존하는 속성과 리깅은 읽기 전용이며, 지원되는 wd_ 속성에 한해 기본값을 현재 장면에 명시적으로 적용합니다.
+<p align="center">
+  Made for people who love bringing art to life.<br/>
+  <a href="https://github.com/enversel/Wallpaperdive/issues">피드백을 남겨 주세요!</a>
+</p>

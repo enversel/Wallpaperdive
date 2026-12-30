@@ -149,7 +149,11 @@ func (a *app) setRoot(root string) {
 	writeText(a.engineLabel, "모델 설치 상태는 선택 창에서 확인")
 	if root != "" {
 		writeText(a.rootLabel, "프로젝트: "+root)
-		writeText(a.status, "준비됨. 업데이트를 확인하거나 실행하세요.")
+		if releaseInstall(root) {
+			writeText(a.status, "설치판 준비됨. 실행 또는 공식 릴리즈를 확인하세요.")
+		} else {
+			writeText(a.status, "준비됨. 업데이트를 확인하거나 실행하세요.")
+		}
 	} else {
 		writeText(a.rootLabel, "프로젝트: 선택되지 않음")
 		writeText(a.status, "Wallpaperdive 폴더를 먼저 선택하세요.")
@@ -196,6 +200,23 @@ func (a *app) begin(status string, task func(string)) {
 	go task(root)
 }
 func (a *app) checkUpdate() {
+	if releaseInstall(a.root) {
+		// Release installations have no Git repository and never switch to
+		// experimental branches. Open only the fixed official release page.
+		if a.busy || a.serverRunning || a.engines != nil {
+			return
+		}
+		r, _, _ := shell32.NewProc("ShellExecuteW").Call(a.hwnd,
+			uintptr(unsafe.Pointer(utf16("open"))),
+			uintptr(unsafe.Pointer(utf16(releasesURL))), 0, 0, 1)
+		if r <= 32 {
+			writeText(a.status, "릴리즈 페이지를 열지 못했습니다.")
+		} else {
+			writeText(a.status, "공식 릴리즈 페이지를 열었습니다.")
+		}
+		writeText(a.detail, "새 Setup 파일을 내려받아 업데이트하세요. 개발 브랜치 전환은 수행하지 않습니다.\r\n"+releasesURL)
+		return
+	}
 	a.begin("공식 전체 브랜치의 최신 커밋 확인 중…", func(root string) {
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
@@ -248,6 +269,7 @@ func batchCommand(root string) (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(exe, "/d", "/c", `.\start.bat`)
 	cmd.Dir = validated
+	cmd.Env = launcherEnvironment(validated)
 	cmd.SysProcAttr = &syscall.SysProcAttr{CreationFlags: 0x00000010} // CREATE_NEW_CONSOLE
 	return cmd, nil
 }
@@ -261,7 +283,7 @@ func (a *app) runServer() {
 			a.emit(jobResult{kind: "run", err: e})
 			return
 		}
-		node, e := tool("node")
+		node, e := nodeTool(root)
 		if e != nil {
 			a.emit(jobResult{kind: "run", err: e})
 			return
@@ -489,8 +511,36 @@ func createApp() (*app, error) {
 	writeText(a.detail, "실행 시 필요한 Node.js 패키지 설치와 빌드를 자동으로 처리한 뒤 start.bat을 실행합니다.\r\n업데이트는 확인 후 적용하며, 저장된 프로젝트 데이터와 로컬 소스를 강제로 변경하지 않습니다.")
 	return a, nil
 }
+
+// CI uses the same verified entry point as the Run button, before invoking
+// the installed batch file and checking its local HTTP response.
+func releaseSmoke() error {
+	root := initialRoot()
+	if !releaseInstall(root) {
+		return fmt.Errorf("설치판을 확인하지 못했습니다.")
+	}
+	node, e := nodeTool(root)
+	if e != nil {
+		return e
+	}
+	npm, e := npmCLI(node)
+	if e != nil {
+		return e
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	defer cancel()
+	return prepare(ctx, root, node, npm, runCommand, func(msg string) { fmt.Println(msg) })
+}
+
 func main() {
 	runtime.LockOSThread()
+	if len(os.Args) == 2 && os.Args[1] == "--release-smoke-test" {
+		if e := releaseSmoke(); e != nil {
+			fmt.Fprintln(os.Stderr, e)
+			os.Exit(1)
+		}
+		return
+	}
 	smoke := len(os.Args) == 2 && os.Args[1] == "--smoke-test"
 	// Only one launcher in the user's Windows session; never force-close a
 	// server or another instance.

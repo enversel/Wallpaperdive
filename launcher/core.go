@@ -98,7 +98,7 @@ func runCommand(ctx context.Context, dir, name string, args ...string) (string, 
 	configureHidden(cmd)
 	// Disable interactive Git credential prompts. A normal local user's configured
 	// credential helper still works; no credentials are requested by this tool.
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	cmd.Env = append(launcherEnvironment(dir), "GIT_TERMINAL_PROMPT=0")
 	var buf boundedOutput
 	cmd.Stdout = &buf
 	cmd.Stderr = &buf
@@ -139,6 +139,76 @@ func tool(name string) (string, error) {
 	}
 	return p, nil
 }
+
+// The installer owns this private runtime; ordinary Git checkouts keep using
+// the existing system PATH. Never silently fall back if the package is broken.
+const releaseMarker = ".wallpaperdive-release"
+const releasesURL = "https://github.com/enversel/Wallpaperdive/releases/latest"
+
+func releaseInstall(root string) bool {
+	if root == "" {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(root, releaseMarker))
+	return err == nil && info.Mode().IsRegular()
+}
+
+func bundledNode(root string) (string, error) {
+	canonical, rootErr := filepath.EvalSymlinks(root)
+	if rootErr != nil {
+		return "", errors.New("설치 폴더를 확인할 수 없습니다.")
+	}
+	root = canonical
+	p := filepath.Join(root, "runtime", "node", "node.exe")
+	info, err := os.Lstat(p)
+	actual, resolveErr := filepath.EvalSymlinks(p)
+	clean, resolved := filepath.Clean(p), filepath.Clean(actual)
+	if runtime.GOOS == "windows" {
+		clean, resolved = strings.ToLower(clean), strings.ToLower(resolved)
+	}
+	if err != nil || !info.Mode().IsRegular() || resolveErr != nil || clean != resolved {
+		return "", errors.New("설치된 Node.js 런타임을 찾을 수 없습니다. 공식 Setup 파일로 재설치하세요.")
+	}
+	// Reject directory junctions/symlinks that resolve outside the validated
+	// app root, rather than letting an arbitrary path enter the child PATH.
+	for _, dir := range []string{filepath.Join(root, "runtime"), filepath.Join(root, "runtime", "node")} {
+		st, e := os.Lstat(dir)
+		if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+			return "", errors.New("설치된 Node.js 런타임 폴더를 확인할 수 없습니다.")
+		}
+	}
+	if !fileExists(filepath.Join(filepath.Dir(p), "node_modules", "npm", "bin", "npm-cli.js")) {
+		return "", errors.New("설치된 npm을 찾을 수 없습니다. 공식 Setup 파일로 재설치하세요.")
+	}
+	return p, nil
+}
+
+func nodeTool(root string) (string, error) {
+	if releaseInstall(root) {
+		return bundledNode(root)
+	}
+	return tool("node")
+}
+
+func launcherEnvironment(root string) []string {
+	env := os.Environ()
+	if !releaseInstall(root) {
+		return env
+	}
+	node, err := bundledNode(root)
+	if err != nil {
+		return env
+	}
+	path := filepath.Dir(node) + string(os.PathListSeparator) + os.Getenv("PATH")
+	for i, item := range env {
+		if key, _, ok := strings.Cut(item, "="); ok && strings.EqualFold(key, "PATH") {
+			env[i] = key + "=" + path
+			return env
+		}
+	}
+	return append(env, "PATH="+path)
+}
+
 func gitState(ctx context.Context, root, git string, run runner) (Update, error) {
 	return gitStateTo(ctx, root, git, "", run)
 }

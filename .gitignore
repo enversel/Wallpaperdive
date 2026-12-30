@@ -15,3 +15,6 @@ revisions/
 /WallpaperdiveLauncher.exe
 /SHA256SUMS.txt
 /launcher-build/
+
+# Per-user Setup build products
+/release-build/
