@@ -13,6 +13,17 @@ The screenshots show the current Korean-language interface. English translations
 
 > **v0.1.0 standard installer:** Install [Wallpaperdive-Setup.exe](https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe) and open the launcher. An internet connection is required on first launch. The screenshot below shows an earlier development launcher; the standard installer's Check for updates button opens the official Releases page. CLIs require separate installation and authentication. To install a CLI with npm, Node.js/npm must be available in Windows Command Prompt. See the [provider setup guide (Korean)](PROVIDERS.md) for dedicated authentication profiles for Gemini and Antigravity.
 
+## 0. Try it without AI
+
+You can try the built-in sample without an AI account, CLI installation, or model downloads. An internet connection is needed on the first launch to install packages and build the editor.
+
+1. Click **Run (실행)** in the launcher. On the first launch with no saved projects, the **Sunset Coast (노을빛 해안선)** sample opens automatically. If you already have a project, click the project name at the top and select **Create sample (샘플 생성)**.
+2. Open **Preview (미리보기)**, watch the moving clouds, sun, and star effects, then left-click the railway and utility poles in the foreground to see a burst of light particles.
+3. Press `Esc` to close the preview. Select **Export (내보내기) → Export to dedicated folder (전용 폴더에 내보내기)** and open the generated folder.
+4. Drag the dedicated folder's `index.html` into Wallpaper Engine's **Wallpaper Editor → Create Wallpaper**. Review the file list, click **OK**, then use **File → Save** and **File → Apply Wallpaper**. Keep all exported files together in that folder.
+
+Continue with the numbered steps below if you want AI-assisted automatic character segmentation and rigging.
+
 ## 1. Launcher
 
 Download the segmentation engine and upscaler models. See-through V3 is required for automatic character segmentation: select one of its two versions based on your hardware. The other models are optional.

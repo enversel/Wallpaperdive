@@ -73,6 +73,15 @@ Wallpaperdive 是一款免费的开源 Windows 制作工具。你可以直接编
 
 安装程序默认创建 `%LOCALAPPDATA%\Programs\Wallpaperdive` 文件夹，也可指定新的安装位置。安装完成后，请运行 **WallpaperdiveLauncher.exe**。安装版的新版本可从[发布页面](https://github.com/enversel/Wallpaperdive/releases)获取。
 
+### 无需 AI，立即体验
+
+无需 AI 账号、安装 CLI 或下载模型，即可体验内置示例。首次启动仍需要联网安装依赖包并构建编辑器。
+
+1. 在启动器中点击**运行（실행）**。首次启动且没有已保存项目时，会自动打开**夕阳海岸（노을빛 해안선）**示例。如已有项目，请点击顶部的项目名称，选择**创建示例（샘플 생성）**。
+2. 打开**预览（미리보기）**，欣赏移动的云朵、太阳和星光效果；左键单击画面前景的铁轨和电线杆，可看到光粒子迸发效果。
+3. 按 `Esc` 关闭预览，选择**导出（내보내기）→ 导出到专用文件夹（전용 폴더에 내보내기）**，打开生成的文件夹。
+4. 将该专用文件夹中的 `index.html` 拖入 Wallpaper Engine 的 **Wallpaper Editor → Create Wallpaper**。检查文件列表后点击 **OK**，再依次使用 **File → Save** 和 **File → Apply Wallpaper**。请将所有导出文件保存在同一文件夹中。
+
 ### 2. 设置 AI 和模型（可选）
 
 - 自动分割角色需要 See-through V3 的 NF4 或 BF16 模型，请根据电脑配置及可用存储空间选择。
