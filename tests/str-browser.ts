@@ -9,7 +9,7 @@ import {once} from 'node:events'
 import sharp from 'sharp'
 import {readLayeredPsd} from '../apps/server/psd.ts'
 import {compositeParts} from '../packages/decomposition.ts'
-import {wpdlSchema,layerMask} from '../packages/ueco.ts'
+import {wpdlSchema,layerMask,layerFromMask} from '../packages/ueco.ts'
 import {installCli} from './fakeCodex'
 import {facialBrowserFixture} from './facial-browser-fixture.ts'
 const dir=mkdtempSync(join(tmpdir(),'STR fixture ')),port=process.env.WD_STR_TEST_PORT||'47889',origin='http://127.0.0.1:'+port
@@ -225,6 +225,51 @@ try{
  await dialog.getByText('02　복원본 검수').waitFor()
  assert.equal(readFileSync(calls,'utf8').trim(),'inference')
  await dialog.getByText(/미지정 배경 64px 제외/).waitFor()
+ const eyeCheck=dialog.getByLabel('눈 깜빡임 요건',{exact:true})
+ await eyeCheck.getByText(/흰자 \(eyewhite\) 독립 레이어 없음/).waitFor()
+ assert(await dialog.getByRole('button',{name:'리깅 시작',exact:true}).isEnabled())
+ await eyeCheck.getByRole('button',{name:'눈 레이어 수정하기'}).click()
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+ // Reopen a user-edited WPDL with independent eye components. The original
+ // fixture is flat RGBA; use its opaque source to test the actual exported
+ // alpha layout without invoking See-through or ImageGen again.
+ const eyeMask=(kind:'iris'|'white'|'lash')=>{
+  const mask=new Uint8Array(w*h)
+  for(let y=25;y<46;y++)for(let x=22;x<72;x++)for(const cx of [34,60]){
+   const dx=x-cx,dy=y-35
+   if(kind==='white'?(dx/8)**2+(dy/5)**2<=1:kind==='iris'?(dx/3)**2+(dy/4)**2<=1:Math.abs(dx)<=8&&Math.abs(dy-(-5+dx*dx/20))<=1)mask[y*w+x]=1
+  }
+  return mask
+ }
+ const eyeLayer=(id:string,name:string,kind:'iris'|'white'|'lash')=>({id,name,role:'eye' as const,side:'center' as const,strCandidate:'st_front',...layerFromMask(eyeMask(kind),w,h),strokes:[]})
+ const iris=eyeLayer('manual_iris','irides','iris'),eyeLash=eyeLayer('manual_lash','eyelash','lash'),white=eyeLayer('manual_white','eyewhite','white')
+ const eyeFile=join(dir,'eyes.wpdl')
+ for(const withWhite of [false,true]){
+  writeFileSync(eyeFile,JSON.stringify(wpdlSchema.parse({...d,boundaryPx:0,layers:[eyeLash,iris,...(withWhite?[white]:[]),...d.layers]})))
+  await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+  await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(eyeFile)
+  await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+  const previewResponse=page.waitForResponse(r=>r.url().endsWith('/str/review')&&r.request().method()==='POST')
+  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+  const e=await (await previewResponse).json()
+  await dialog.getByText('02　복원본 검수').waitFor()
+  assert.equal(e.eyeReadiness.components.find((v:any)=>v.kind==='white').count,withWhite?1:0)
+  if(withWhite){assert.equal(e.eyeReadiness.status,'compatible',JSON.stringify(e.eyeReadiness));await dialog.getByLabel('눈 깜빡임 요건').getByText(/기본 눈꺼풀 기하 요건 충족/).waitFor()}
+  else {assert.equal(e.eyeReadiness.status,'incomplete');await dialog.getByLabel('눈 깜빡임 요건').getByText(/흰자 \(eyewhite\) 독립 레이어 없음/).waitFor()}
+  assert(await dialog.getByRole('button',{name:'리깅 시작',exact:true}).isEnabled())
+ }
+ await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(wpdl)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+
  // Deliberately unlinked candidate: identify missing layer, allow reconnect
  // without rerunning physical inference.
  await dialog.getByRole('button',{name:'레이어·가림 영역 다시 편집'}).click()
@@ -468,7 +513,7 @@ try{
  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click();await page.getByText(/표정 의도 검수:/).waitFor();await page.getByAltText('눈꺼풀 확대 검수 시트').waitFor();assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
  await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click();await page.getByText('저장됨',{exact:true}).waitFor()
  const secondRig=await readRig();assert.deepEqual(secondRig.assetIds,firstRig.assetIds);assert.deepEqual(secondRig.document.animations.find((a:any)=>a.name==='Idle'),firstIdle);assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1);assert(secondRig.document.skeleton.slots.some((s:any)=>s.id.startsWith('wd_eye_mask_')));assert(secondRig.document.animations.find((a:any)=>a.name==='Hover').timelines.some((t:any)=>t.target==='deform'))
- const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-eye-qa'&&e.stats.blocked===0).length>=2);assert(faceRows.some(e=>e.phase==='motion-puppet-qa'&&e.stats.maxDisplacement>0));assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
+ const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='str-eye-preflight'&&e.outcome==='warning'&&e.stats.eyeWhiteCount===0));assert(faceRows.some(e=>e.phase==='str-eye-preflight'&&e.outcome==='ok'&&e.stats.eyeGroups===1));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-eye-qa'&&e.stats.blocked===0).length>=2);assert(faceRows.some(e=>e.phase==='motion-puppet-qa'&&e.stats.maxDisplacement>0));assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
  // Reproduce missing complete eye group: normal blink blocks before CLI,
  // but the material-only button must still reach the image provider.
  const incompleteFaceFixture=await facialBrowserFixture(false,true),incompleteFile=join(dir,'incomplete-eye.wallpaperdive');writeFileSync(incompleteFile,JSON.stringify(incompleteFaceFixture))
@@ -492,6 +537,6 @@ try{
  const fixed=await readIncomplete();assert.deepEqual(fixed.document.animations,baseIncomplete.document.animations);assert.deepEqual(fixed.document.skeleton.slots,baseIncomplete.document.skeleton.slots);assert.equal(fixed.assetIds.length,baseIncomplete.assetIds.length+1)
  assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,2)
  assert.deepEqual(errors,[])
- console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform.')
+ console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, early eye pixel check before rigging, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

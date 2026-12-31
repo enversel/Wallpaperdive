@@ -8,6 +8,7 @@ import {wpdlSchema,makeUecoPlan,uecoRaster,layerFromMask,type Wpdl,type UMask} f
 import {pruneStrCornerMask,strCornerGuard} from '../../packages/str-corner.ts'
 import {wholeSeamMask,extendWholeMask,fillWholeSeams} from '../../packages/str-whole-seam.ts'
 import {compositeParts,semanticPlan,type DecomposedPart} from '../../packages/decomposition.ts'
+import {strEyePreflight,type StrEyePreflight} from '../../packages/str-eye-preflight.ts'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import {runStrSeeThrough} from './sam.ts'
 import {isSeeThroughEngineId} from '../../packages/see-through.ts'
@@ -28,7 +29,7 @@ const metaSchema=z.strictObject({document:wpdlSchema,candidates:z.array(layerId)
 const resultSchema=z.strictObject({document:wpdlSchema,parts:z.array(layerId).min(1),usable:z.array(layerId).optional(),missing:z.int().nonnegative(),empty:z.array(z.string()),unfinished:z.array(z.string())})
 type Meta=z.infer<typeof metaSchema>
 export type StrRow={id:string,name:string,role:string,visible:number,hidden:number,missing:number,excluded:number,weak:number,candidate:boolean,candidateId?:string,changed:boolean,repaired:boolean,whole:boolean,regenerated:number,sourceFallback:number,seamPixels:number,width:number,height:number}
-export type StrReview={job:string,review:string,rows:StrRow[],unassigned:number,foreground:number,empty:string[],unfinished:string[],missing:number,excluded:number,partial:number,ready:boolean}
+export type StrReview={job:string,review:string,rows:StrRow[],unassigned:number,foreground:number,empty:string[],unfinished:string[],missing:number,excluded:number,partial:number,ready:boolean,eyeReadiness:StrEyePreflight}
 const err=(s:string):never=>{throw new Problem('STR · '+s)}
 const dir=(job:string)=>'str-'+id64.parse(job)
 const digest=(s:string)=>createHash('sha256').update(s).digest('hex')
@@ -133,6 +134,8 @@ export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
  // warnings, not empty layers; the valid mask remains safe for inpainting and export.
  const empty=[...r.plan.empty,...r.parts.filter(p=>!p.visiblePixels&&!p.repairFilledPixels).map(p=>p.name)]
  const excluded=r.rows.reduce((n,x)=>n+x.excluded,0),usable=r.parts.filter(p=>p.visiblePixels||p.repairFilledPixels).map(p=>p.id)
+ const eyeReadiness=strEyePreflight(a.width,a.height,r.parts,document.layers,r.rows)
+ logEvent('str-eye-preflight',{outcome:eyeReadiness.status==='compatible'?'ok':'warning',stats:{parts:eyeReadiness.eyeParts,eyeIrisCount:eyeReadiness.components[0].count,eyeWhiteCount:eyeReadiness.components[1].count,eyeLashCount:eyeReadiness.components[2].count,eyeGroups:eyeReadiness.groups,blocked:eyeReadiness.status==='compatible'?0:1,warnings:eyeReadiness.issues.length}})
  if(!r.parts.length)err('유효 레이어가 없습니다. 편집 범위를 확인하세요.')
  if(r.parts.length>MAX_SEMANTIC_PARTS)err('PSD·OpenBone 안전 한도 '+MAX_SEMANTIC_PARTS+'개를 초과했습니다.')
  // Keep only the most recent computed review; immutable raw candidates and WPDL remain.
@@ -146,7 +149,7 @@ export async function reviewStr(p:Project,input:unknown):Promise<StrReview>{
   for(const f of fs.readdirSync(pathFor(p,job)))if(/^review-[a-f0-9]{64}(\.(json|png))?$/.test(f)&&!f.startsWith('review-'+review))fs.rmSync(pathFor(p,job,f),{recursive:true,force:true})
  }catch(e){throw e}
  logEvent('str-review',{outcome:'ok',stats:{parts:r.parts.length,sourcePixels:r.plan.foreground,unassignedPixels:r.plan.unassigned,repairPixels:r.rows.reduce((n,x)=>n+x.hidden,0),repairFilledPixels:r.rows.reduce((n,x)=>n+x.hidden-x.missing,0),invalidHiddenPixels:excluded,wholeSeamPixels:r.rows.reduce((n,x)=>n+x.seamPixels,0),sourceFallbackPixels:r.rows.reduce((n,x)=>n+x.sourceFallback,0),regeneratedVisiblePixels:r.rows.reduce((n,x)=>n+x.regenerated,0)}})
- return {job,review,rows:r.rows,unassigned:r.plan.unassigned,foreground:r.plan.foreground,empty,unfinished:r.plan.unfinished,missing:r.missing,excluded,partial:r.partial,ready:usable.length>0}
+ return {job,review,rows:r.rows,unassigned:r.plan.unassigned,foreground:r.plan.foreground,empty,unfinished:r.plan.unfinished,missing:r.missing,excluded,partial:r.partial,ready:usable.length>0,eyeReadiness}
 }
 /** One confirmed call for one changed layer. Bind it to the reviewed snapshot. */
 export async function repairStr(p:Project,input:unknown,signal:AbortSignal){

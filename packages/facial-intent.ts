@@ -90,6 +90,12 @@ function wholeFeature(name:string,role:FacialRole){
  const pair=(eye?/^(?:eyes|both eyes|eye pair|whole eyes|양쪽\s*눈|양눈|두\s*눈)$/:/^(?:brows|eyebrows|both brows|both eyebrows|brow pair|양쪽\s*눈썹|양눈썹|두\s*눈썹)$/).test(t)
  return {complete:left||right||pair,side:left?'left' as const:right?'right' as const:pair?'both' as const:'unknown' as const}
 }
+/** Shared naming evidence used before and after rigging. Names alone never
+ * certify any pixel geometry or a completed eye group. */
+export function eyePartMorphology(name:string){
+ const m=wholeFeature(name,'eye')
+ return {component:'component' in m?m.component:undefined,side:m.side,complete:m.complete}
+}
 /** Preparing a texture requires a verified independent lash, not a complete
  * eye group. Never infer a lash target from an eye, face or unnamed component. */
 export function closedLashTargets(anatomy:readonly FacialPartEvidence[],d:OpenBoneDocument){
