@@ -36,3 +36,38 @@ export function blinkKeys(duration:number,spec:SimpleBlink){
  keys.push({time:duration,openness:1})
  return keys
 }
+
+// Structured Idle briefs with native mesh hair/breath and an independent
+// periodic blink. Only accept known affirmative clauses; unknown actions
+// must still go to the general planner rather than being silently dropped.
+export function compoundIdleRequest(prompt:string):{duration:number;blink:SimpleBlink;anchorFeet:boolean;bodyMotion:boolean;gravity:boolean}|undefined{
+ const lines=prompt.normalize('NFKC').toLowerCase().split(/\r?\n/).map(s=>s.trim().replace(/^[-*]\s*/,'').trim()).filter(s=>s&&!/^\x60\x60\x60(?:markdown)?$/.test(s))
+ const header=/^(\d+(?:\.\d+)?)\s*초(?:짜리)?\s*idle\s*(?:루프|모션|애니메이션)\s*(?:을|를)?\s*(?:(?:만들어|생성해)\s*(?:줘|주세요))?[.!:]?$/.exec(lines.shift()??'')
+ if(!header)return
+ const duration=Number(header[1]);if(duration<.2||duration>12)return
+ let blink:SimpleBlink|undefined,hair=false,breath=false,anchorFeet=false,bodyMotion=false,gravity=false
+ for(const line of lines){
+  if(/^idle\s*:$/.test(line))continue
+  const b=simpleBlinkRequest(line)
+  if(b?.interval!==undefined&&!b.clip&&!blink){blink=b;continue}
+  if(/^몸 전체가 같이 딸려 움직이지 않고,?\s*자연스럽게 수행[.!]?$/.test(line))continue
+  if(/^퍼펫 메쉬 제어로 뒷머리 부분은 흔들리면서도 중력방향 유지[.!]?$/.test(line)){gravity=true;continue}
+  if(/^(?:앞머리(?:와|,)?\s*옆머리(?:와|,)?\s*뒷\s*머리(?:카락)?|(?:앞[·ㆍ/ ,]*옆[·ㆍ/ ,]*뒷머리)|머리카락)(?:\s*끝(?:이|을)?)?\s*(?:부드럽게\s*)?(?:바람에\s*)?(?:메[쉬시]로\s*)?(?:살랑임|살랑이기|살랑이게|흔들기|흔들리기|흔들리게)(?:\s*(?:해줘|해주세요))?[.!]?$/.test(line)){hair=true;continue}
+  if(/^(?:흉곽|가슴)(?:이|을)?\s*(?:눈에 띄게\s*)?(?:메[쉬시]로\s*)?팽창[·ㆍ/ ,]*수축(?:하며 호흡|하기|하게)(?:\s*(?:해줘|해주세요))?(?:\(심호흡하며 가슴이 오르내리는 것 표현,?\s*메쉬와 리깅 둘 다 사용해도 좋음\))?[.!]?$/.test(line)){breath=true;continue}
+  if(/^발\s*끝(?:점)?(?:만|을)?\s*고정(?:되고|하고|한 채로),?\s*나머지 몸(?:은|을)\s*(?:살아있는 것\s*처럼\s*)?(?:다른 간격과 방향으로\s*)?(?:생생하게|자연스럽게)\s*움직(?:인다|이기|이게)(?:\s*해줘)?[.!]?$/.test(line)){anchorFeet=true;bodyMotion=true;continue}
+  return
+ }
+ if(!blink||!hair||!breath)return
+ return {duration,blink,anchorFeet,bodyMotion,gravity}
+}
+
+// Extract an affirmative, independently specified blink from a bullet or
+// sentence in a mixed brief. Never reinterpret general eye drawing or a
+// negated blink as a timed animation. Other clauses stay with the planner.
+export function periodicBlinkClause(prompt:string):SimpleBlink|undefined{
+ const lines=prompt.normalize('NFKC').split(/\r?\n/).map(s=>s.trim().replace(/^[-*]\s*/,'').trim())
+ if(/깜[빡박][^.!?。\n]{0,12}(?:하지\s*마|이지\s*마|이지\s*않|금지)|(?:no|never|don't)\s+blink/i.test(prompt))return
+ const candidates=lines.map(simpleBlinkRequest).filter((x):x is SimpleBlink=>x?.interval!==undefined)
+ if(!candidates.length||candidates.some(x=>x.interval!==candidates[0].interval||x.count!==candidates[0].count||x.clip&&candidates[0].clip&&x.clip!==candidates[0].clip))return
+ return candidates[0]
+}

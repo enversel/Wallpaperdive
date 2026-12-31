@@ -52,3 +52,59 @@ test('native blink compiler generates only a missing lash driver with hybrid and
  assert.deepEqual(inspectEyeControls(result,clip.id,eye,p.eyes).blocking,[])
  assert.deepEqual(result.animations.filter(a=>a.id!==clip.id),d.animations.filter(a=>a.id!==clip.id))
 })
+
+const multiIdle = `6초짜리 Idle 루프를 만들어줘.
+ - 몸 전체가 같이 딸려 움직이지 않고, 자연스럽게 수행
+ - 퍼펫 메쉬 제어로 뒷머리 부분은 흔들리면서도 중력방향 유지
+ - 3초마다 눈을 깜빡여줘.
+  Idle:
+    - 앞머리와 옆머리, 뒷 머리카락 끝이 부드럽게 바람에 살랑임
+    - 흉곽이 눈에 띄게 팽창·수축하며 호흡(심호흡하며 가슴이 오르내리는 것 표현, 메쉬와 리깅 둘 다 사용해도 좋음)
+    - 발 끝점만 고정되고, 나머지 몸은 살아있는 것 처럼 다른 간격과 방향으로 생생하게 움직인다`
+test('structured compound Idle is a single plan with exact duration, deterministic blink and local mesh controls',async()=>{
+ const {compoundIdleRequest}=await import('../packages/blink-request.ts')
+ const {localCompoundIdleProposal}=await import('../apps/server/rig-edit.ts')
+ const {softContext,compileSoft,missingSoft}=await import('../apps/server/puppet-motion.ts')
+ assert.equal(compoundIdleRequest(multiIdle)?.duration,6)
+ assert.equal(compoundIdleRequest(multiIdle)?.blink.interval,3)
+ assert.equal(compoundIdleRequest('6초 Idle 모션 생성해줘\n- 3초마다 눈 깜빡이기\n- 머리카락 끝을 부드럽게 메쉬로 흔들기\n- 가슴을 메쉬로 팽창·수축하기')?.duration,6)
+ assert.equal(compoundIdleRequest(multiIdle+'\n- 왼팔을 흔들기'),undefined)
+ assert.equal(compoundIdleRequest(multiIdle.replace('눈을 깜빡여줘','눈을 깜빡이지 마')),undefined)
+ const f=await facialBrowserFixture(true,false,false,true),l=f.project.layers[0],rig=l.boneRig!,d=validateRigDocument(rig.document,rig.assetIds),clip=d.animations.find(a=>a.name==='Idle')!
+ const agent=directBlinkPlan(f.project,{prompt:multiIdle,selected:l.id})
+ assert.deepEqual(agent?.steps,[{op:'edit_motion',label:'Idle 복합 모션 제안',layer:l.id,clip:clip.id,duration:6,brief:multiIdle}])
+ const constraints=deriveMotionConstraints(rig,d),anatomy=rig.parts.map((p,i)=>{const slot=d.skeleton.slots.find(s=>s.id==='slot_part_'+i)!,v=constraints.bones.find(v=>v.part===p.id);return {...p,side:v?.side??'center',verified:!!v,slot:slot.id,bone:slot.bone}})
+ const face=deriveFacialIntent(multiIdle,6,anatomy,d,false,'idle')
+ assert.equal(face.kind,'blink')
+ const pngs=new Map(Object.entries(f.files).map(([id,b64])=>[id,Buffer.from(b64,'base64')]))
+ const soft=await softContext(rig,d,anatomy,pngs,face,multiIdle,true,true)
+ assert.deepEqual(missingSoft(soft,face,true),[])
+ const local=localCompoundIdleProposal(multiIdle,6,soft,false)!
+ assert(local)
+ assert.equal(local.proposal.ops.length,0)
+ assert.equal(local.proposal.variants.length,0)
+ assert.deepEqual(local.proposal.puppet.map(p=>p.motion).sort(),['breath','sway','sway','sway'])
+ assert(local.warnings.some(w=>w.includes('접지')))
+ validateSoftRequests(soft,local.proposal,6,face,false)
+ const {document,qa}=compileSoft(rig,d,clip.id,soft,local.proposal)
+ assert(qa.puppet!.maxDisplacement>0)
+ assert.deepEqual(qa.eye!.blocking,[])
+ assert.deepEqual(document.animations.filter(a=>a.id!==clip.id),d.animations.filter(a=>a.id!==clip.id))
+ assert.deepEqual(document.animations.find(a=>a.id===clip.id)!.timelines.filter(t=>t.target==='bone'&&!t.id.startsWith('wd_eye_mask')),clip.timelines.filter(t=>t.target==='bone'))
+ const starts=local.proposal.eyes[0].keys.filter((x,i)=>x.openness===0&&local.proposal.eyes[0].keys[i-1].openness>0)
+ assert.equal(starts.length,2);assert(Math.abs(starts[1].time-starts[0].time-3)<1e-6)
+})
+
+test('mixed brief preserves affirmative periodic clause across scene planning; conflicts stay with general planner',async()=>{
+ const {periodicBlinkClause}=await import('../packages/blink-request.ts')
+ const prompt='Idle 호흡을 부드럽게 해줘.\n3초마다 눈을 깜빡여줘.'
+ assert.equal(periodicBlinkClause(prompt)?.interval,3)
+ assert.equal(periodicBlinkClause(prompt+'\n3초마다 눈 깜빡이기')?.interval,3)
+ assert.equal(periodicBlinkClause(prompt+'\n2초마다 눈 깜빡이기'),undefined)
+ assert.equal(periodicBlinkClause(prompt+'\n눈을 깜빡이지 마'),undefined)
+ const f=await facialBrowserFixture(),l=f.project.layers[0],d=validateRigDocument(l.boneRig!.document,l.boneRig!.assetIds),clip=d.animations.find(a=>a.name==='Idle')!
+ const p={goal:'Idle',answer:'',steps:[{op:'edit_motion' as const,label:'호흡 수정',layer:l.id,clip:clip.id,brief:'호흡만 부드럽게'}]}
+ const plan=keepFacialMotionTogether(p,prompt)
+ assert.equal(plan.steps.length,1)
+ assert(plan.steps[0].op==='edit_motion'&&plan.steps[0].brief.includes(prompt))
+})

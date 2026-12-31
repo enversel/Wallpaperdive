@@ -9,6 +9,7 @@ import type {FacialIntent,FacialPartEvidence} from '../../packages/facial-intent
 import {deriveEyeControls,applyEyeControls,inspectEyeControls,type EyeControlInventory,type EyeControlRequest,type EyeAlphaGeometry} from '../../packages/eye-controls.ts'
 import {listPuppetParts,compilePuppetControls,derivePuppetAlphaBounds,puppetControlSchema,type PuppetControlRequest,type PuppetAlphaBounds} from '../../packages/puppet-controls.ts'
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
+import {compoundIdleRequest} from '../../packages/blink-request.ts'
 import {Problem} from './storage.ts'
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
 export const eyeControlSchema=z.strictObject({group:id,keys:z.array(z.strictObject({time:z.number().finite().min(0).max(12),openness:z.number().finite().min(0).max(1)})).min(2).max(24)})
@@ -54,12 +55,13 @@ export async function softContext(rig:BoneRig,d:OpenBoneDocument,anatomy:FacialP
  // plain rigid motion into a forced shape edit. Model may still choose a valid
  // semantic puppet controller for ordinary hair/cloth/breathing prompts.
  const breath=/흉곽|가슴[가-힣\s]{0,12}(?:팽창|부풀|수축)|chest\s*(?:expand|breath|bulge)|breath\w*\s*(?:mesh|deform)|호흡[가-힣\s]{0,8}(?:메[쉬시]|변형)|팽창/.test(text)
- const sway=/퍼펫|메[쉬시]|웨이브|국소\s*변형|좌우[가-힣\s]{0,10}(?:독립|따로)|puppet|mesh\s*(?:deform|wave)|\b(?:wave|wavy)\s+hair|independent.*(?:sway|hair)/.test(text)&&/머리|앞머리|뒷머리|꼬리|치마|옷|천|hair|bang|tail|cloth|skirt/.test(text)
+ const compound=compoundIdleRequest(prompt)
+ const sway=!!compound||/퍼펫|메[쉬시]|웨이브|국소\s*변형|좌우[가-힣\s]{0,10}(?:독립|따로)|puppet|mesh\s*(?:deform|wave)|\b(?:wave|wavy)\s+hair|independent.*(?:sway|hair)/.test(text)&&/머리|앞머리|뒷머리|꼬리|치마|옷|천|hair|bang|tail|cloth|skirt/.test(text)
  if(breath||sway){
   puppetExpected=[]
   const region=/화면\s*(?:기준\s*)?왼쪽|screen\s+left/.test(text)?'left':/화면\s*(?:기준\s*)?오른쪽|screen\s+right/.test(text)?'right':undefined
   if(breath)puppetExpected.push({parts:puppet.filter(p=>p.motions.includes('breath')).map(p=>p.part),motion:'breath'})
-  if(sway){const roles=/앞머리|bangs|front\s+hair/.test(text)?['front_hair']:/뒷머리|back\s+hair/.test(text)?['back_hair']:/꼬리|tail/.test(text)?['tail']:/치마|옷|천|cloth|skirt/.test(text)&&!/머리|hair|bang/.test(text)?['cloth','skirt','sleeve']:['hair','front_hair','back_hair'];puppetExpected.push({parts:puppet.filter(p=>p.motions.includes('sway')&&roles.includes(p.role)).map(p=>p.part),motion:'sway',region,independent:/좌우[가-힣\s]{0,10}(?:독립|따로)|independent|각각/.test(text)})}
+  if(sway){const roles=compound?['hair','front_hair','back_hair']:/앞머리|bangs|front\s+hair/.test(text)?['front_hair']:/뒷머리|back\s+hair/.test(text)?['back_hair']:/꼬리|tail/.test(text)?['tail']:/치마|옷|천|cloth|skirt/.test(text)&&!/머리|hair|bang/.test(text)?['cloth','skirt','sleeve']:['hair','front_hair','back_hair'];puppetExpected.push({parts:puppet.filter(p=>p.motions.includes('sway')&&roles.includes(p.role)).map(p=>p.part),motion:'sway',region,independent:/좌우[가-힣\s]{0,10}(?:독립|따로)|independent|각각/.test(text)})}
  }
  return {eye,puppet,alphaBounds,eyeExpected,puppetExpected}
 }
