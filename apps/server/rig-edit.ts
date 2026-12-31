@@ -5,7 +5,7 @@ import {renderRigPreview} from './openbone.ts'
 import {motionExtras,motionAnatomy,bakeMotionIK,applyMotionSwitches} from '../../packages/motion-plan.ts'
 import {inspectMotion,inspectMeshFolds,renderMotionReference,renderEyeCloseup} from './motion-review.ts'
 import {deriveMotionConstraints,validateMotionAnatomy} from '../../packages/motion-anatomy.ts'
-import {deriveFacialIntent,facialPreflightReason,inspectFacialIntent} from '../../packages/facial-intent.ts'
+import {deriveFacialIntent,facialPreflightReason,inspectFacialIntent,closedLashTargets,type FacialPartEvidence} from '../../packages/facial-intent.ts'
 import {deriveMotionIntent,inspectMotionIntent,partialMotionReason} from '../../packages/motion-intent.ts'
 import {reviewJointSeams} from './motion-joint-review.ts'
 import {startMotionLog,logMotionPlan,logMotionQA,logMotionFailure,stageMotionDiagnostic} from './rig-diagnostics.ts'
@@ -133,8 +133,35 @@ export function localBlinkProposal(prompt:string,duration:number,soft:SoftContex
  try{keys=blinkKeys(duration,spec)}catch(e){throw new Problem(String((e as Error).message||e))}
  return rigEditProposal.parse({ops:[],summary:'기존 동작 유지 · 양쪽 연속 눈꺼풀 깜빡임',eyes:groups.map(g=>({group:g.id,keys})),variants:hybrid?groups.filter(g=>!g.closedVariant).map(g=>({slot:g.driver,name:'closed_lash',description:'Only the closed upper eyelashes for this exact eye slot; preserve color, direction, shape, spacing and native anchors; transparent background, no iris, white or face. Use both eyes only if this is a verified merged pair.'})):[]})
 }
+// No planner, blink timeline, mask creation or facial-motion preflight here.
+ // Only reviewable alternate textures are appended to independent lash slots.
+async function prepareClosedLash(p:Project,rig:BoneRig,d:OpenBoneDocument,anatomy:FacialPartEvidence[],pngs:Map<string,Buffer>,options:Parameters<typeof generateMotionVariants>[4],signal:AbortSignal){
+ const targets=closedLashTargets(anatomy,d)
+ if(!targets.length){logEvent('motion-variant',{outcome:'error',stats:{parts:0,blocked:1}});throw new Problem('감은 눈 소재 준비 불가 · 리깅에서 독립 속눈썹 파츠(eyelash / 속눈썹)를 확인하지 못했습니다. 흰자·홍채·얼굴 전체를 대신 생성하지 않습니다. 파츠를 분리하고 눈 역할을 지정하세요. CLI 호출 없음.')}
+ if(targets.length>4)throw new Problem('속눈썹 파츠가 4개를 초과합니다. 중복·병합 파츠를 확인하세요. CLI 호출 없음.')
+ const variants=targets.filter(t=>!t.existing).map(t=>({slot:t.slot,name:'closed_lash',description:'Only closed eyelashes for this exact independent lash texture, matching the number of eyes, original position, orientation, spacing, color and anchors. Transparent background. No brows, iris, white or skin.'}))
+ for(const v of variants){const atts=d.skeleton.skins[0].attachments[v.slot];if(Object.hasOwn(atts,v.name)||Object.keys(atts).length>=5)throw new Problem('속눈썹 교체 소재 이름 또는 개수 한도를 확인하세요. CLI 호출 없음.')}
+ if(variants.length&&!options)throw new Problem('미등록 감은 눈 소재가 있습니다. Codex/OpenAI 이미지 제공자를 연결한 뒤 이미지 전송을 승인하세요.')
+ const generated=await generateMotionVariants(p,d,pngs,{summary:'감은 눈 소재만 준비',phases:[],ik:[],variants,swaps:variants.map(v=>({slot:v.slot,keys:[{time:0,attachment:v.name}]})),drawOrder:[]},options,signal,rig.parts)
+ const assetIds=[...new Set(generated.document.images.map(a=>a.src))]
+ const document=validateRigDocument(generated.document,assetIds)
+ const previews=targets.map(t=>{
+  const get=(doc:OpenBoneDocument,name:string)=>{
+   const a=doc.skeleton.skins[0].attachments[t.slot][name]
+   const image=(a?.type==='mesh'||a?.type==='region')?doc.images.find(i=>i.id===a.image):undefined
+   const png=image&&pngs.get(image.src)
+   if(!png)throw new Problem('속눈썹 소재 미리보기를 읽을 수 없습니다.')
+   return png.toString('base64')
+  }
+  return {slot:t.slot,original:get(d,t.setup),preview:get(document,t.existing??'closed_lash'),reused:!!t.existing}
+ })
+ signal.throwIfAborted();check(p)
+ logEvent('motion-variant',{provider:options?.provider,outcome:'ok',stats:{parts:targets.length,outputCount:generated.assets.length}})
+ return {materialOnly:'closed-lash' as const,materialPreviews:previews,proposal:{summary:'감은 눈 소재만 준비 · 기존 모션 유지'},document,time:0,original:previews[0].original,preview:previews[0].preview,assetIds,assets:generated.assets}
+}
+
 export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal){
- const q=z.strictObject({id:uid,revision:z.int().nonnegative(),layer:uid,provider:request.shape.provider.exclude(['mock']),model:request.shape.model,effort:request.shape.effort,prompt:z.string().trim().min(1).max(4000),feedback:z.string().trim().max(1200).optional(),allowPartial:z.boolean().default(false),animation:id.optional(),confirmed:z.literal(true),visual:z.boolean().default(false),continuousEyes:z.boolean().default(true),puppetControls:z.boolean().default(true),hybrid:z.strictObject({provider:z.enum(imageIds),model:request.shape.model,effort:request.shape.effort}).optional()}).parse(input)
+ const q=z.strictObject({id:uid,revision:z.int().nonnegative(),layer:uid,provider:request.shape.provider.exclude(['mock']),model:request.shape.model,effort:request.shape.effort,prompt:z.string().trim().min(1).max(4000),feedback:z.string().trim().max(1200).optional(),allowPartial:z.boolean().default(false),animation:id.optional(),confirmed:z.literal(true),visual:z.boolean().default(false),continuousEyes:z.boolean().default(true),puppetControls:z.boolean().default(true),materialOnly:z.literal('closed-lash').optional(),hybrid:z.strictObject({provider:z.enum(imageIds),model:request.shape.model,effort:request.shape.effort}).optional()}).parse(input)
  if(q.id!==p.id||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다')
  const l=p.layers.find(x=>x.id===q.layer),rig=l?.boneRig
  if(!rig||l.locked)throw new Problem('편집 가능한 OpenBone 레이어를 선택하세요')
@@ -150,9 +177,10 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
   const verified=verifiedByPart.get(part.id)
   return {id:part.id,name:part.name,role:part.role,side:verified?.side==='left'||verified?.side==='right'?verified.side:region?.side,verified:!!verified,box:part.box,joint:region?.joint??region?.pivot,bone:slot?.bone,slot:slot?.id,attachments:slot?Object.keys(d.skeleton.skins[0].attachments[slot.id]??{}):[],tipBones}
  })
+ const pngs=new Map(rig.assetIds.map(a=>[a,bytes(p.id,a)]))
+ if(q.materialOnly)return prepareClosedLash(p,rig,d,anatomy,pngs,q.hybrid,signal)
  const intent=deriveMotionIntent(q.prompt,target?.duration??d.animations.find(v=>v.name==='Idle')!.duration,anatomy.filter(a=>a.verified),d,constraints.chains)
  const faceIntent=deriveFacialIntent(q.prompt,target?.duration??d.animations.find(v=>v.name==='Idle')!.duration,anatomy,d,!!q.hybrid,intent.kind)
- const pngs=new Map(rig.assetIds.map(a=>[a,bytes(p.id,a)]))
  const soft=target?await softContext(rig,d,anatomy,pngs,faceIntent,q.prompt,q.continuousEyes,q.puppetControls):{puppet:[]} as SoftContext
  const legacyFace=legacyFaceIntent(faceIntent,soft),softMissing=target?missingSoft(soft,faceIntent,q.continuousEyes):[],facialUnsupported=target?[facialPreflightReason(legacyFace),...softMissing].filter(Boolean).join(' · ')||undefined:undefined
  const trace=startMotionLog(d,intent,constraints,q.allowPartial,q.animation),unsupported=target?partialMotionReason(intent):undefined

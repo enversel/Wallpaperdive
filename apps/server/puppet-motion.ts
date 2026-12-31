@@ -66,7 +66,7 @@ export async function softContext(rig:BoneRig,d:OpenBoneDocument,anatomy:FacialP
 export function softSummary(s:SoftContext){return {eyes:s.eye?.groups.map(g=>({id:g.id,side:g.side,driver:g.driver,slots:g.slots,closedVariant:g.closedVariant})),eyeExpected:s.eyeExpected,eyeWarnings:s.eye?.warnings,puppet:s.puppet,puppetExpected:s.puppetExpected}}
 export function missingSoft(s:SoftContext,face:FacialIntent,enableEye:boolean){
  const missing:string[]=[]
- if(enableEye&&eyeGesture(face)&&!s.eyeExpected){const gesture=eyeGesture(face);missing.push(gesture==='wink'?'연속 윙크에는 분리된 화면 왼쪽·오른쪽 눈 세트와 실제 알파 영역이 필요합니다.':'연속 눈꺼풀에 필요한 눈 파츠/마스크 형상이 확인되지 않습니다. 기존 소재 교체 방식으로 전환하거나 파츠를 수정하세요.')}
+ if(enableEye&&eyeGesture(face)&&!s.eyeExpected){const gesture=eyeGesture(face);missing.push(gesture==='wink'?'연속 윙크에는 분리된 화면 왼쪽·오른쪽 눈 세트와 실제 알파 영역이 필요합니다.':'연속 눈꺼풀에 필요한 눈 파츠/마스크 형상이 확인되지 않습니다. 기존 소재 교체 방식으로 전환하거나 파츠를 수정하세요.');if(s.eye?.warnings.length)missing.push(...s.eye.warnings.slice(0,4))}
  if(s.puppetExpected?.some(p=>!p.parts.length))missing.push('요청한 국소 변형을 적용할 검증된 파츠가 없습니다.')
  return missing
 }

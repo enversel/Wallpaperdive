@@ -90,6 +90,13 @@ function wholeFeature(name:string,role:FacialRole){
  const pair=(eye?/^(?:eyes|both eyes|eye pair|whole eyes|양쪽\s*눈|양눈|두\s*눈)$/:/^(?:brows|eyebrows|both brows|both eyebrows|brow pair|양쪽\s*눈썹|양눈썹|두\s*눈썹)$/).test(t)
  return {complete:left||right||pair,side:left?'left' as const:right?'right' as const:pair?'both' as const:'unknown' as const}
 }
+/** Preparing a texture requires a verified independent lash, not a complete
+ * eye group. Never infer a lash target from an eye, face or unnamed component. */
+export function closedLashTargets(anatomy:readonly FacialPartEvidence[],d:OpenBoneDocument){
+ return featuresOf(anatomy,d).filter(f=>f.role==='eye'&&f.component==='lash').map(f=>({
+  slot:f.slot,setup:f.setup,existing:f.variants.find(v=>v.state==='closed')?.name
+ }))
+}
 function featuresOf(anatomy:readonly FacialPartEvidence[],d:OpenBoneDocument):Feature[]{
  const known=anatomy.filter(p=>p.verified===true&&p.slot&&p.bone&&isFaceRole(p.role))
  const face=anatomy.filter(p=>p.verified===true&&p.role==='face'&&p.box).length===1?anatomy.find(p=>p.verified===true&&p.role==='face'&&p.box)!.box:undefined

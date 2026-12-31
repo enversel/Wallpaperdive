@@ -6,7 +6,7 @@ import {createRig,type RigPartInput} from '../apps/server/openbone'
 import {createRigClip} from '../packages/rig-clips'
 import {addMotionVariant} from '../apps/server/motion-variants'
 import {applyMotionSwitches,type MotionExtras} from '../packages/motion-plan'
-import {deriveFacialIntent,facialPreflightReason,inspectFacialIntent} from '../packages/facial-intent'
+import {deriveFacialIntent,facialPreflightReason,inspectFacialIntent,closedLashTargets} from '../packages/facial-intent'
 
 async function fixture(split=false){
  const inputs:{name:string;role:RigPartInput['role'];side:RigPartInput['side'];box:RigPartInput['box']}[]=[
@@ -92,4 +92,16 @@ test('explicit closed-eye hold is distinct from blinking; a blink must return to
  const bad=swap(merged,d,['eyelash','irides','eyewhite']);const a=bad.animations.find(a=>a.id===merged.clip)!
  for(const t of a.timelines)if(t.target==='slot'&&t.property==='attachment')t.keys=t.keys.slice(0,2)
  assert(inspectFacialIntent(blink,d,bad,merged.clip).blocking.some(b=>b.includes('처음과 끝')))
+})
+
+test('standalone lash texture targets survive incomplete eye groups but reject ambiguous or unverified lash slots',()=>{
+ const {anatomy,document}=merged
+ const lash=anatomy.find(a=>a.name==='eyelash')!
+ const incomplete=anatomy.filter(a=>a.name!=='eyewhite')
+ assert(facialPreflightReason(deriveFacialIntent('blink',2,incomplete,document,true,'free')))
+ assert.deepEqual(closedLashTargets(incomplete,document),[{slot:lash.slot,setup:document.skeleton.slots.find(s=>s.id===lash.slot)!.attachment,existing:undefined}])
+ assert.equal(closedLashTargets(incomplete.map(a=>a===lash?{...a,verified:false}:a),document).length,0)
+ assert.equal(closedLashTargets(incomplete.map(a=>a===lash?{...a,name:'eye'}:a),document).length,0)
+ const saved=add(merged,document,'eyelash')
+ assert.equal(closedLashTargets(incomplete,saved)[0].existing,'closed_lash')
 })
