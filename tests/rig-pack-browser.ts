@@ -19,7 +19,11 @@ const previewId=createHash('sha256').update(preview).digest('hex')+'.png'
 p.assets.push({id:previewId,name:'source.png',width:document.width,height:document.height,bytes:preview.length,source:'fixture',alpha:true,transparent:true})
 l.assetId=previewId;p.schemaVersion=2
 l.boneRig={engine:'openbone',engineVersion:'0.6.0',stateMachine:'Character',enabled:true,width:document.width,height:document.height,assetIds:[...pngs.keys()],document:document as unknown as BoneRig['document'],parts:parts.map(a=>({id:a.id,name:a.name,role:a.role,assetId:a.asset.id,box:a.box,restored:0}))}
-p.layers=[l];project.parse(p)
+// Landscape scene plus off-centre, non-16:9 live character.
+l.pose={...l.pose,x:.35,y:.55,scale:.35}
+p.layers=[{...newLayer(),color:'#123456',locked:true},l]
+p.effects={...p.effects,clock:true,clockStyle:'bold',clockColor:'#ffffff',weather:'off',cx:.7,cy:.3,parallax:0,pulse:0,audio:false}
+project.parse(p)
 await mkdir(join(dir,p.id,'assets'),{recursive:true})
 const saved=JSON.stringify(p)
 await writeFile(join(dir,p.id,'wallpaperdive.json'),saved)
@@ -58,6 +62,53 @@ try {
    assert.ok(await canvas.evaluate(c=>c instanceof HTMLCanvasElement&&c.width>0&&c.height>0))
    assert.deepEqual(external,[]);assert.deepEqual(errors,[])
    console.log('Offline native pack preview canvas OK')
+   // Reproduce the user's actual editor workflow from a saved rig project.
+   const studio=await browser.newPage({viewport:{width:1440,height:900}})
+   const studioErrors:string[]=[];studio.on('pageerror',e=>studioErrors.push(e.message))
+   await studio.addInitScript(()=>{
+     const draw=CanvasRenderingContext2D.prototype.drawImage
+     CanvasRenderingContext2D.prototype.drawImage=function(...args:any[]){
+       if(this.canvas.hasAttribute('data-agent-scene')&&args[0] instanceof HTMLCanvasElement&&args.length===5){
+         const m=this.getTransform()
+         ;(window as any).rigGeometry={x:m.e,y:m.f,w:args[3]*m.a,h:args[4]*m.d}
+       }
+       return Reflect.apply(draw,this,args)
+     }
+     const fillText=CanvasRenderingContext2D.prototype.fillText
+     CanvasRenderingContext2D.prototype.fillText=function(...args:any[]){
+       if(this.canvas.hasAttribute('data-agent-scene')&&/^\d{2}:\d{2}/.test(args[0])){
+         const m=this.getTransform()
+         ;(window as any).clockGeometry={x:m.e+args[1]*m.a,y:m.f+args[2]*m.d,size:parseFloat(this.font.match(/([0-9.]+)px/)?.[1]??'0')*m.d}
+       }
+       return Reflect.apply(fillText,this,args)
+     }
+   })
+   await studio.goto(url)
+   await studio.locator('button.project').filter({hasText:p.title}).waitFor()
+   await studio.getByRole('button',{name:'내보내기',exact:true}).click()
+   await studio.getByLabel('미리보기 해상도').selectOption('2560 × 1080')
+   const fit=studio.getByLabel('화면 맞춤',{exact:true})
+   const checkGeometry=async(mode:string,expected:{x:number;y:number;w:number;h:number})=>{
+     await fit.selectOption(mode)
+     await studio.waitForFunction(expected=>{
+       const g=(window as any).rigGeometry
+       return g&&Object.entries(expected).every(([k,v])=>Math.abs(g[k]-v)<.1)
+     },expected)
+   }
+   // Live rig has a square artboard; the layer's authored relative size is
+   // 35% of composition width, both before and after the fit switch.
+   await checkGeometry('cover',{x:448,y:164,w:896,h:896})
+   await checkGeometry('contain',{x:656,y:258,w:672,h:672})
+   const bar=await studio.locator('canvas[data-agent-scene]').evaluate((c:HTMLCanvasElement)=>Array.from(c.getContext('2d')!.getImageData(20,540,1,1).data))
+   assert.deepEqual(bar,[...p.background.slice(1).match(/../g)!.map(v=>parseInt(v,16)),255])
+   await checkGeometry('cover',{x:448,y:164,w:896,h:896})
+   await checkGeometry('contain',{x:656,y:258,w:672,h:672})
+   const clock=await studio.evaluate(()=>(window as any).clockGeometry)
+   assert.ok(Math.abs(clock.x-(320+1920*.7))<.1&&Math.abs(clock.y-1080*.3)<.1&&Math.abs(clock.size-1080*(p.effects.clockSize??.105))<.1)
+   assert.deepEqual(studioErrors,[])
+   await studio.close()
+   console.log('Studio 2560×1080 actual OpenBone composition preserves relative character scale, position and solid bars')
+
   }finally{await browser.close()}
  }
 } finally {

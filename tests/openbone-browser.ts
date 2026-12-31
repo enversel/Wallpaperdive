@@ -29,9 +29,10 @@ try{
  window.loadRig(${JSON.stringify(rigDoc)},id=>images[id]).then(rig=>window.rig=rig,e=>window.rigError=String(e))
  </script>`)
  await writeFile(join(dir,'standalone.html'),await exportRigHtml(rigDoc,pngs))
- const rigLayer=newLayer();rigLayer.pose.scale=1;rigLayer.assetId=f.parts[0].asset.id
+ const rigLayer=newLayer();rigLayer.pose.scale=9/16;rigLayer.assetId=f.parts[0].asset.id
  const effectId=f.parts[1].asset.id;rigLayer.trigger='click';rigLayer.action='image';rigLayer.clickImage={...defaultClickImage(effectId),duration:.8,motion:'still'}
- const scene={...blank('region test'),schemaVersion:2,fit:'stretch',effects:{...blank('region test').effects,weather:'off',clock:false},layers:[{
+ const bg={...newLayer(),color:'#123456',locked:true}
+ const scene={...blank('region test'),schemaVersion:2,fit:'stretch',effects:{...blank('region test').effects,weather:'off',clock:false},layers:[bg,{
   ...rigLayer,boneRig:{engine:'openbone',engineVersion:'0.6.0',width:120,height:120,assetIds:[...pngs.keys()],document:customDoc,stateMachine:'Character',enabled:true,parts:[]},
   rigClickRegions:[{id:crypto.randomUUID(),name:'Head',animation:a.id,area:'circle',hx:.5,hy:.25,hw:.2,hh:.2,cooldown:3},{id:crypto.randomUUID(),name:'Hand',animation:b.id,area:'rect',hx:.75,hy:.6,hw:.2,hh:.2,cooldown:.4}]
  }]} as unknown as Project
@@ -86,14 +87,52 @@ try{
    await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(a.id))
    await page.waitForFunction(()=>(window as any).effectDraws>0)
    assert.equal(await state(),clipTrigger(a.id),'image effect and native clip run together')
-   await page.mouse.click(300,240);assert.equal(await state(),clipTrigger(a.id),'running clip cannot be interrupted')
+   await page.mouse.click(256,240);assert.equal(await state(),clipTrigger(a.id),'running clip cannot be interrupted')
    await page.waitForFunction(()=>['Idle','Hover'].includes(Object.values(window.rig.states)[0]??''))
    await page.mouse.click(200,100);await page.waitForTimeout(120);assert.ok(['Idle','Hover'].includes((await state())??''),'head region cooldown prevents repeat')
-   await page.mouse.click(300,240);await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(b.id))
+   await page.mouse.click(256,240);await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(b.id))
    await page.waitForFunction(()=>['Idle','Hover'].includes(Object.values(window.rig.states)[0]??''))
    await page.mouse.click(20,20);await page.waitForTimeout(120);assert.ok(['Idle','Hover'].includes((await state())??''),'unmapped region has no reaction')
    assert.deepEqual(external,[]);assert.deepEqual(errors,[])
    console.log('Offline host left-click zones, independent cooldown, two custom native clips and return passed',initial.backend)
+   // A non-16:9 live rig and a 16:9 background must receive exactly the
+   // same viewport transform. The old per-asset contain calculation makes
+   // the character substantially smaller than this expected geometry.
+   await page.setViewportSize({width:2560,height:1080})
+   const geometry=async(fit:'cover'|'contain'|'stretch')=>page.evaluate(async fit=>{
+    const result=await new Promise<{x:number;y:number;w:number;h:number}>((resolve,reject)=>{
+      const proto=CanvasRenderingContext2D.prototype,draw=proto.drawImage
+      const timeout=setTimeout(()=>{proto.drawImage=draw;reject(Error('rig frame not drawn'))},3000)
+      proto.drawImage=function(...args:any[]){
+        if(this.canvas===document.querySelector('canvas')&&args[0]===window.rig.canvas){
+          const m=this.getTransform()
+          clearTimeout(timeout);proto.drawImage=draw
+          resolve({x:m.e,y:m.f,w:args[3]*m.a,h:args[4]*m.d})
+        }
+        return Reflect.apply(draw,this,args)
+      }
+      window.wallpaperPropertyListener.applyUserProperties({wd_fit:{value:fit}})
+    })
+    return result
+   },fit)
+   const cover=await geometry('cover'),contain=await geometry('contain'),stretch=await geometry('stretch')
+   assert.deepEqual(cover,{x:560,y:-180,w:1440,h:1440})
+   assert.deepEqual(contain,{x:740,y:0,w:1080,h:1080})
+   assert.deepEqual(Object.fromEntries(Object.entries(stretch).map(([k,v])=>[k,Math.round(v)])),{x:560,y:0,w:1440,h:1080})
+   await geometry('contain')
+   await page.mouse.click(1550,648)
+   await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(b.id))
+   await page.waitForFunction(()=>['Idle','Hover'].includes(Object.values(window.rig.states)[0]??''))
+   // Even if the character is enlarged beyond the artboard, side bars
+   // neither show any layer nor allow the rig's click regions to activate.
+   await page.evaluate(()=>window.wallpaperPropertyListener.applyUserProperties({wd_subject_scale:{value:200}}))
+   await page.waitForTimeout(150)
+   const bar=await page.evaluate(()=>Array.from(document.querySelector('canvas')!.getContext('2d')!.getImageData(20,540,1,1).data))
+   assert.deepEqual(bar,[...scene.background.slice(1).match(/../g)!.map(v=>parseInt(v,16)),255])
+   await page.mouse.click(20,540);await page.waitForTimeout(120)
+   assert.ok(['Idle','Hover'].includes((await state())??''))
+   console.log('Ultrawide 16:9 composition: live rig relative scale, stretch geometry, letterbox clipping passed')
+
 
    if(!disabled){
     await page.goto(pathToFileURL(join(dir,'standalone.html')).href)

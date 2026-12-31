@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, rmSync, readFileSync, realpathSync, symlinkSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { blank, newLayer, project, apply, hash, proposal } from '../packages/schema'
-import { sample, layout } from '../packages/renderer'
+import { sample, layout, composition } from '../packages/renderer'
 import { merge, propertyGuide } from '../packages/properties'
 test('schema v1 round trip, closed properties and reference integrity', () => {
   const p = blank('테스트')
@@ -55,6 +55,10 @@ test('time based keyframes, sprite cells and screen adaptation', () => {
   for (const fps of [15, 30, 60]) assert.equal(sample(l, (2 * fps) / fps, { ...l.pose }).x, 0.5)
   assert.deepEqual(layout(2560, 1080, 'cover'), { w: 2560, h: 1440 })
   assert.deepEqual(layout(2560, 1080, 'contain'), { w: 1920, h: 1080 })
+  assert.deepEqual(composition(2560,1080,'cover'),{w:2560,h:1440,x:0,y:-180,sx:1,sy:1})
+  assert.deepEqual(composition(2560,1080,'contain'),{w:1920,h:1080,x:320,y:0,sx:1,sy:1})
+  assert.deepEqual(composition(2560,1080,'stretch'),{w:1920,h:1080,x:0,y:0,sx:4/3,sy:1})
+  assert.deepEqual(composition(1080,1920,'contain'),{w:1080,h:607.5,x:0,y:656.25,sx:1,sy:1})
 })
 test('partial property updates, color conversion, translation and reserved keys', () => {
   const p = blank('settings')
