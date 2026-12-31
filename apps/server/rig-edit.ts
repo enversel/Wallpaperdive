@@ -18,6 +18,7 @@ import {bytes,check,Problem,inspect} from './storage.ts'
 import {logEvent} from './diagnostics.ts'
 import {softContext,softSummary,softControls,missingSoft,legacyFaceIntent,validateSoftRequests,compileSoft,type SoftContext} from './puppet-motion.ts'
 import {simpleBlinkRequest,blinkKeys} from '../../packages/blink-request.ts'
+import {compileExplicitMotion} from '../../packages/explicit-motion.ts'
 import {resizeRigClip} from '../../packages/rig-clips.ts'
 import {compilePuppetControls} from '../../packages/puppet-controls.ts'
 
@@ -64,7 +65,8 @@ export function parseRigEditAnswer(answer:string):RigEditProposal{
   const path=first?.path.filter(x=>typeof x==='number'||typeof x==='string'&&safeFields.has(x)).join('.')
   const field=path||(first?.code==='unrecognized_keys'?'최상위 지원되지 않는 필드':first?.code==='custom'?'유효한 동작 명령 없음':'명령 구조')
   logEvent('rig-validation',{outcome:'error',reason:'provider-format',error:parsed.error,field:typeof first?.path[0]==='string'&&safeFields.has(first.path[0])?first.path[0]:'unknown',stats:{outputCount:answer.length,warnings:parsed.error.issues.length}})
-  throw new Problem('리깅 명령 형식 또는 지원되지 않는 동작 · '+field+' · 기존 모션 유지')
+  const explanation=first?.code==='custom'&&payload&&typeof payload==='object'&&'summary' in payload&&typeof payload.summary==='string'?payload.summary.replace(/[\x00-\x1f]/g,' ').trim().slice(0,220):''
+  throw new Problem('리깅 명령 형식 또는 지원되지 않는 동작 · '+field+(explanation?' · AI 설명: '+explanation:'')+' · 기존 모션 유지')
  }
  return parsed.data
 }
@@ -181,7 +183,7 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
   const influences=attachment?.type==='mesh'?Array.from(new Set(attachment.weights?.flatMap(ws=>ws.map(w=>w.bone))??[])):[]
   const tipBones=d.skeleton.bones.filter(b=>b.id!==slot?.bone&&influences.includes(b.id)).map(b=>b.id)
   const verified=verifiedByPart.get(part.id)
-  return {id:part.id,name:part.name,textureName:p.assets.find(a=>a.id===part.assetId)?.name,role:part.role,side:verified?.side==='left'||verified?.side==='right'?verified.side:region?.side,verified:!!verified,box:part.box,joint:region?.joint??region?.pivot,bone:slot?.bone,slot:slot?.id,attachments:slot?Object.keys(d.skeleton.skins[0].attachments[slot.id]??{}):[],tipBones}
+  return {id:part.id,name:part.name,textureName:p.assets.find(a=>a.id===part.assetId)?.name,textureNames:[p.assets.find(a=>a.id===part.assetId)?.name,p.assets.find(a=>a.id===d.images.find(i=>attachment&&(attachment.type==='region'||attachment.type==='mesh')&&i.id===attachment.image)?.src)?.name].filter((x):x is string=>!!x),role:part.role,side:verified?.side==='left'||verified?.side==='right'?verified.side:region?.side,verified:!!verified,box:part.box,joint:region?.joint??region?.pivot,bone:slot?.bone,slot:slot?.id,attachments:slot?Object.keys(d.skeleton.skins[0].attachments[slot.id]??{}):[],tipBones}
  })
  const pngs=new Map(rig.assetIds.map(a=>[a,bytes(p.id,a)]))
  if(q.materialOnly)return prepareClosedLash(p,rig,d,anatomy,pngs,q.hybrid,signal)
@@ -204,7 +206,9 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
  // the existing optional rendered-sheet review; no extra automatic CLI call.
  let proposal:RigEditProposal
  const plannerStart=performance.now()
- const local=target&&faceIntent.kind==='blink'&&!faceIntent.secondary&&faceIntent.faceOnly?localBlinkProposal(q.prompt,target.duration,soft,!!q.hybrid):undefined
+ let explicit:ReturnType<typeof compileExplicitMotion>
+ try{explicit=target&&faceIntent.kind==='free'&&intent.kind==='free'?compileExplicitMotion(q.prompt,d,target.id,anatomy):undefined}catch(e){throw new Problem((e as Error).message+' · 기존 모션 유지 · CLI 호출 없음.')}
+ const local=explicit?rigEditProposal.parse({ops:explicit.ops,summary:explicit.summary,phases:explicit.phases}):target&&faceIntent.kind==='blink'&&!faceIntent.secondary&&faceIntent.faceOnly?localBlinkProposal(q.prompt,target.duration,soft,!!q.hybrid):undefined
  if(local){proposal=local;logEvent('motion-planner',{...trace,outcome:'start',stats:{attachments:0,motionPlanBytes:0}})}
  else{
   const reference=q.visual?await renderMotionReference(d,pngs,(target??d.animations.find(v=>v.name==='Idle')!).id,constraints):undefined
@@ -271,6 +275,7 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
  const reviewStart=performance.now();logEvent('motion-review',{...trace,outcome:'start'})
  const controlTimes=[...proposal.eyes.flatMap(r=>r.keys.flatMap((k,i)=>i?[k.time,(r.keys[i-1].time+k.time)/2]:[k.time])),...proposal.ops.flatMap(o=>o.op==='setKeys'?o.keys.map(k=>k.time):[])]
  const review=await inspectMotion(d,document,pngs,clip.id,proposal,compiled.reports,controlTimes)
+ if(explicit)review.qa.warnings.push(...explicit.warnings)
  review.qa.anatomy=compiled.anatomy
  review.qa.intent=inspectMotionIntent(intent,d,document,clip.id,proposal)
  review.qa.soft=softResult.qa
@@ -308,5 +313,5 @@ export async function proposeRigEdit(p:Project,input:unknown,signal:AbortSignal)
  const eyeSheet=proposal.eyes.length&&soft.eye?await renderEyeCloseup(d,document,pngs,clip.id,soft.eye.groups.filter(g=>proposal.eyes.some(r=>r.group===g.id)),proposal.eyes[0].keys):undefined
  signal.throwIfAborted();check(p)
  const diagnosticToken=stageMotionDiagnostic(p,trace,!!review.qa.intent?.blocking.length)
- return {diagnosticToken,proposal,document,eyeSheet:eyeSheet?.toString('base64'),time:review.time,original:review.original.toString('base64'),preview:review.preview.toString('base64'),beforeSheet:review.beforeSheet.toString('base64'),afterSheet:review.afterSheet.toString('base64'),qa:review.qa,assets:generated.assets,assetIds}
+ return {diagnosticToken,plannerMode:explicit?'local-explicit':local?'local-blink':'provider',proposal,document,eyeSheet:eyeSheet?.toString('base64'),time:review.time,original:review.original.toString('base64'),preview:review.preview.toString('base64'),beforeSheet:review.beforeSheet.toString('base64'),afterSheet:review.afterSheet.toString('base64'),qa:review.qa,assets:generated.assets,assetIds}
 }

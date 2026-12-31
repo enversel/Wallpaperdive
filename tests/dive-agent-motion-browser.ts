@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import {chromium} from 'playwright'
 import {spawn} from 'node:child_process'
-import {mkdtempSync,mkdirSync,rmSync,existsSync,writeFileSync} from 'node:fs'
+import {mkdtempSync,mkdirSync,rmSync,existsSync,writeFileSync,readFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {once} from 'node:events'
@@ -29,7 +29,8 @@ fr.assetIds.push(closedId)
 writeFileSync(file,JSON.stringify(fixture))
 // Actual rig-edit planner transport, with synthetic Codex output. Verify the
 // new duration is reflected in the model context before any keys are emitted.
-installCli(dir,`const args=process.argv.slice(2),send=x=>console.log(JSON.stringify(x)),assert=require('node:assert/strict')
+const plannerCalls=join(dir,'planner.log')
+installCli(dir,`const args=process.argv.slice(2),send=x=>console.log(JSON.stringify(x)),assert=require('node:assert/strict'),fs=require('node:fs')
 if(args[0]==='--version')console.log('codex-cli 0.180.0')
 else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
 else if(args[0]==='login')console.error('Logged in using ChatGPT')
@@ -45,6 +46,7 @@ else if(args[0]==='app-server'){
  if(method==='thread/start')reply({thread:{id:threadId},modelProvider:'openai',model:p.model,approvalPolicy:p.approvalPolicy,cwd:p.cwd,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}})
  if(method==='turn/start'){
   reply({turn:{id:turnId}})
+  fs.appendFileSync(${JSON.stringify(plannerCalls)},'plan\\n')
   const c=JSON.parse(p.input[0].text.split('\\n').at(-1)),a=c.animations[0]
   assert.equal(a.name,'React');assert.equal(a.duration,3)
   const brow=c.anatomy.find(x=>x.name==='eyebrow'),arm=c.anatomy.find(x=>x.name==='Left_arm')
@@ -170,6 +172,28 @@ try{
   assert.deepEqual(finalDoc.animations.filter(a=>a.id!==react.id),actual.animations.filter(a=>a.id!==react.id))
   assert.equal(finalLayer.rigClickRegions[0].animation,react.id);assert.equal(finalLayer.rigClickRegions[0].area,'rect')
   assert.deepEqual(errors,[])
-  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled; actual Codex fixture React 0.65 → 3 seconds, exact brow and arm keys, approved whole-character click binding.')
+  // Reproduce the user's separate newly created Reaction clip in the normal
+  // editor: exact timed Korean instructions should not invoke the planner.
+  const callsBefore=readFileSync(plannerCalls,'utf8')
+  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+  await page.getByLabel('새 애니메이션 이름').fill('Reaction')
+  await page.getByLabel('새 애니메이션 길이').fill('3')
+  await page.getByRole('button',{name:'+ 애니메이션 추가',exact:true}).click()
+  const text='React 애니메이션 생성 :\n목표 시간 : 3초\n내용 :\n0초 : eyebrow-2x를 위로 올림, 왼쪽 팔을 반시계 방향으로 15도 회전\n1.5초 : eyebrow-2x를 아래로 내림\n2.3초 이후 : 복귀'
+  await page.getByLabel('OpenBone 모션 요청').fill(text)
+  const localReply=page.waitForResponse(r=>r.url().endsWith('/dive/rig-edit')&&r.request().method()==='POST')
+  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
+  const localResponse=await localReply,localBody=await localResponse.json();assert.equal(localResponse.status(),200,JSON.stringify(localBody.error))
+  assert.equal(readFileSync(plannerCalls,'utf8'),callsBefore)
+  assert(localBody.proposal.summary.includes('로컬 명시 키프레임'))
+  const localClip=localBody.document.animations.find((a:any)=>a.name==='Reaction')
+  assert.equal(localClip.duration,3);assert(localClip.timelines.some((t:any)=>t.property==='rotation'&&t.keys.some((k:any)=>k.time===2.3)))
+  assert(localBody.qa.warnings.some((w:string)=>w.includes('이동 거리 미지정')))
+  await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click()
+  await page.getByText('저장됨',{exact:true}).waitFor()
+  const savedLocal=await read();assert.equal(savedLocal.boneRig.document.animations.find((a:any)=>a.name==='Reaction').duration,3)
+  assert(savedLocal.boneRig.document.animations.find((a:any)=>a.name==='Reaction').timelines.length>0)
+  assert.deepEqual(errors,[])
+  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled; actual Codex fixture React 0.65 → 3 seconds, exact brow and arm keys, approved whole-character click binding; direct editor timed Korean keys without a CLI planning call.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
