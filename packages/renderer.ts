@@ -1,4 +1,5 @@
 import type { Layer, Pose, Project, RigClickRegion } from './schema'
+import {defaultView,type ViewSettings} from './properties'
 import {drawClock,clockTickPeriod} from './clock'
 import {clickSprites,sampleClickSprite,MAX_CLICK_SPRITES,type ClickSprite} from './click-image'
 
@@ -84,6 +85,7 @@ export function render(
   let front = 0,
     back = 0,
     opacity = 1
+  let view=defaultView(), subject=''
   let replacement: HTMLImageElement | undefined
   const hitCanvas = onFrame ? document.createElement('canvas') : null
   if (hitCanvas) hitCanvas.width = hitCanvas.height = 1
@@ -149,6 +151,7 @@ export function render(
     updateRigs(next)
     front = p.layers.findLastIndex((l) => l.visible)
     back = p.layers.findIndex((l) => l.visible)
+    subject=(p.layers.findLast(l=>l.visible&&!l.rig&&l.boneRig?.enabled)??p.layers.findLast(l=>l.visible&&!l.rig))?.id??''
     design = layout(w, h, p.fit)
     const needed=new Set<string>()
     for(const l of p.layers)if(l.visible&&(!l.rig||p.layers.some(x=>x.id===l.rig!.parent&&x.visible))){
@@ -247,6 +250,7 @@ export function render(
     }
     tx = x / w - 0.5
     ty = y / h - 0.5
+    if(!view.reactions){ if(p.effects.parallax||p.layers.some(l=>l.follow))wake(); return }
     const target = hit(x, y)
     const rigTarget = target?.boneRig?.enabled ? target : undefined
     if(lastRigTarget && lastRigTarget!==rigTarget?.id) rigs.get(lastRigTarget)?.player?.pointer('move',-1e6,-1e6)
@@ -298,7 +302,7 @@ export function render(
     stamp = now
     if (playing) {
       elapsed += dt
-      time += dt / 1000
+      time += dt / 1000 * view.motionSpeed/100
     }
     if (time > p.duration) time = p.loop ? time % p.duration : p.duration
     const f = p.effects
@@ -314,6 +318,7 @@ export function render(
     const wave = Math.sin((tau * time) / p.duration)
     function evaluate(l: Layer, pose: Pose) {
       sample(l, time, pose)
+      if(l.id===subject){pose.scale*=view.scale/100;pose.x+=view.x/100;pose.y+=view.y/100;pose.rotation+=view.rotation}
       if (
         ((l.keys.length > 1 || l.frames > 1 || l.motion !== 'none') && (p.loop || time < p.duration)) ||
         (tracking && l.follow)
@@ -416,7 +421,7 @@ export function render(
         const targetScale=Math.min(1,2048/Math.max(sw,sh),Math.max(0.1,Math.min(1,Math.max(width/sw,height/sh))))
         const rw=Math.max(1,Math.round(sw*targetScale)),rh=Math.max(1,Math.round(sh*targetScale))
         if(liveRig.canvas.width!==rw||liveRig.canvas.height!==rh)liveRig.resize(rw,rh)
-        if(playing)liveRig.advance(Math.min(dt/1000,0.1))
+        if(playing)liveRig.advance(Math.min(dt/1000,0.1)*view.motionSpeed/100)
         liveRig.draw()
         ctx.imageSmoothingEnabled=!l.pixel
         ctx.drawImage(liveRig.canvas,0,0,width,height)
@@ -532,6 +537,13 @@ export function render(
     resize,
     hit,
     pointer,
+    view(value:ViewSettings){
+      if(view.reactions&&!value.reactions){
+        if(lastRigTarget)rigs.get(lastRigTarget)?.player?.pointer('move',-1e6,-1e6)
+        lastRigTarget='';hover='';active.clear();regionActive.clear();imageBursts.length=0;burst=-1e6
+      }
+      view={...value};wake()
+    },
     opacity(value: number) {
       opacity = value
       wake()

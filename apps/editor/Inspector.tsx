@@ -30,7 +30,8 @@ import {
   type Pose,
 } from '../../packages/schema'
 import {clockStyleLabels,clockFormatLabels,clockColors} from '../../packages/clock'
-import { definitions, propertyGuide } from '../../packages/properties'
+import { definitions, propertyGuide, recommendedProperties } from '../../packages/properties'
+import { patchWeProject } from '../../packages/we-settings'
 import { Icon, Field, Options, Check, download } from './controls'
 import { api, locationOf, type Studio } from './studio'
 
@@ -672,6 +673,8 @@ function Export({ s }: { s: Studio }) {
   const { p } = s
   const [result, show] = useState<{ dir: string; size: number; files: string[]; base: Project }>()
   const props = definitions(p)
+  const [wePatch,setWePatch]=useState<{base:Project;source:unknown;name:string;count:number}>()
+  const [weError,setWeError]=useState('')
   return (
     <>
       <h3>
@@ -747,9 +750,11 @@ function Export({ s }: { s: Studio }) {
       </p>
       <h4>사용자 속성</h4>
       <p>
-        에디터의 Change Project Settings → Add Property에 아래 키와 기본값을 등록하세요. 속성 안내 파일은
-        배경화면 폴더 밖에 보관하세요.
+        아래에서 다운로드한 배경화면 사용자가 바꿀 수 있는 항목을 골라주세요. 주 대상은 가장 앞의 리깅 캐릭터(없으면 맨 앞 일반 레이어)입니다.
       </p>
+      <Check text="배경화면 우측 상단 설정 버튼 표시" value={p.wallpaperPanel!==false} set={wallpaperPanel=>s.update({wallpaperPanel})}/>
+      <button className="wide" onClick={()=>s.update({properties:[...new Set([...p.properties,...recommendedProperties])]})}>추천 사용자 설정 일괄 활성화</button>
+      <p>활성화된 속성 {p.properties.length}개 · 내장 패널에서는 파일·폴더를 제외한 값이 바로 변경됩니다.</p>
       <Simulate s={s} />
       {Object.entries(props).map(([k, [ko, en, f]]) => {
         const key = k as Project['properties'][number]
@@ -763,7 +768,7 @@ function Export({ s }: { s: Studio }) {
               value={p.properties.includes(key)}
               set={(v) =>
                 s.update({
-                  properties: v ? [...p.properties, key] : p.properties.filter((x) => x !== key),
+                  properties: v ? [...p.properties.filter(x=>key==='wd_folder'?x!=='wd_background':key==='wd_background'?x!=='wd_folder':true), key] : p.properties.filter((x) => x !== key),
                 })
               }
             />
@@ -773,6 +778,21 @@ function Export({ s }: { s: Studio }) {
           </details>
         )
       })}
+      <h4>Wallpaper Engine 앱의 설정 옵션 등록</h4>
+      <p>위 배경화면 파일을 전용 폴더로 내보내고 Wallpaper Engine에서 index.html을 가져오세요. 편집 → 탐색기에서 열기, 편집기 저장 후 완전히 종료하세요. 원본 project.json을 백업하고 아래에서 선택하면 속성만 추가한 새 사본을 만들어 줍니다. 기존 창작마당 ID·등급·미리보기·기존 속성은 그대로 보존합니다.</p>
+      <label>Wallpaper Engine project.json 선택
+        <input type="file" accept=".json,application/json" aria-label="Wallpaper Engine project.json 선택" onChange={async e=>{
+          setWePatch(undefined);setWeError('');const file=e.target.files?.[0];e.target.value='';if(!file)return
+          try{
+            if(file.name!=='project.json'||file.size>1024*1024)throw Error('1 MiB 이하의 project.json 원본을 선택하세요.')
+            const source=JSON.parse((await file.text()).replace(/^﻿/,''))
+            const patched=patchWeProject(source,p)
+            setWePatch({base:p,source:patched,name:String(patched.title??'웹 배경화면'),count:p.properties.length})
+          }catch(err){setWeError(err instanceof Error?err.message:'프로젝트 JSON을 읽을 수 없습니다.')}
+        }}/>
+      </label>
+      {weError&&<p className="warn">{weError}</p>}
+      {wePatch&&wePatch.base===p&&<div className="result"><p>{wePatch.name} · 선택 속성 {wePatch.count}개 검토 완료. 기존 키는 유지하고 없는 키만 추가합니다.</p><button className="primary wide" onClick={()=>download(wePatch.source,'project.json')}>속성 추가된 project.json 사본 다운로드</button><p>원본을 백업한 뒤 닫힌 Wallpaper Engine 프로젝트 폴더에서 교체하고 다시 여세요. 백업·안내 파일은 게시 폴더 밖에 두세요.</p></div>}
       <button className="wide" onClick={() => download(propertyGuide(p), 'property-guide.json')}>
         한·영 속성 안내 저장
       </button>

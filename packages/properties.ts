@@ -1,8 +1,27 @@
 import type { Project, Effects } from './schema'
+import { clockStyles, clockFormats, clockStyleLabels, clockFormatLabels, type ClockStyle, type ClockFormat } from './clock'
+export type PropertyKey = Project['properties'][number]
+export type ViewSettings = {scale:number;x:number;y:number;rotation:number;reactions:boolean;motionSpeed:number}
+export const defaultView = ():ViewSettings => ({scale:100,x:0,y:0,rotation:0,reactions:true,motionSpeed:100})
+export const recommendedProperties:PropertyKey[] = ['wd_clock','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_color','wd_weather','wd_amount','wd_speed','wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_reactions','wd_motion_speed']
+export const hexToRgb=(hex:string)=>hex.slice(1).match(/../g)!.map(n=>parseInt(n,16)/255).join(' ')
+export function rgbToHex(value:unknown){if(typeof value!=='string')return undefined;const rgb=value.trim().split(/\s+/).map(Number);return rgb.length===3&&rgb.every(n=>Number.isFinite(n)&&n>=0&&n<=1)?'#'+rgb.map(n=>Math.round(n*255).toString(16).padStart(2,'0')).join(''):undefined}
 export function definitions(p: Project) {
   const f = p.effects
   return {
     wd_clock: ['시계 표시', 'Show clock', { type: 'bool', value: f.clock }],
+    wd_clock_style: ['시계 디자인','Clock style',{type:'combo',value:f.clockStyle??'bold',options:clockStyles.map(value=>({label:clockStyleLabels[value],value}))}],
+    wd_clock_color: ['시계 색상','Clock color',{type:'color',value:hexToRgb(f.clockColor??f.tint)}],
+    wd_clock_size: ['시계 크기','Clock size',{type:'slider',value:Math.round((f.clockSize??.105)*1000)/10,min:3,max:25,fraction:true,precision:2,step:.1}],
+    wd_clock_format: ['시계 시간 형식','Clock format',{type:'combo',value:f.clockFormat??'24h',options:clockFormats.map(value=>({label:clockFormatLabels[value],value}))}],
+    wd_clock_x: ['시계·문구 가로 위치','Clock / caption X',{type:'slider',value:Math.round(f.cx*100),min:0,max:100,fraction:false}],
+    wd_clock_y: ['시계·문구 세로 위치','Clock / caption Y',{type:'slider',value:Math.round(f.cy*100),min:0,max:100,fraction:false}],
+    wd_subject_scale: ['주 대상 크기 (%)','Subject scale (%)',{type:'slider',value:100,min:25,max:200,fraction:false}],
+    wd_subject_x: ['주 대상 가로 이동 (%)','Subject horizontal offset (%)',{type:'slider',value:0,min:-100,max:100,fraction:false}],
+    wd_subject_y: ['주 대상 세로 이동 (%)','Subject vertical offset (%)',{type:'slider',value:0,min:-100,max:100,fraction:false}],
+    wd_subject_rotation: ['주 대상 회전 (°)','Subject rotation (°)',{type:'slider',value:0,min:-180,max:180,fraction:false}],
+    wd_motion_speed: ['캐릭터·레이어 애니메이션 속도 (%)','Character / layer animation speed (%)',{type:'slider',value:100,min:25,max:200,fraction:false}],
+    wd_reactions: ['클릭·호버 반응','Click / hover reactions',{type:'bool',value:true}],
     wd_caption: ['문구', 'Caption', { type: 'textinput', value: f.caption }],
     wd_color: [
       '효과 색상',
@@ -31,8 +50,8 @@ export function definitions(p: Project) {
       { type: 'slider', value: f.count, min: 1, max: 600, fraction: false },
     ],
     wd_speed: [
-      '속도',
-      'Speed',
+      '파티클 속도',
+      'Particle speed',
       { type: 'slider', value: f.speed, min: 0.1, max: 4, fraction: true, precision: 2, step: 0.1 },
     ],
     wd_opacity: [
@@ -48,6 +67,13 @@ export function definitions(p: Project) {
     wd_background: ['배경 이미지', 'Background image', { type: 'file', fileType: 'image', value: '' }],
   } as const
 }
+function propertyCondition(p:Project,key:PropertyKey){
+  if((key==='wd_amount'||key==='wd_speed')&&p.properties.includes('wd_weather'))return {condition:"wd_weather.value != 'off'"}
+  if(['wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format'].includes(key)&&p.properties.includes('wd_clock'))return {condition:'wd_clock.value == true'}
+  return {}
+}
+const englishOptions:Record<string,string>={bold:'Bold digital',thin:'Thin digital',serif:'Classic serif',rounded:'Rounded',mono:'Monospaced',segmented:'7-segment LED',outline:'Outline',neon:'Neon',analog:'Minimal analog',roman:'Roman analog','24h':'24-hour','12h':'12-hour AM/PM','24h-seconds':'24-hour with seconds','12h-seconds':'12-hour with seconds',off:'Off',stars:'Stars',rain:'Rain',snow:'Snow'}
+const koreanWeather:Record<string,string>={off:'없음',stars:'별',rain:'비',snow:'눈'}
 export function propertyGuide(p: Project) {
   const lang: Record<string, Record<string, string>> = { 'ko-kr': {}, 'en-us': {} }
   const properties = Object.fromEntries(
@@ -60,11 +86,15 @@ export function propertyGuide(p: Project) {
         key,
         {
           ...fields,
+          ...(fields.type==='combo'?{options:fields.options.map(option=>{
+            const token=text+'_'+option.value.replaceAll('-','_')
+            lang['en-us'][token]=englishOptions[option.value]??option.label
+            lang['ko-kr'][token]=koreanWeather[option.value]??option.label
+            return {label:token,value:option.value}
+          })}:{}),
           order: i + 100,
           text,
-          ...((key === 'wd_amount' || key === 'wd_speed') && p.properties.includes('wd_weather')
-            ? { condition: "wd_weather.value != 'off'" }
-            : {}),
+          ...propertyCondition(p,key),
         },
       ]
     }),
@@ -77,6 +107,7 @@ export function merge(
   props: Values,
   setImage: (url: string) => void,
   setOpacity?: (opacity: number) => void,
+  view?: ViewSettings,
 ) {
   const f: Effects = p.effects
   for (const key of p.properties) {
@@ -84,6 +115,20 @@ export function merge(
     if (key === 'wd_opacity' && typeof value === 'number' && Number.isFinite(value))
       setOpacity?.(Math.max(0, Math.min(1, value / 100)))
     if (key === 'wd_clock' && typeof value === 'boolean') f.clock = value
+    if(key==='wd_clock_style'&&clockStyles.includes(value as ClockStyle))f.clockStyle=value as ClockStyle
+    if(key==='wd_clock_format'&&clockFormats.includes(value as ClockFormat))f.clockFormat=value as ClockFormat
+    if(key==='wd_clock_color'){const color=rgbToHex(value);if(color)f.clockColor=color}
+    if(typeof value==='number'&&Number.isFinite(value)){
+      if(key==='wd_clock_size')f.clockSize=Math.max(3,Math.min(25,value))/100
+      if(key==='wd_clock_x')f.cx=Math.max(0,Math.min(100,value))/100
+      if(key==='wd_clock_y')f.cy=Math.max(0,Math.min(100,value))/100
+      if(view&&key==='wd_motion_speed')view.motionSpeed=Math.max(25,Math.min(200,value))
+      if(view&&key==='wd_subject_scale')view.scale=Math.max(25,Math.min(200,value))
+      if(view&&key==='wd_subject_x')view.x=Math.max(-100,Math.min(100,value))
+      if(view&&key==='wd_subject_y')view.y=Math.max(-100,Math.min(100,value))
+      if(view&&key==='wd_subject_rotation')view.rotation=Math.max(-180,Math.min(180,value))
+    }
+    if(view&&key==='wd_reactions'&&typeof value==='boolean')view.reactions=value
     if (key === 'wd_caption' && typeof value === 'string') f.caption = value.slice(0, 80)
     if (key === 'wd_amount' && typeof value === 'number' && Number.isFinite(value))
       f.count = Math.max(1, Math.min(600, Math.round(value)))
@@ -110,4 +155,28 @@ export function merge(
     if (key === 'wd_background' && typeof value === 'string')
       setImage(/^[a-z]%3a\//i.test(value) ? 'file:///' + value : '')
   }
+}
+
+// All controls share these bounded data types. File and folder paths are only
+// handled by the native host, never retained by the desktop panel.
+export function normalizedValue(p:Project,key:PropertyKey,value:unknown){
+  const d=definitions(p)[key][2]
+  if(d.type==='bool')return typeof value==='boolean'?value:undefined
+  if(d.type==='textinput')return typeof value==='string'?value.slice(0,80):undefined
+  if(d.type==='color'){const hex=rgbToHex(value);return hex?hexToRgb(hex):undefined}
+  if(d.type==='combo')return typeof value==='string'&&d.options.some(x=>x.value===value)?value:undefined
+  if(d.type==='slider'&&typeof value==='number'&&Number.isFinite(value)){
+    const n=Math.max(d.min,Math.min(d.max,value))
+    return d.fraction?Math.round(n*10)/10:Math.round(n)
+  }
+  return undefined
+}
+export function scalarValues(p:Project,raw:unknown):Values{
+  const result:Values={}
+  if(!raw||typeof raw!=='object')return result
+  for(const key of p.properties){
+    const d=(raw as Values)[key],v=normalizedValue(p,key,d?.value)
+    if(v!==undefined)result[key]={value:v}
+  }
+  return result
 }

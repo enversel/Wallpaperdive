@@ -1,4 +1,4 @@
-import { definitions, merge, type Values } from './properties'
+import { definitions, merge, normalizedValue, type Values } from './properties'
 import type { Project } from './schema'
 
 type Dict = Record<string, unknown>
@@ -19,6 +19,12 @@ export function inspectProperties(p: Project, source: unknown): PropertyCandidat
       reason = type !== definition.type ? '속성 유형 불일치' : ''
       if (!reason) {
         const v = prop.value
+        if(key.startsWith('wd_subject_')||key==='wd_reactions'||key==='wd_motion_speed'){
+          if(v!==definition.value)reason='런타임 전용 속성 · 기본값만 가져올 수 있습니다'
+        }else if(key.startsWith('wd_clock_')){
+          const normalized=normalizedValue(p,key as Key,v)
+          if(normalized===undefined||(typeof v==='number'&&normalized!==v))reason='잘못된 기본값 또는 범위 불일치'
+        }
         if (key === 'wd_clock' && typeof v !== 'boolean') reason = '잘못된 기본값'
         if (key === 'wd_caption' && (typeof v !== 'string' || v.length > 80)) reason = '잘못된 기본값'
         if (key === 'wd_color' && (typeof v !== 'string' || !/^\s*(?:0(?:\.\d+)?|1(?:\.0+)?)\s+(?:0(?:\.\d+)?|1(?:\.0+)?)\s+(?:0(?:\.\d+)?|1(?:\.0+)?)\s*$/.test(v)))

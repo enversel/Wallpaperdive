@@ -156,6 +156,7 @@ export const project = z
     assets: z.array(asset).max(128),
     layers: z.array(layer).max(64),
     effects,
+    wallpaperPanel: flag.optional(),
     properties: z
       .array(
         z.enum([
@@ -168,9 +169,11 @@ export const project = z
           'wd_background',
           'wd_folder',
           'wd_opacity',
+          'wd_clock_style', 'wd_clock_color', 'wd_clock_size', 'wd_clock_format', 'wd_clock_x', 'wd_clock_y',
+          'wd_subject_scale', 'wd_subject_x', 'wd_subject_y', 'wd_subject_rotation', 'wd_reactions', 'wd_motion_speed',
         ]),
       )
-      .max(9),
+      .max(21),
   })
   .superRefine((p, c) => {
     const error = (message: string) => c.addIssue({ code: 'custom', message })
@@ -289,7 +292,7 @@ export function blank(title: string): Project {
       strength: 0.75,
       caption: '',
     },
-    properties: ['wd_clock', 'wd_color', 'wd_weather', 'wd_amount'],
+    properties: ['wd_clock', 'wd_color', 'wd_weather', 'wd_amount','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_speed','wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_reactions','wd_motion_speed'],
   }
 }
 export const proposal = z

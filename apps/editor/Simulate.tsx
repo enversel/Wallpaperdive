@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, Field, Options } from './controls'
-import { definitions, merge, type Values } from '../../packages/properties'
+import { definitions, merge, defaultView, rgbToHex, hexToRgb, type Values } from '../../packages/properties'
 import type { Studio } from './studio'
 
 export function Simulate({ s }: { s: Studio }) {
@@ -11,10 +11,13 @@ export function Simulate({ s }: { s: Studio }) {
   useEffect(() => {
     const r = renderer.current!
     const temp = { ...p, effects: { ...p.effects } }
-    merge(temp, values, () => {}, r.opacity)
+    const view=defaultView()
+    merge(temp, values, () => {}, r.opacity,view)
+    r.view(view)
     r.update(temp)
     return () => {
       r.opacity(1)
+      r.view(defaultView())
       r.update(s.data.current)
     }
   }, [values, p])
@@ -47,7 +50,7 @@ export function Simulate({ s }: { s: Studio }) {
             <Options
               key={key}
               label={label}
-              choices={{ off: 'Off', rain: 'Rain', snow: 'Snow', stars: 'Stars' }}
+              choices={Object.fromEntries(f.options.map(o=>[o.value,o.label]))}
               value={String(value)}
               set={update}
             />
@@ -65,14 +68,10 @@ export function Simulate({ s }: { s: Studio }) {
               {label}
               <input
                 type="color"
-                defaultValue={p.effects.tint}
+                value={rgbToHex(value)??'#ffffff'}
                 onChange={(e) =>
                   update(
-                    e.target.value
-                      .slice(1)
-                      .match(/../g)!
-                      .map((v) => parseInt(v, 16) / 255)
-                      .join(' '),
+                    hexToRgb(e.target.value),
                   )
                 }
               />
