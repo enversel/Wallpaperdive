@@ -49,9 +49,15 @@ else if(args[0]==='app-server'){
   fs.appendFileSync(${JSON.stringify(plannerCalls)},'plan\\n')
   const c=JSON.parse(p.input[0].text.split('\\n').at(-1)),a=c.animations[0]
   if(a.name==='Idle'){
-   assert(p.input[0].text.includes('The host supplies the exact periodic native blink'))
+   assert(p.input[0].text.includes(c.preserveBlink?'Existing blink is explicitly locked':'The host supplies the exact periodic native blink'))
    const torso=c.anatomy.find(x=>x.role==='torso'),b=c.bones.find(x=>x.id===torso.bone)
    const output={ops:[{op:'setKeys',animation:a.id,bone:b.id,property:'scaleY',keys:[{time:0,value:b.scaleY,curve:'linear'},{time:3,value:b.scaleY*1.02,curve:'linear'},{time:6,value:b.scaleY,curve:'linear'}]}],summary:'body only',phases:[],ik:[],variants:[],swaps:[],drawOrder:[],eyes:[],puppet:[]}
+   if(c.preserveBlink){
+    const eye=c.anatomy.find(x=>x.name==='eyelash'),eb=c.bones.find(x=>x.id===eye.bone)
+    output.ops.push({op:'setKeys',animation:a.id,bone:eb.id,property:'scaleY',keys:[{time:0,value:eb.scaleY*.5,curve:'linear'},{time:6,value:eb.scaleY,curve:'linear'}]})
+    output.variants.push({slot:eye.slot,name:'unwanted_lash',description:'wrong generation'})
+    output.swaps.push({slot:eye.slot,keys:[{time:0,attachment:null},{time:6,attachment:eye.attachments[0]}]})
+   }
    event('item/completed',{item:{type:'agentMessage',text:JSON.stringify(output)}});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
   }
   assert.equal(a.name,'React');assert.equal(a.duration,3)
@@ -178,6 +184,25 @@ try{
   assert.deepEqual(actual,compoundBody.document)
   assert.equal(generic,0)
   assert(!existsSync(plannerCalls))
+  // Reproduce user follow-up after the successful native blink was saved.
+  const keep=compound.replace('3초마다 눈을 깜빡여줘.','눈 깜빡임 현재대로 유지').replace('발 끝점만 고정되고, ','')
+  const eyeSlots=new Set(rig.parts.flatMap((p:any,i:number)=>p.role==='eye'?['slot_part_'+i]:[]))
+  const eyeTracks=(doc:any)=>doc.animations.find((a:any)=>a.id===clip.id).timelines.filter((t:any)=>eyeSlots.has(t.id)||t.id.startsWith('wd_eye_mask_'))
+  const existingEye=eyeTracks(actual);assert(existingEye.length>3)
+  await agent.getByLabel('Dive 요청',{exact:true}).fill(keep);await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await gate.getByText(/기존 Idle 애니메이션 수정 요청/).waitFor()
+  const keepReply=page.waitForResponse(r=>r.url().endsWith('/dive/rig-edit')&&r.request().method()==='POST')
+  await approve.click();const keepResponse=await keepReply,keepBody=await keepResponse.json();assert.equal(keepResponse.status(),200,JSON.stringify(keepBody.error))
+  assert.equal(keepBody.plannerMode,'local-compound')
+  assert.equal(keepBody.qa.soft.puppet.parts.length,4)
+  assert.equal(keepBody.qa.soft.eye,undefined)
+  assert.deepEqual(keepBody.proposal.eyes,[]);assert.deepEqual(keepBody.proposal.variants,[])
+  assert.deepEqual(eyeTracks(keepBody.document),existingEye)
+  assert(keepBody.qa.warnings.some((w:string)=>w.includes('기존 눈 깜빡임 키')))
+  assert.equal(keepBody.assets.length,0)
+  await gate.getByAltText('수정 포즈').waitFor();await approve.click();await gate.waitFor({state:'hidden'})
+  for(let i=0;i<60;i++){const check=validateRigDocument((await read()).boneRig.document,rig.assetIds);if(JSON.stringify(check)===JSON.stringify(keepBody.document)){actual=check;break}await page.waitForTimeout(100)}
+  assert.deepEqual(eyeTracks(actual),existingEye);assert(!existsSync(plannerCalls))
   // Non-template mixed brief still uses provider for the remaining motion;
   // an omitted eyes array must not discard the explicit interval.
   const mixed='Idle 호흡을 부드럽게 해줘.\n3초마다 눈을 깜빡여줘.'
@@ -189,6 +214,16 @@ try{
   assert.equal(starts.length,2);assert(Math.abs(starts[1].time-starts[0].time-3)<1e-6)
   assert.equal(mixedResult.proposal.ops.length,1)
   assert.equal(mixedResult.qa.soft.eye.blocking.length,0)
+  assert.deepEqual((await read()).boneRig.document,actual)
+  // Provider proposes unwanted eye bone/swap/variant despite preserve request.
+  // Server removes those changes before rendering or generating any asset.
+  const keepGeneric=await call('dive/rig-edit',{id:savedProject.id,revision:savedProject.revision,layer:original.id,provider:'codex',model:'codex-fixture',effort:'standard',animation:clip.id,prompt:'Idle 호흡을 부드럽게 해줘.\n눈 깜빡임 현재대로 유지',confirmed:true,continuousEyes:true,puppetControls:true})
+  assert.equal(keepGeneric.plannerMode,'provider',keepGeneric.error)
+  assert.equal(keepGeneric.proposal.ops.length,1)
+  assert.deepEqual(keepGeneric.proposal.variants,[]);assert.deepEqual(keepGeneric.proposal.swaps,[])
+  assert.equal(keepGeneric.assets.length,0)
+  assert.deepEqual(eyeTracks(keepGeneric.document),existingEye)
+  assert(keepGeneric.qa.warnings.some((w:string)=>w.includes('눈/그리기 순서 변경을 제외')))
   assert.deepEqual((await read()).boneRig.document,actual)
   // STR starts with disabled React. A 3-second edit plus whole-character click
   // must work with the actual server and approval, without replacing the clip.
@@ -238,6 +273,6 @@ try{
   const savedLocal=await read();assert.equal(savedLocal.boneRig.document.animations.find((a:any)=>a.name==='Reaction').duration,3)
   assert(savedLocal.boneRig.document.animations.find((a:any)=>a.name==='Reaction').timelines.length>0)
   assert.deepEqual(errors,[])
-  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled; combined hair/breath/eyes local proposal and mixed-provider omitted-eye recovery; actual Codex fixture React 0.65 → 3 seconds, exact brow and arm keys, approved whole-character click binding; direct editor timed Korean keys without a CLI planning call.')
+  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled; combined hair/breath/eyes local proposal and mixed-provider omitted-eye recovery; existing blink preservation through a real second local compound request and provider conflict filtering; actual Codex fixture React 0.65 → 3 seconds, exact brow and arm keys, approved whole-character click binding; direct editor timed Korean keys without a CLI planning call.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

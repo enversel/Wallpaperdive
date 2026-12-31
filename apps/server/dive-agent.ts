@@ -2,7 +2,7 @@ import {parseModelJson} from './model-json.ts'
 import {z} from 'zod'
 import {uid,type Project} from '../../packages/schema.ts'
 import {diveAgentPlan,parseAgentPlan,type AgentPlan} from '../../packages/dive-agent.ts'
-import {simpleBlinkRequest,compoundIdleRequest,periodicBlinkClause} from '../../packages/blink-request.ts'
+import {simpleBlinkRequest,compoundIdleRequest,periodicBlinkClause,preserveBlinkRequested} from '../../packages/blink-request.ts'
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
 import {analyzeVision,request} from './providers.ts'
 import {agentVision,planningVision} from './dive-vision.ts'
@@ -30,7 +30,7 @@ export function directBlinkPlan(p:Project,q:{selected?:string;prompt:string;prev
  if(!l?.boneRig||l.locked)return
  const clips=validateRigDocument(l.boneRig.document,l.boneRig.assetIds).animations,clip=clips.find(c=>c.name===(spec.clip??'Idle'))
  if(!clip)return
- if(compound)return parseAgentPlan({goal:'Idle 복합 모션 수정',answer:'요청한 길이로 눈꺼풀과 머리/호흡 메쉬를 함께 제안합니다. 발 고정과 전신 움직임은 리그의 지원 범위를 검수합니다.',steps:[{op:'edit_motion',label:'Idle 복합 모션 제안',layer:l.id,clip:clip.id,duration:compound.duration,brief:q.prompt}]})
+ if(compound)return parseAgentPlan({goal:'Idle 복합 모션 수정',answer:compound.preserveBlink?'기존 눈 깜빡임 타임라인은 변경하지 않고 머리/호흡 메쉬를 제안합니다.':'요청한 길이로 눈꺼풀과 머리/호흡 메쉬를 함께 제안합니다. 발 고정과 전신 움직임은 리그의 지원 범위를 검수합니다.',steps:[{op:'edit_motion',label:'Idle 복합 모션 제안',layer:l.id,clip:clip.id,duration:compound.duration,brief:q.prompt}]})
  return parseAgentPlan({goal:'기존 '+clip.name+' 눈깜빡임 수정',answer:'기존 동작은 유지하고 연속 눈꺼풀로 연결합니다. 저장된 감은 속눈썹을 재사용하며, 모션 ImageGen 혼합을 켠 경우에만 미등록 소재를 생성합니다.',steps:[{op:'edit_motion',label:'눈꺼풀 모션 제안',layer:l.id,clip:clip.id,brief:q.prompt}]})
 }
 // A provider may still propose the old broken generate_image -> edit_motion flow
@@ -43,15 +43,15 @@ export function keepFacialMotionTogether(plan:AgentPlan,prompt:string):AgentPlan
  const eyeArt=/감은\s*눈|감긴\s*눈|속눈썹|눈꺼풀|깜[빡박]|윙크|closed[ _-]?(?:eye|lash)|eyelash|eyelid|\b(?:blink|wink)\b/i
  if(!eyeAction.test(text)||standalone.test(text))return plan
  const misplaced=plan.steps.filter(s=>s.op==='generate_image'&&eyeArt.test(s.prompt+' '+s.label))
- if(!misplaced.length&&!periodicBlinkClause(prompt))return plan
+ if(!misplaced.length&&!periodicBlinkClause(prompt)&&!preserveBlinkRequested(prompt))return plan
  const motions=plan.steps.filter(s=>s.op==='edit_motion'||s.op==='create_motion')
  const candidates=motions.filter(s=>eyeAction.test(s.brief+' '+s.label))
  const motion=candidates.length===1?candidates[0]:motions.length===1?motions[0]:undefined
  if(!motion&&!misplaced.length)return plan
  if(!motion)throw new Problem('눈깜빡임은 기존 캐릭터 모션에 연결해야 합니다. 대상 캐릭터와 애니메이션을 선택해 다시 요청하세요. 새 이미지 생성은 하지 않았습니다.')
- if(!misplaced.length)return parseAgentPlan({...plan,steps:plan.steps.map(s=>s===motion&&!motion.brief.includes(prompt)?{...motion,brief:(prompt+'\n'+motion.brief).slice(0,4000)}:s)})
+ if(!misplaced.length)return parseAgentPlan({...plan,steps:plan.steps.map(s=>s===motion&&preserveBlinkRequested(prompt)?{...motion,brief:prompt}:s===motion&&!motion.brief.includes(prompt)?{...motion,brief:(prompt+'\n'+motion.brief).slice(0,4000)}:s)})
  const steps=plan.steps.filter(s=>!misplaced.includes(s)&&!(s.op==='ask'&&eyeArt.test(s.question)&&/연결|connect|attach|link/i.test(s.question)))
- return parseAgentPlan({...plan,answer:'눈 소재는 일반 에셋으로 생성하지 않고 모션 제안 안에서 연결합니다. 감은 속눈썹이 이미 있으면 재사용하고, 혼합 제작 승인 시에만 필요한 소재를 생성합니다.',steps:steps.map(s=>s===motion?{...motion,brief:(prompt+'\n'+motion.brief).slice(0,4000)}:s)})
+ return parseAgentPlan({...plan,answer:preserveBlinkRequested(prompt)?'기존 눈 깜빡임은 유지하고 새 눈 소재는 생성하지 않습니다.':'눈 소재는 일반 에셋으로 생성하지 않고 모션 제안 안에서 연결합니다. 감은 속눈썹이 이미 있으면 재사용하고, 혼합 제작 승인 시에만 필요한 소재를 생성합니다.',steps:steps.map(s=>s===motion?{...motion,brief:preserveBlinkRequested(prompt)?prompt:(prompt+'\n'+motion.brief).slice(0,4000)}:s)})
 }
 /** Explicit total lengths are not blink intervals, hold durations or keyframe
  * timestamps. A clarification response can retain the previous request. */
