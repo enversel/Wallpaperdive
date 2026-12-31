@@ -24,7 +24,7 @@ export const diveAgentStep=z.discriminatedUnion('op',[
  z.strictObject({op:z.literal('generate_image'),...info,category,prompt:brief,reference:hash.optional(),transparent:z.boolean().optional()}),
  z.strictObject({op:z.literal('rig_character'),...info,layer:target,brief,method:z.enum(['str','outline','restored_sheet','anchored','sam','layerd','dday','eco','samday']).default('str')}),
  z.strictObject({op:z.literal('create_motion'),...info,layer:target,name:title,duration:z.number().min(.2).max(12),brief}),
- z.strictObject({op:z.literal('edit_motion'),...info,layer:target,clip:clipId,brief}),
+ z.strictObject({op:z.literal('edit_motion'),...info,layer:target,clip:clipId,duration:z.number().min(.2).max(12).optional(),brief}),
  z.strictObject({op:z.literal('assign_click'),...info,layer:target,animation:title,part:title,name:title,cooldown:z.number().min(0).max(30).default(.4)}),
  z.strictObject({op:z.literal('preview'),...info}),
  z.strictObject({op:z.literal('export_review'),...info}),

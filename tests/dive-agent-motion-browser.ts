@@ -7,6 +7,7 @@ import {mkdtempSync,mkdirSync,rmSync,existsSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {once} from 'node:events'
+import {installCli} from './fakeCodex'
 import {facialBrowserFixture} from './facial-browser-fixture'
 import sharp from 'sharp'
 import {createHash} from 'node:crypto'
@@ -15,8 +16,9 @@ import {OpenBoneInstance,seekAnimation} from '@openbone/runtime'
 import {validateRigDocument} from '../packages/openbone-contract'
 const dir=mkdtempSync(join(tmpdir(),'Dive motion fixture ')),port=process.env.WD_DIVE_MOTION_PORT||'47897',origin='http://127.0.0.1:'+port,home=join(dir,'data')
 mkdirSync(home)
-const fixture=await facialBrowserFixture(),file=join(dir,'fixture.wallpaperdive')
+const fixture=await facialBrowserFixture(false,false,true),file=join(dir,'fixture.wallpaperdive')
 // Simulate a user who already approved a successful closed-lash ImageGen.
+fixture.project.assets.find(a=>a.name==='eyebrow.png')!.name='eyebrow-2x.png'
 const fr=fixture.project.layers[0].boneRig!,fd=validateRigDocument(fr.document,fr.assetIds),lashIndex=fr.parts.findIndex(p=>p.name==='eyelash'),lashSlot='slot_part_'+lashIndex,lb=fr.parts[lashIndex].box
 const closed=await sharp(Buffer.from('<svg width="'+lb.width+'" height="'+lb.height+'" xmlns="http://www.w3.org/2000/svg"><path d="M1 11 Q14 17 27 11 M49 11 Q62 17 75 11" stroke="#302030" stroke-width="3" fill="none"/></svg>')).png().toBuffer()
 const closedId=createHash('sha256').update(closed).digest('hex')+'.png'
@@ -25,6 +27,37 @@ fixture.project.assets.push({id:closedId,name:'closed lash.png',source:'fixture 
 fr.document=addMotionVariant(fd,lashSlot,'closed_lash',{id:closedId,width:lb.width,height:lb.height}) as unknown as Record<string,unknown>
 fr.assetIds.push(closedId)
 writeFileSync(file,JSON.stringify(fixture))
+// Actual rig-edit planner transport, with synthetic Codex output. Verify the
+// new duration is reflected in the model context before any keys are emitted.
+installCli(dir,`const args=process.argv.slice(2),send=x=>console.log(JSON.stringify(x)),assert=require('node:assert/strict')
+if(args[0]==='--version')console.log('codex-cli 0.180.0')
+else if(args.includes('--help'))console.log('--ignore-user-config --json --ephemeral --image --sandbox --skip-git-repo-check')
+else if(args[0]==='login')console.error('Logged in using ChatGPT')
+else if(args[0]==='app-server'){
+ const threadId='223f23f1-970a-4c1f-af0f-827f021289ad',turnId='turn-react'
+ require('readline').createInterface({input:process.stdin}).on('line',line=>{
+ const {id,method,params:p}=JSON.parse(line),reply=result=>send({id,result}),event=(method,x)=>send({method,params:{threadId,turnId,...x}})
+ if(method==='initialize')reply({})
+ if(method==='model/list')reply({data:[{model:'codex-fixture',isDefault:true,defaultReasoningEffort:'standard',supportedReasoningEfforts:[{reasoningEffort:'standard'}]}]})
+ if(method==='skills/list')reply({data:[{skills:[]}]})
+ if(method==='experimentalFeature/list')reply({data:[]})
+ if(method==='account/read')reply({account:{type:'chatgpt'}})
+ if(method==='thread/start')reply({thread:{id:threadId},modelProvider:'openai',model:p.model,approvalPolicy:p.approvalPolicy,cwd:p.cwd,sandbox:{type:p.sandbox==='read-only'?'readOnly':'workspaceWrite',networkAccess:false}})
+ if(method==='turn/start'){
+  reply({turn:{id:turnId}})
+  const c=JSON.parse(p.input[0].text.split('\\n').at(-1)),a=c.animations[0]
+  assert.equal(a.name,'React');assert.equal(a.duration,3)
+  const brow=c.anatomy.find(x=>x.name==='eyebrow'),arm=c.anatomy.find(x=>x.name==='Left_arm')
+  assert.equal(brow.textureName,'eyebrow-2x.png');assert.equal(arm.side,'left')
+  const b=c.bones.find(x=>x.id===brow.bone),r=c.bones.find(x=>x.id===arm.bone)
+  const keys=(times,values)=>times.map((time,i)=>({time,value:values[i],curve:'linear'}))
+  const output={ops:[{op:'setKeys',animation:a.id,bone:b.id,property:'y',keys:keys([0,1.5,2.3,3],[b.y+3,b.y-3,b.y,b.y])},{op:'setKeys',animation:a.id,bone:r.id,property:'rotation',keys:keys([0,1.5,2.3,3],[r.rotation+15,r.rotation+15,r.rotation,r.rotation])}],summary:'3s reaction',phases:[{time:0,label:'start'},{time:1.5,label:'down'},{time:2.3,label:'return'}],ik:[],variants:[],swaps:[],drawOrder:[],eyes:[],puppet:[]}
+  event('item/completed',{item:{type:'agentMessage',text:JSON.stringify(output)}});event('turn/completed',{turn:{id:turnId,status:'completed'}})
+ }
+ if(method==='thread/archive')reply({})
+ })
+}
+`)
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/(KEY|TOKEN|SECRET|PASSWORD|^PATH$)/i.test(k)))
 const server=spawn(process.execPath,['--import','tsx','apps/server/index.ts'],{env:{...env,PATH:dir,PORT:port,WALLPAPERDIVE_HOME:home},stdio:['ignore','pipe','inherit']})
 try{
@@ -111,6 +144,32 @@ try{
   const inst=new OpenBoneInstance(actual);const anim=actual.animations.find(a=>a.id===clip.id)!
   try{for(const time of [0,1.5,2,4.5,5.9]){seekAnimation(inst.skeleton,anim,time);const isClosed=time===1.5||time===4.5;assert.equal(inst.skeleton.slotById_(lashSlot)!.attachmentName==='closed_lash',isClosed)}}finally{inst.dispose()}
   assert.equal(generic,0);assert.deepEqual(errors,[])
-  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled.')
+  // STR starts with disabled React. A 3-second edit plus whole-character click
+  // must work with the actual server and approval, without replacing the clip.
+  const react=actual.animations.find(a=>a.name==='React')!
+  assert.equal(react.duration,.65)
+  const detected=await call('detect');assert(detected.providers.some((p:any)=>p.id==='codex'&&p.ready),JSON.stringify(detected.providers))
+  const requested='React 3초: 0초 eyebrow-2x 위, 화면 왼쪽 팔 반시계 15도. 1.5초 눈썹 아래, 2.3초 복귀'
+  await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
+  await page.getByLabel('대화 제공자').selectOption('codex')
+  await agent.getByLabel('모션 ImageGen 혼합').uncheck()
+  await page.route(origin+'/dive/agent-plan',r=>r.fulfill({json:{model:'codex-fixture',plan:{goal:requested,answer:'React 수정 후 클릭 연결',steps:[{op:'edit_motion',label:'React 3초 수정',layer:original.id,clip:react.id,duration:3,brief:requested},{op:'assign_click',label:'클릭 연결',layer:original.id,animation:react.id,part:'whole_character',name:'React 캐릭터 클릭',cooldown:.4}]}}}))
+  await agent.getByLabel('Dive 요청',{exact:true}).fill(requested);await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await gate.getByText(/기존 React 애니메이션 수정 요청/).waitFor()
+  assert((await gate.innerText()).includes('3초'));assert((await gate.innerText()).includes('0.65초'))
+  const reply=page.waitForResponse(r=>r.url().endsWith('/dive/rig-edit')&&r.request().method()==='POST');await approve.click();const generated=await reply;assert.equal(generated.status(),200,JSON.stringify(await generated.json()));await gate.getByAltText('수정 포즈').waitFor()
+  assert.equal(actualRequests.at(-1).duration,3)
+  assert.deepEqual((await read()).boneRig.document,actual)
+  await approve.click();await gate.waitFor({state:'hidden'})
+  let finalLayer=await read()
+  for(let i=0;i<60;i++){finalLayer=await read();if(finalLayer.rigClickRegions?.length)break;await page.waitForTimeout(100)}
+  const finalDoc=validateRigDocument(finalLayer.boneRig.document,rig.assetIds),changedClip=finalDoc.animations.find(a=>a.id===react.id)!
+  assert.equal(changedClip.duration,3)
+  assert(changedClip.timelines.some(t=>t.property==='rotation'&&t.keys.some(k=>k.time===2.3)))
+  assert(changedClip.timelines.some(t=>t.property==='y'&&t.keys.some(k=>k.time===1.5)))
+  assert.deepEqual(finalDoc.animations.filter(a=>a.id!==react.id),actual.animations.filter(a=>a.id!==react.id))
+  assert.equal(finalLayer.rigClickRegions[0].animation,react.id);assert.equal(finalLayer.rigClickRegions[0].area,'rect')
+  assert.deepEqual(errors,[])
+  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled; actual Codex fixture React 0.65 → 3 seconds, exact brow and arm keys, approved whole-character click binding.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

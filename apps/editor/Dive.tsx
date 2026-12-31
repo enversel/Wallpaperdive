@@ -19,7 +19,7 @@ import type {SegmentationEngines} from '../server/sam'
 import type { DecompositionView } from '../server/decomposition'
 import { api, post, locationOf, type Studio } from './studio'
 import { Check, Icon,Field } from './controls'
-import {createRigClip,deleteRigClip,MAX_CUSTOM_CLIPS,isCustomClip,playableClips,setRigClipKey,type ClipProperty} from '../../packages/rig-clips'
+import {createRigClip,deleteRigClip,MAX_CUSTOM_CLIPS,isCustomClip,playableClips,enableRigReact,resizeRigClip,setRigClipKey,type ClipProperty} from '../../packages/rig-clips'
 
 type Motion={idleDuration:number;sway:number;blink:boolean;reaction:boolean}
 type RigDraft={job:string;bone:BoneRig;stats:Record<string,number>;warnings:string[];assets?:Asset[]}
@@ -204,7 +204,7 @@ export function BoneControls({s,l}:{s:Studio,l:Layer}){
 export function RigMotions({s,l}:{s:Studio,l:Layer}){
  const rig=l.boneRig,[choice,choose]=useState(''),[newName,setNewName]=useState(''),[duration,setDuration]=useState(2)
  const [requestText,setRequestText]=useState(''),[working,setWorking]=useState(false),[visualReview,setVisualReview]=useState(false),[hybrid,setHybrid]=useState(false),[allowPartial,setAllowPartial]=useState(false),[continuousEyes,setContinuousEyes]=useState(true),[puppetControls,setPuppetControls]=useState(true)
- const [manualBone,chooseManualBone]=useState(''),[manualProperty,chooseManualProperty]=useState<ClipProperty>('rotation'),[keyTime,setKeyTime]=useState(0),[keyValue,setKeyValue]=useState<number|undefined>()
+ const [editDuration,setEditDuration]=useState<number|undefined>(),[manualBone,chooseManualBone]=useState(''),[manualProperty,chooseManualProperty]=useState<ClipProperty>('rotation'),[keyTime,setKeyTime]=useState(0),[keyValue,setKeyValue]=useState<number|undefined>()
  const [proposal,setProposal]=useState<{base:BoneRig;baseProject:Project;document:Record<string,unknown>;original:string;preview:string;proposal:unknown;time:number;beforeSheet?:string;afterSheet?:string;eyeSheet?:string;qa?:MotionQA;diagnosticToken?:string;assetIds:string[];assets:Asset[];materialOnly?:'closed-lash';materialPreviews?:{slot:string;original:string;preview:string;reused:boolean}[]}>()
  if(!rig)return null
  let doc:ReturnType<typeof validateRigDocument>;try{doc=validateRigDocument(rig.document,rig.assetIds)}catch{return <p className="warn">리깅 형식을 다시 확인하세요.</p>}
@@ -237,8 +237,10 @@ export function RigMotions({s,l}:{s:Studio,l:Layer}){
   <label className="row">이름<input aria-label="새 애니메이션 이름" maxLength={80} value={newName} placeholder="예: 만세" onChange={e=>setNewName(e.target.value)}/></label>
   <label className="row">길이 (초)<input aria-label="새 애니메이션 길이" type="number" min={.2} max={12} step={.1} value={duration} onChange={e=>setDuration(+e.target.value)}/></label>
   <button className="outline wide" disabled={!newName.trim()||limit||l.locked||working} onClick={add}>+ 애니메이션 추가</button>
-  <label className="row">대상 애니메이션<select aria-label="대상 애니메이션" disabled={working} value={clip.id} onChange={e=>{recordDecision(false);choose(e.target.value);setProposal(undefined)}}>{doc.animations.map(a=><option key={a.id} value={a.id}>{a.name} · {a.duration}초</option>)}</select></label>
+  <label className="row">대상 애니메이션<select aria-label="대상 애니메이션" disabled={working} value={clip.id} onChange={e=>{recordDecision(false);choose(e.target.value);setEditDuration(undefined);setProposal(undefined)}}>{doc.animations.map(a=><option key={a.id} value={a.id}>{a.name} · {a.duration}초</option>)}</select></label>
   <p>{doc.animations.filter(isCustomClip).length}/{MAX_CUSTOM_CLIPS}개 사용자 모션 · {clip.timelines.length}개 타임라인</p>
+  <label className="row">선택 클립 길이 (초)<input aria-label="선택 클립 길이" type="number" min={.2} max={12} step={.1} value={editDuration??clip.duration} disabled={working||l.locked} onChange={e=>setEditDuration(+e.target.value)}/></label>
+  <button className="outline wide" disabled={working||l.locked||editDuration===undefined||editDuration===clip.duration} onClick={()=>{try{const document=resizeRigClip(rig.document,rig.assetIds,clip.id,editDuration!);s.edit({boneRig:{...rig,document:document as unknown as Record<string,unknown>}},l.id);setEditDuration(undefined);setProposal(undefined)}catch(e){s.report(e)}}}>선택 클립 길이 적용</button>
   {playableClips(doc).some(a=>a.id===clip.id)&&<button className="outline wide" onClick={previewClip}>선택한 애니메이션 재생</button>}
   {isCustomClip(clip)&&<button className="outline wide" disabled={l.locked||working} onClick={remove}>선택한 애니메이션 삭제</button>}
   <details><summary>수동 키프레임 편집 (AI 없이)</summary>
@@ -280,6 +282,7 @@ export function RigClickRegions({s,l}:{s:Studio,l:Layer}){
  return <>
   <h4>OpenBone 좌클릭 애니메이션</h4>
   <p>영역마다 다른 애니메이션을 재생하고 끝나면 Idle/Hover로 복귀합니다. 겹치면 마지막에 추가한 영역이 우선합니다. 영역을 등록하면 기본 자동 클릭 대신 지정 영역만 작동합니다.</p>
+  {!clips.some(a=>a.name==='React')&&<button className="outline wide" disabled={l.locked} onClick={()=>{try{s.edit({boneRig:{...rig,document:enableRigReact(rig.document,rig.assetIds) as unknown as Record<string,unknown>}},l.id)}catch(e){s.report(e)}}}>기본 React 클릭 모션 활성화</button>}
   <button className="outline wide" disabled={!clips.length||zones.length>=16||l.locked} onClick={add}>+ 클릭 영역 추가</button>
   {!clips.length&&<p>애니메이션을 먼저 추가해 주세요.</p>}
   <div className="chips">{zones.map(r=><button key={r.id} className={r.id===zone?.id?'on':''} onClick={()=>pick(r.id)}>{r.name}</button>)}</div>

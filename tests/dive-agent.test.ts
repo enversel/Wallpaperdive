@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import {test} from 'node:test'
 import {parseAgentPlan,resolveAgentMotionClip,type AgentMotionStep} from '../packages/dive-agent.ts'
 import {blank,newLayer,type Asset} from '../packages/schema.ts'
-import {agentContext} from '../apps/server/dive-agent.ts'
+import {agentContext,honorExplicitMotionDuration} from '../apps/server/dive-agent.ts'
 const label='단계',goal='장면 목표'
 const plan=(steps:unknown[])=>({goal,answer:'',steps})
 test('Dive planner contract allows only bounded in-app operations and terminal questions',()=>{
@@ -57,4 +57,13 @@ test('Dive motion edits use exact existing clip IDs, never create missing clips 
  assert.equal(resolveAgentMotionClip(clips.slice(0,1),create),clips[0])
  assert.throws(()=>resolveAgentMotionClip(clips,create),/정확한 ID/)
  assert.equal(resolveAgentMotionClip([],create),undefined)
+})
+
+test('explicit total clip time survives a screen-side clarification, never treats blink interval as length',()=>{
+ const step={op:'edit_motion',label,layer:'selected',clip:'react',brief:'화면 왼쪽 팔을 반시계 방향으로 회전'}
+ const p=parseAgentPlan(plan([step]))
+ assert.equal((honorExplicitMotionDuration(p,'화면 기준 왼쪽 팔','React 애니메이션 생성 : 목표 시간 : 3초\n1.5초 : 눈썹 아래로\n2.3초 : 복귀').steps[0] as AgentMotionStep).duration,3)
+ assert.equal((honorExplicitMotionDuration(p,'3초마다 깜빡이기').steps[0] as AgentMotionStep).duration,undefined)
+ assert.equal((honorExplicitMotionDuration(p,'duration: 3s').steps[0] as AgentMotionStep).duration,3)
+ assert.throws(()=>honorExplicitMotionDuration(p,'목표 시간: 17초'),/0.2~12/)
 })

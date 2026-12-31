@@ -8,7 +8,7 @@ import {getSamIntervention} from './sam-intervention'
 import {semanticPlan} from '../../packages/decomposition'
 import {getAssemblyIntervention} from './assembly-intervention'
 import {project,type Project,type Layer} from '../../packages/schema'
-import {createRigClip,playableClips} from '../../packages/rig-clips'
+import {createRigClip,playableClips,enableRigReact} from '../../packages/rig-clips'
 import {validateRigDocument} from '../../packages/openbone-runtime'
 import {api,post,providerNames,type Studio} from './studio'
 import './dive-agent.css'
@@ -394,12 +394,13 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
   if(!r||x.selected!==l.id)throw Error('리깅 또는 선택 레이어가 변경되었습니다.')
   const existing=resolveAgentMotionClip(validateRigDocument(r.document,r.assetIds).animations,step)
   const motionName=existing?.name??(step.op==='create_motion'?step.name:'')
+  const requestedDuration=step.duration??existing?.duration
   if(!motionName)throw Error('기존 애니메이션이 없습니다.')
   const reviewed=x.data.current
   const {motionContinuousEyes:continuousEyes,motionPuppet:puppetControls}=motionOptions.current
   const visual=motionOptions.current.motionVisual&&x.activeProvider?.capabilities.imageInput==='ready'
   const hybrid=motionOptions.current.motionHybrid&&(x.imageProvider==='codex'||x.imageProvider==='api')&&x.activeImageProvider?.ready&&x.activeImageProvider.capabilities.referenceImageEdit==='ready'?{provider:x.imageProvider,model:x.imageModel,effort:x.imageEffort}:undefined
-  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 '+(existing?'기존 '+existing.name+' 애니메이션 수정 요청':'새 애니메이션 제작 요청')+'을 보냅니다. 대상: '+l.name+' / '+motionName+' ('+(existing?.duration??(step.op==='create_motion'?step.duration:0))+'초). 요청: '+step.brief+' · '+(visual?'기본 자세 관절 지도 및 렌더 검수 시트 전송. ':'')+(hybrid?'필요한 경우 '+hybrid.provider+'로 파츠 이미지 생성·참조 전송. ':'')+(!visual&&!hybrid?'이미지 파일은 보내지 않습니다. ':'')+'계정 사용량 또는 API 비용이 발생할 수 있습니다. 진행할까요?'})
+  await humanGate(signal,'agent-approve',{text:providerNames[x.provider]+'에 선택한 뼈대와 '+(existing?'기존 '+existing.name+' 애니메이션 수정 요청':'새 애니메이션 제작 요청')+'을 보냅니다. 대상: '+l.name+' / '+motionName+' ('+(requestedDuration??0)+'초'+(existing&&requestedDuration!==existing.duration?' · 기존 '+existing.duration+'초에서 변경':'')+'). 요청: '+step.brief+' · '+(visual?'기본 자세 관절 지도 및 렌더 검수 시트 전송. ':'')+(hybrid?'필요한 경우 '+hybrid.provider+'로 파츠 이미지 생성·참조 전송. ':'')+(!visual&&!hybrid?'이미지 파일은 보내지 않습니다. ':'')+'계정 사용량 또는 API 비용이 발생할 수 있습니다. 진행할까요?'})
   // Built-in Idle/Hover and named existing clips already exist. Reuse their
   // animation ID instead of attempting a duplicate; only target its keys.
   // New one-shot clips are staged and rolled back on refusal/error.
@@ -417,7 +418,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    const saved=await x.flush()
    guard.current?.();signal.throwIfAborted()
    if(latest.current.data.current!==staging||latest.current.selected!==l.id)throw Error('요청 전 프로젝트 또는 선택 레이어가 변경되었습니다.')
-   const response=await json('dive/rig-edit',{...saved,layer:l.id,provider:x.provider,model:x.model,effort:x.effort,animation:targetId,prompt:step.brief,confirmed:true,visual,hybrid,continuousEyes,puppetControls},signal)
+   const response=await json('dive/rig-edit',{...saved,layer:l.id,provider:x.provider,model:x.model,effort:x.effort,animation:targetId,duration:existing?step.duration:undefined,prompt:step.brief,confirmed:true,visual,hybrid,continuousEyes,puppetControls},signal)
    diagnosticToken=response.diagnosticToken
    validateRigDocument(response.document,response.assetIds??r.assetIds)
    if(response.qa?.intent?.blocking?.length)throw Error('동작 의도 불일치 · '+response.qa.intent.blocking.join(' · '))
@@ -457,7 +458,9 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    case 'assign_click':{
     const l=getLayer(step.layer),r=l.boneRig;if(!r)throw Error('먼저 캐릭터를 리깅해 주세요.')
     await navigate(3,signal,l.id)
-    const clips=playableClips(validateRigDocument(r.document,r.assetIds)),clip=clips.find(v=>v.id===step.animation||v.name===step.animation)
+    let doc=validateRigDocument(r.document,r.assetIds);const requested=doc.animations.find(v=>v.id===step.animation||v.name===step.animation)
+    if(requested?.name==='React')doc=enableRigReact(doc,r.assetIds)
+    const clip=playableClips(doc).find(v=>v.id===step.animation||v.name===step.animation)
     const eligible=r.parts.filter(v=>v.role!=='base'),exact=eligible.find(v=>v.id===step.part),names=eligible.filter(v=>v.name===step.part)
     const candidates=exact?[exact]:names.length?names:eligible.filter(v=>v.role===step.part)
     const whole=step.part==='whole_character'||step.part==='CharacterRoot'
@@ -465,7 +468,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
     const boxes=eligible.map(v=>v.box),left=Math.min(...boxes.map(b=>b.x)),top=Math.min(...boxes.map(b=>b.y))
     const b=whole?{x:left,y:top,width:Math.max(...boxes.map(b=>b.x+b.width))-left,height:Math.max(...boxes.map(b=>b.y+b.height))-top}:candidates[0].box
     const z=l.rigClickRegions??[];if(z.length>=16)throw Error('클릭 영역은 최대 16개입니다.')
-    updateLayer(l,{rigClickRegions:[...z,{id:crypto.randomUUID(),name:step.name,animation:clip.id,area:whole?'rect':'circle',hx:(b.x+b.width/2)/r.width,hy:(b.y+b.height/2)/r.height,hw:Math.max(.01,b.width/r.width),hh:Math.max(.01,b.height/r.height),cooldown:step.cooldown}]});break
+    updateLayer(l,{boneRig:{...r,document:doc as unknown as Record<string,unknown>},rigClickRegions:[...z,{id:crypto.randomUUID(),name:step.name,animation:clip.id,area:whole?'rect':'circle',hx:(b.x+b.width/2)/r.width,hy:(b.y+b.height/2)/r.height,hw:Math.max(.01,b.width/r.width),hh:Math.max(.01,b.height/r.height),cooldown:step.cooldown}]});break
    }
    case 'preview':if(workshop())throw Error('제작 작업실을 먼저 닫아 주세요.');x.view(true);x.play(true);break
    case 'export_review':await navigate(5,signal);if(state('[data-agent-state="export-done"]')){await navigate(4,signal);await navigate(5,signal)}await uiGate(signal,'export','Wallpaper Engine 내보내기 확인',()=>state('[data-agent-state="export-done"]'),'export');break
