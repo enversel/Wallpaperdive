@@ -441,7 +441,9 @@ export function render(
         animate = true
         // Bound the raster target to actual screen coverage and keep the artboard
         // coordinates for pointer events. Advance on the host's capped frame clock.
-        const targetScale=Math.min(1,2048/Math.max(sw,sh),Math.max(0.1,Math.min(1,Math.max(width*scene.sx/sw,height*scene.sy/sh))))
+        const maxTextureScale=l.boneRig!.textureScale??1
+        const coverage=Math.max(width*scene.sx/sw,height*scene.sy/sh)
+        const targetScale=Math.min(maxTextureScale,2048/Math.max(sw,sh),Math.max(.1,maxTextureScale>1?Math.ceil(coverage*16)/16:coverage))
         const rw=Math.max(1,Math.round(sw*targetScale)),rh=Math.max(1,Math.round(sh*targetScale))
         if(liveRig.canvas.width!==rw||liveRig.canvas.height!==rh)liveRig.resize(rw,rh)
         if(playing)liveRig.advance(Math.min(dt/1000,0.1)*view.motionSpeed/100)

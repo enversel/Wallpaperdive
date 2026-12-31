@@ -86,7 +86,8 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
  try{
   // The host composites our frame later, even when paused. Ask for preserved pixels before
   // upstream renderer obtains this context (WebGL default would erase the prior frame).
-  if(!canvas.getContext('webgl2',{premultipliedAlpha:true,alpha:true,antialias:true,stencil:true,preserveDrawingBuffer:true}))throw Error('WebGL2 unavailable')
+  const context=canvas.getContext('webgl2',{premultipliedAlpha:true,alpha:true,antialias:true,stencil:true,preserveDrawingBuffer:true})
+  if(!context||doc.images.some(a=>Math.max(a.width,a.height)>context.getParameter(context.MAX_TEXTURE_SIZE)))throw Error('WebGL2 texture capacity unavailable')
   gl=new WebGLRenderer(canvas,resolver);canvas.addEventListener('webglcontextlost',lose)
  }
  catch{fallback()}

@@ -53,7 +53,7 @@ export const boneRig = z.strictObject({
   width: z.int().min(1).max(4096),
   height: z.int().min(1).max(4096),
   assetIds: z.array(hash).min(1).max(RIG_MAX_IMAGES),
-  textureScale: z.literal(2).optional(),
+  textureScale: z.union([z.literal(2),z.literal(4)]).optional(),
   document: z.record(z.string(), z.unknown()),
   stateMachine: z.string().min(1).max(80),
   enabled: flag,

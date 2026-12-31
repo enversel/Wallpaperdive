@@ -41,8 +41,8 @@ export async function createRigPack(document:unknown,pngs:ReadonlyMap<string,Buf
  add('character.obone',native.bytes)
  session.store.load(embedded)
  // The official packer retains native geometry and UV semantics. Do not shrink textures
- // or discard alpha; with 4096px source textures padding must not force downscaling.
- const atlas=await exportFile(session,{format:'atlas',binary:false,atlas:{maxSize:4096,padding:0,scale:1,rotate:false,pageFormat:'png',premultipliedAlpha:false,alphaThreshold:0,stripWhitespace:true}},noScripts)
+ // or discard alpha; with enlarged source textures padding must not force downscaling.
+ const atlas=await exportFile(session,{format:'atlas',binary:false,atlas:{maxSize:doc.images.some(a=>Math.max(a.width,a.height)>4096)?8192:4096,padding:0,scale:1,rotate:false,pageFormat:'png',premultipliedAlpha:false,alphaThreshold:0,stripWhitespace:true}},noScripts)
  if(atlas.ext!=='zip')throw Error('OpenBone 아틀라스 형식 오류')
  for(const e of await readZip(atlas.bytes))add('atlas/'+e.name,e.data)
  const web=await exportFile(session,{format:'web',singleFile:false,transparent:true,binary:false,minify:true,stateMachine:'Character'},noScripts)

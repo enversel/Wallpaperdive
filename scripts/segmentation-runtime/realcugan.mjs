@@ -6,7 +6,7 @@ import {spawn} from 'node:child_process';
 
 const prefix='realcugan-ncnn-vulkan-20220728-windows';
 const archive={name:prefix+'.zip',url:'https://github.com/nihui/realcugan-ncnn-vulkan/releases/download/20220728/'+prefix+'.zip',size:45977449,sha256:'c6e08d46c11704b1e3a1ada9ddd591cb5005f52f132136c8633ba25def400e01'};
-export const realcuganEngine={id:'realcugan-2x',name:'Real-CUGAN SE 2x (Vulkan)',family:'upscale',requirements:'Windows x64 / Vulkan GPU · 네이티브 2배 · 노이즈 제거 없음 · 리깅 후 텍스처 전용',sourceUrl:'https://github.com/nihui/realcugan-ncnn-vulkan/releases/tag/20220728',officialUrl:'https://github.com/nihui/realcugan-ncnn-vulkan',license:'MIT',archive,files:[
+export const realcuganEngine={id:'realcugan-2x',name:'Real-CUGAN SE 2x (Vulkan)',family:'upscale',requirements:'Windows x64 / Vulkan GPU · 네이티브 2배 · 노이즈 제거 없음 · 리깅 전 텍스처 전용',sourceUrl:'https://github.com/nihui/realcugan-ncnn-vulkan/releases/tag/20220728',officialUrl:'https://github.com/nihui/realcugan-ncnn-vulkan',license:'MIT',archive,files:[
  {name:'LICENSE',size:1093,sha256:'0100dda18fae09954490a58690d1ddd9355794a0a60da80609c9a8886ca587c6'},
  {name:'realcugan-ncnn-vulkan.exe',size:6656512,sha256:'af5a36b124c993c77d0e69e42f640cdc108060874ed060d34ceef66d52c77a9d'},
  {name:'vcomp140.dll',size:181680,sha256:'54fe6b087528b33c2969143d811eb62f1bd49071d37de9db0745fc079764d698'},
@@ -29,7 +29,7 @@ async function pngInfo(file,fileStat){
  const f=await fs.open(file,'r'),b=Buffer.alloc(24);try{await f.read(b,0,24,0)}finally{await f.close()}
  if(b.subarray(0,8).toString('hex')!=='89504e470d0a1a0a'||b.toString('ascii',12,16)!=='IHDR')throw Error('Real-CUGAN PNG expected');
  const w=b.readUInt32BE(16),h=b.readUInt32BE(20);
- if(!w||!h||w>4096||h>4096||w*h>16_777_216)throw Error('Real-CUGAN image dimensions limit');return {w,h};
+ if(!w||!h||w>8192||h>8192||w*h>67_108_864)throw Error('Real-CUGAN image dimensions limit');return {w,h};
 }
 export async function validateRealcuganFiles(dir,verify,dirCheck){
  await dirCheck(dir);await dirCheck(path.join(dir,'models-se'));
@@ -43,7 +43,7 @@ export function realcuganArgs(dir,input,output,tile){
 }
 export async function realcuganInference(dir,input,output,fileStat,tile=128){
  if(process.platform!=='win32'||process.arch!=='x64')throw Error('Real-CUGAN portable runtime requires Windows x64');
- const {w,h}=await pngInfo(input,fileStat);if(w>2048||h>2048)throw Error('Real-CUGAN input size limit');
+ const {w,h}=await pngInfo(input,fileStat);if(w>4096||h>4096||w*h>16_777_216)throw Error('Real-CUGAN input size limit');
  try{await fs.lstat(output);throw Error('Real-CUGAN output already exists')}catch(e){if(e.code!=='ENOENT')throw e;}
  await run(path.join(dir,'realcugan-ncnn-vulkan.exe'),realcuganArgs(dir,input,output,tile),dir,300000);
  const result=await pngInfo(output,fileStat);if(result.w!==w*2||result.h!==h*2)throw Error('Real-CUGAN output scale differs from native x2');

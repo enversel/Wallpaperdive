@@ -253,7 +253,7 @@ export async function prepareRig(p:Project,input:unknown){
   // The document uses verified asset IDs, not external or local filesystem paths.
   let bone=boneRig.parse({engine:'openbone',engineVersion:'0.6.0',width:a.width,height:a.height,assetIds:[...new Set(chosen.map(part=>part.asset.id))],document:result.document,stateMachine:result.manifest.stateMachine,enabled:true,plan:draft.plan,assembly:draft.assembly?{sheetAssetId:draft.assembly.sheet.id,plan:draft.assembly.plan}:undefined,parts:chosen.map(part=>({id:part.id,name:part.name,role:part.role,assetId:part.asset.id,box:part.box,restored:part.repairFilledPixels,repairSource:part.repairSource,generation:(()=>{const r=repairProvenance.get(p.id+':'+q.job+':'+part.id);return r&&r.expires>Date.now()&&r.generation.output===part.repairSource?r.generation:undefined})()}))})
   const up=q.upscaleToken?getDraftUpscale(p,q.job,q.upscaleToken):undefined
-  if(up){bone=remapRigTextures(bone,up.map,2);result.preview=await renderRigPreview(bone.document,new Map(up.assets.map(a=>[a.id,bytes(p.id,a.id)])),0,'Idle',2)}
+  if(up){bone=remapRigTextures(bone,up.map,up.scale);result.preview=await renderRigPreview(bone.document,new Map(up.assets.map(a=>[a.id,bytes(p.id,a.id)])),0,'Idle',2)}
   if(incomplete.length)result.manifest.warnings.unshift('미복원·부분복원 '+incomplete.length+'개 · 사용자가 미완료 상태로 진행을 승인했습니다.')
   const stats={...result.manifest.stats}
   let chainSummary:ReturnType<typeof logRigBuilt>|undefined

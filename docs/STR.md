@@ -37,8 +37,8 @@ See-through: [공식 코드](https://github.com/shitagaki-lab/see-through), [Lay
 - 칼 버튼으로 닫힌 다각형을 그리면 기존 레이어와의 교집합은 기존 레이어에, 차집합은 바로 아래 새 레이어(이름 *1)에 남는다. 역할·후보·서열·가림 보정은 상속하고 독립 편집할 수 있다. WPDL 저장 및 편집 취소 지원.
 - 처음 가져온 모델 마스크의 아주 작고 본체에서 충분히 떨어져 두 이미지 가장자리에 접한 모서리 컴포넌트만 정리한다. 원본 후보 RGBA/깊이는 그대로 유지한다. 수동 편집 레이어에는 일괄 자동 제거하지 않는다.
 - 변경/추가 레이어 중 원본 후보로 해결할 수 없는 가림 픽셀만 선택 복원 가능. 개별 또는 일괄 호출 수를 표시하고 명시적 승인 후 Codex ImageGen을 레이어당 1회 요청한다. 원본 가시 픽셀과 기존 유효 후보는 우선 보존한다. 채워지지 않은 부분은 경고로 남기며 별도 자동 재시도/전체 See-through 재실행은 하지 않는다. WPDL 보충 복원 참조를 기존 로컬 후보와 같이 저장한다.
-- 실행기 다운로드에 [Real-CUGAN 2x](https://github.com/nihui/realcugan-ncnn-vulkan) (SE, no-denoise, native 2×; ZIP 45.98 MB)와 [Real-ESRGAN Anime6B](https://github.com/xinntao/Real-ESRGAN) (native 4× RGB → Lanczos 2×; ZIP 45.47 MB) 추가. 검증된 Windows x64 Vulkan 모델/실행 파일만 추출하며 설치 과정에서 GPU smoke test를 수행한다. CUDA/PyTorch 별도 설치 불필요. 실제 RTX 3060 성능은 실기 시험 대상.
-- PSD/STR 검수 완료 직후 업스케일 선택 화면에서 설치된 모델을 고르거나 건너뛴다. 원본 좌표의 개별 복원 텍스처를 한 파트씩 확대하며 입력 해상도·원본 WPDL·PSD는 변경하지 않는다. 투명 경계 RGB를 먼저 확장하고 알파는 기존 마스크에 맞춰 별도 처리한다.
+- 실행기 다운로드에 [Real-CUGAN 2x](https://github.com/nihui/realcugan-ncnn-vulkan) (SE, no-denoise, native 2×; ZIP 45.98 MB)와 [Real-ESRGAN Anime6B](https://github.com/xinntao/Real-ESRGAN) (native 4× RGB; 2× 선택 시 Lanczos 축소; ZIP 45.47 MB) 추가. 검증된 Windows x64 Vulkan 모델/실행 파일만 추출하며 설치 과정에서 GPU smoke test를 수행한다. CUDA/PyTorch 별도 설치 불필요. 실제 RTX 3060 성능은 실기 시험 대상.
+- PSD/STR 검수 완료 직후 업스케일 선택 화면에서 설치된 모델을 고르거나 건너뛴다. 2× 또는 4× 선택 가능(Real-CUGAN 4×는 2× 네이티브 추론 2회, Anime6B는 네이티브 4× 1회). 2× 비교 이후 4×로 다시 비교할 수 있다. 원본 좌표의 개별 복원 텍스처를 한 파트씩 확대하며 입력 해상도·원본 WPDL·PSD는 변경하지 않는다. 투명 경계 RGB를 먼저 확장하고 알파는 기존 마스크에 맞춰 원본에서 최종 배율로 한 번 처리한다. 4×는 2× 대비 4배 픽셀로, 96M 총 텍스처 픽셀·96MiB PNG 예산과 원본/개별 파츠 크기 한도를 유지한다. 한도를 넘으면 2× 또는 원본으로 진행 가능하다.
 - 좌우 비교는 한 캔버스에서 동시에 휠 확대/축소 및 드래그 이동. 승인하면 이후 뼈대/메쉬/관절 계산은 기존 논리 좌표와 원본 텍스처를 사용하고 최종 리깅에는 확대 텍스처만 매핑한다. 취소 시 원래 해상도로 진행하거나 다른 모델을 선택할 수 있다. 프로젝트에는 원본 텍스처도 보존하고 리깅 후 원본 해상도 복구를 지원한다.
 
 ### 2026-12-30 · 가림 범위 검증 잠금 수정

@@ -4,6 +4,7 @@ import { validate, type OpenBoneDocument } from '@openbone/core'
 import { z } from 'zod'
 export const OPENBONE_VERSION = '0.6.0' as const
 export const RIG_MAX_DIMENSION = 4096
+export const RIG_MAX_TEXTURE_DIMENSION = 8192
 export const RIG_MAX_PIXELS = 24_000_000
 export const RIG_MAX_TEXTURE_PIXELS = RIG_MAX_PIXELS*4
 import {RIG_MAX_PARTS,RIG_MAX_BONES,RIG_MAX_IMAGES,RIG_MAX_EYE_MASKS,RIG_MAX_NATIVE_SLOTS,RIG_MAX_NATIVE_BONES,RIG_MAX_DEFORM_CLIP,RIG_MAX_DEFORM_TOTAL} from './rig-limits.ts'
@@ -41,7 +42,7 @@ const transition = z.strictObject({id:identifier,from:identifier,to:identifier,c
 const machine = z.strictObject({id:identifier,name,inputs:z.array(input).min(2).max(10),bindings:none,layers:z.array(z.strictObject({id:identifier,name,entry:identifier,states:z.array(state).min(1).max(12),transitions:z.array(transition).max(32),blend:z.literal('add').optional()})).min(1).max(2),listeners:z.array(z.strictObject({id:identifier,name,slot:identifier,event:z.enum(['enter','exit','click']),actions:z.array(z.discriminatedUnion('type',[z.strictObject({type:z.literal('setInput'),input:identifier,value:z.boolean()}),z.strictObject({type:z.literal('fireTrigger'),input:identifier})])).length(1)})).max(3),scripts:none})
 const documentSchema = z.strictObject({
   format:z.literal('openbone'),version:z.literal(1),name,width:dim,height:dim,originX:num,originY:num,background:z.null(),fps:z.literal(30),textureFilter:z.enum(['linear','nearest']).optional(),
-  images:z.array(z.strictObject({id:identifier,name,src:hash,width:dim,height:dim})).min(1).max(RIG_MAX_IMAGES),
+  images:z.array(z.strictObject({id:identifier,name,src:hash,width:z.int().min(1).max(RIG_MAX_TEXTURE_DIMENSION),height:z.int().min(1).max(RIG_MAX_TEXTURE_DIMENSION)})).min(1).max(RIG_MAX_IMAGES),
   skeleton:z.strictObject({bones:z.array(bone).min(2).max(RIG_MAX_NATIVE_BONES),slots:z.array(slot).min(1).max(RIG_MAX_NATIVE_SLOTS),skins:z.array(skin).length(1),ik:none,transform:none,path:none,physics:none}),
   events:none,animations:z.array(animation).min(1).max(12),stateMachines:z.array(machine).length(1),scripts:none
 })
@@ -62,7 +63,7 @@ function simpleClip(v:number[]){
 /** Parse, budget, and check all references; throws instead of sanitizing an invalid rig silently. */
 export function validateRigDocument(document:unknown,assetIds:readonly string[]):OpenBoneDocument {
   const d=documentSchema.parse(document)
-  if(d.width*d.height>12_000_000 || d.images.reduce((s,a)=>s+a.width*a.height,0)>RIG_MAX_TEXTURE_PIXELS ||
+  if(d.width*d.height>12_000_000 || d.images.some(a=>a.width*a.height>40_000_000)||d.images.reduce((s,a)=>s+a.width*a.height,0)>RIG_MAX_TEXTURE_PIXELS ||
       d.originX<0||d.originX>d.width||d.originY<0||d.originY>d.height) throw Error('리깅 이미지 크기 제한')
   const assets=new Set(assetIds), images=new Set(d.images.map(a=>a.id)), bones=new Set(d.skeleton.bones.map(b=>b.id)), slots=new Set(d.skeleton.slots.map(s=>s.id))
   if(!unique(d.images)||!unique(d.skeleton.bones)||!unique(d.skeleton.slots)||!unique(d.animations)||d.images.some(a=>!assets.has(a.src))) throw Error('리깅 ID/이미지 참조 오류')
