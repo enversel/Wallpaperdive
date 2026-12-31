@@ -608,6 +608,34 @@ try{
  assert(gr,'manual leg-guide rig not saved')
  const constraints=deriveMotionConstraints(gr,validateRigDocument(gr.document,gr.assetIds))
  assert.equal(constraints.chains.filter(c=>c.kind==='leg').length,2,JSON.stringify(constraints))
+ // A scene keyframe must not hide size controls for a rendered native rig.
+ const button=(name:string)=>page.getByRole('button',{name,exact:true}).first()
+ await button('애니메이션').click()
+ await button('시작').click()
+ await button('키프레임 추가').click()
+ await button('0s').click()
+ await page.getByRole('spinbutton',{name:'크기',exact:true}).fill('80')
+ await button('끝').click()
+ await button('키프레임 추가').click()
+ const readGuideLayer=async()=>((await call('open',{id:gid})).project.layers.find((l:any)=>l.boneRig))
+ await page.getByText('저장됨',{exact:true}).waitFor()
+ let beforeScale:any
+ for(let i=0;i<60;i++){beforeScale=await readGuideLayer();if(beforeScale.keys.length===2&&beforeScale.keys[0].scale===.8)break;await page.waitForTimeout(100)}
+ assert.equal(beforeScale.keys.length,2);assert.equal(beforeScale.keys[0].scale,.8)
+ await button('이미지·에셋').click()
+ const size=page.getByRole('spinbutton',{name:'전체 크기',exact:true})
+ assert.equal(await size.inputValue(),'80')
+ await size.fill('40');await size.blur()
+ let afterScale:any
+ for(let i=0;i<60;i++){afterScale=await readGuideLayer();if(afterScale.keys[0]?.scale===.4)break;await page.waitForTimeout(100)}
+ assert.deepEqual(afterScale.keys,beforeScale.keys.map((k:any)=>({...k,scale:k.scale*.5})))
+ assert.deepEqual(afterScale.pose,{...beforeScale.pose,scale:beforeScale.pose.scale*.5})
+ assert.deepEqual(afterScale.boneRig,beforeScale.boneRig)
+ await button('애니메이션').click();await button('0s').click();await button('키프레임 삭제').click()
+ let afterDelete:any
+ for(let i=0;i<60;i++){afterDelete=await readGuideLayer();if(afterDelete.keys.length===1)break;await page.waitForTimeout(100)}
+ assert.deepEqual(afterDelete.keys,[afterScale.keys[1]])
+ assert.deepEqual(afterDelete.boneRig,beforeScale.boneRig)
  console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, early eye pixel check before rigging, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform; manual leg guides on original composite, PSD roundtrip and two verified native leg chains.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

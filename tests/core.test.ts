@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { blank, newLayer, project, apply, hash, proposal } from '../packages/schema'
 import { sample, layout, composition } from '../packages/renderer'
+import { layerScaleRange,resizeLayer } from '../packages/layer-scale'
 import { merge, propertyGuide } from '../packages/properties'
 test('schema v1 round trip, closed properties and reference integrity', () => {
   const p = blank('테스트')
@@ -99,4 +100,26 @@ test('storage preserves original data, rejects stale writes, links, invalid imag
   assert.throws(() => db.resolveStorageRoot(join(dir, 'jump', 'secret')))
   writeFileSync(db.local(p.id, 'assets', q.assets[0].id), 'corrupt')
   assert.throws(() => db.exportScene(q))
+})
+
+test('uniform keyed layer resize preserves relative size animation, time, pose and bounds',()=>{
+  const l=newLayer()
+  l.pose.scale=.8
+  l.keys=[{...l.pose,scale:.6,time:0,ease:'smooth'},{...l.pose,scale:.9,time:2,x:.75,rotation:20,ease:'linear'}]
+  const old=structuredClone(l),patch=resizeLayer(l,.3),v={...l,...patch}
+  assert.deepEqual(l,old)
+  assert.deepEqual(patch.pose,{...old.pose,scale:.4})
+  assert.deepEqual(patch.keys,[{...old.keys[0],scale:.3},{...old.keys[1],scale:.45}])
+  for(const t of [0,.1,1,1.9,2,4]){
+    const a=sample(l,t,{...l.pose}),b=sample(v,t,{...v.pose})
+    assert.deepEqual(b,{...a,scale:a.scale*.5})
+  }
+  for(const n of [0,100]){
+    const updated={...l,...resizeLayer(l,n)}
+    assert.ok(project.safeParse({...blank('resize'),layers:[updated]}).success)
+    assert.ok(Math.abs(updated.keys[1].scale/updated.keys[0].scale-1.5)<1e-10)
+  }
+  const single=newLayer()
+  assert.equal(resizeLayer(single,.72).pose.scale,.72)
+  assert.equal(layerScaleRange(single).scale,1)
 })

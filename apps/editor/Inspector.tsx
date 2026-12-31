@@ -29,6 +29,7 @@ import {
   type Effects,
   type Pose,
 } from '../../packages/schema'
+import {layerScaleRange,resizeLayer} from '../../packages/layer-scale'
 import {clockStyleLabels,clockFormatLabels,clockColors} from '../../packages/clock'
 import { definitions, propertyGuide, recommendedProperties } from '../../packages/properties'
 import { patchWeProject } from '../../packages/we-settings'
@@ -167,6 +168,11 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
   const a = p.assets.find((a) => a.id === l.assetId)
   const [key, setKey] = useState<number>()
   const selected = l.keys.find((k) => k.time === key)
+  const overall=layerScaleRange(l)
+  const setOverall=(percent:number)=>{
+    const current=s.data.current.layers.find(v=>v.id===l.id)
+    if(current&&!current.locked)s.edit(resizeLayer(current,percent/100),l.id,'overall-scale-'+l.id)
+  }
   const [crop, setCrop] = useState([0, 0, 100, 100])
   async function derive() {
     if (!a) return
@@ -489,14 +495,19 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
         <b />
         <Icon
           i={RotateCcw}
-          title="변형 초기화"
-          click={() => edit({ pose: newLayer().pose, ax: 0.5, ay: 0.5 })}
+          title={l.keys.length ? "전체 크기 초기화" : "변형 초기화"}
+          click={() => l.keys.length ? setOverall(100) : edit({ pose: newLayer().pose, ax: 0.5, ay: 0.5 })}
         />
       </h4>
       {l.keys.length ? (
-        <button className="wide" onClick={() => s.setTab(2)}>
-          애니메이션에서 키프레임 편집
-        </button>
+        <>
+          <Field label="전체 크기" n={overall.scale*100} min={overall.min*100} max={overall.max*100} step={.1}
+            suffix="%" slider set={setOverall}/>
+          <p>첫 키프레임 기준 · 모든 장면 키의 크기를 같은 비율로 조절합니다. 기존 OpenBone 모션은 유지됩니다.</p>
+          <button className="wide" onClick={() => s.setTab(2)}>
+            애니메이션에서 키프레임 편집
+          </button>
+        </>
       ) : (
         <Transform
           v={l.pose}
