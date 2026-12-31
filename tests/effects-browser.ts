@@ -72,7 +72,11 @@ try{
   await page.reload();await page.locator('.layer').first().waitFor();await click('효과·이펙트')
   assert.equal(await page.getByLabel('시계 디자인').inputValue(),'roman');assert.equal(await page.getByLabel('시계 커스텀 색상').inputValue(),'#00ff80')
   await click('상호작용');assert.equal(await page.getByLabel('클릭 이미지 에셋').inputValue(),p.assets[0].id)
-  await click('내보내기');await click('전용 폴더에 내보내기');const exported=await page.locator('.result code').innerText()
+  await click('내보내기')
+  const captionOption=page.locator('details').filter({has:page.locator('summary',{hasText:'문구 · wd_caption'})})
+  await captionOption.locator('summary').click()
+  await captionOption.getByLabel('속성 사용').check()
+  await click('전용 폴더에 내보내기');const exported=await page.locator('.result code').innerText()
   assert.deepEqual(readFileSync(join(exported,p.assets[0].id)),heart)
   const weOriginal={type:'web',file:'index.html',title:'fixture',workshopid:'123',preview:'preview.gif',general:{supportsaudioprocessing:true,properties:{schemecolor:{type:'color',value:'1 1 1'}}}}
   await page.getByLabel('Wallpaper Engine project.json 선택').setInputFiles({name:'project.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(weOriginal))})
@@ -80,6 +84,7 @@ try{
   const weResult=JSON.parse(readFileSync((await weDownload.path())!,'utf8'))
   assert.equal(weResult.workshopid,weOriginal.workshopid);assert.equal(weResult.preview,weOriginal.preview)
   assert.deepEqual(weResult.general.properties.schemecolor,weOriginal.general.properties.schemecolor)
+  assert.equal(weResult.general.properties.wd_caption.type,'textinput')
   assert.equal(weResult.general.properties.wd_fit.value,'cover');assert.equal(weResult.general.properties.wd_scene_scale.value,100)
   assert.equal(weResult.general.properties.wd_clock_style.value,'roman');assert.equal(weResult.general.properties.wd_subject_scale.value,100)
   assert.equal(weResult.general.localization['en-us'].user_wd_clock_style_roman,'Roman analog')
@@ -113,6 +118,25 @@ try{
   const panel=wp.locator('#wd-settings-panel')
   const gear=wp.getByRole('button',{name:'배경화면 설정',exact:true})
   await gear.click();assert(await panel.isVisible())
+  // Simulate a 2560×1080 monitor using Wallpaper Engine's half-resolution
+  // performance mode; no wheel or keyboard is needed to reach bottom controls.
+  await wp.setViewportSize({width:1280,height:540})
+  const body=panel.locator('#wd-settings-body'),down=panel.getByRole('button',{name:'설정 아래로 이동'}),up=panel.getByRole('button',{name:'설정 위로 이동'})
+  assert(await body.evaluate(b=>b.scrollHeight>b.clientHeight))
+  assert.equal(await panel.locator('#wd-panel-wd_caption').count(),0)
+  for(let i=0;i<20&&await down.isEnabled();i++)await down.click()
+  assert.equal(await down.isEnabled(),false)
+  assert(await body.evaluate(b=>b.scrollTop>0&&b.scrollTop+b.clientHeight>=b.scrollHeight-1))
+  assert(await panel.getByRole('button',{name:'닫기',exact:true}).isVisible())
+  const lower=await panel.getByLabel('파티클 속도').boundingBox(),visible=await body.boundingBox()
+  assert(lower&&visible&&lower.y>=visible.y-1&&lower.y+lower.height<=visible.y+visible.height+1)
+  await panel.getByRole('button',{name:'닫기',exact:true}).click();assert.equal(await panel.isVisible(),false)
+  await gear.click()
+  for(let i=0;i<20&&await up.isEnabled();i++)await up.click()
+  assert.equal(await body.evaluate(b=>b.scrollTop),0)
+  await wp.evaluate(()=>window.wallpaperPropertyListener.applyUserProperties({wd_caption:{value:'native only'}}))
+  assert.equal(await wp.evaluate(()=>window.scene.effects.caption),'native only')
+  await wp.evaluate(()=>window.wallpaperPropertyListener.applyUserProperties({wd_caption:{value:''}}))
   // Real ultrawide layout: 16:9 composition in a 2560×1080 viewport.
   await wp.setViewportSize({width:2560,height:1080})
   const sampleEdges=async()=>{
@@ -188,6 +212,6 @@ try{
   await page.getByRole('button',{name:'heart-test.png 에셋 삭제'}).click()
   await page.getByRole('button',{name:'heart-test.png 에셋 삭제'}).waitFor({state:'detached'})
   assert.deepEqual(errors,[])
-  console.log('Click Image, clock, native property patch, persistent panel browser: library-only upload, asset protection, editor preview, save/reload, custom color and roman style, offline export, left-only click, six independent rising particles, fade, 2560x1080 cover/contain/stretch and scene zoom with matching hit bounds.')
+  console.log('Click Image, clock, native property patch, persistent panel browser: library-only upload, asset protection, editor preview, save/reload, custom color and roman style, offline export, left-only click, six independent rising particles, fade, 2560x1080 cover/contain/stretch and scene zoom with matching hit bounds, left-click-only settings paging and native-only caption.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

@@ -754,7 +754,7 @@ function Export({ s }: { s: Studio }) {
       </p>
       <Check text="배경화면 우측 상단 설정 버튼 표시" value={p.wallpaperPanel!==false} set={wallpaperPanel=>s.update({wallpaperPanel})}/>
       <button className="wide" onClick={()=>s.update({properties:[...new Set([...p.properties,...recommendedProperties])]})}>추천 사용자 설정 일괄 활성화</button>
-      <p>활성화된 속성 {p.properties.length}개 · 내장 패널에서는 파일·폴더를 제외한 값이 바로 변경됩니다.</p>
+      <p>활성화된 속성 {p.properties.length}개 · 내장 패널에서는 문구 입력·파일·폴더를 제외한 값이 바로 변경됩니다.</p>
       <Simulate s={s} />
       {Object.entries(props).map(([k, [ko, en, f]]) => {
         const key = k as Project['properties'][number]

@@ -76,7 +76,7 @@ export function bootWallpaper() {
     setPaused: player.pause,
   }
   if (scene.effects.audio) window.wallpaperRegisterAudioListener?.(player.audio)
-  if(scene.wallpaperPanel!==false&&scene.properties.some(k=>k!=='wd_folder'&&k!=='wd_background')){
+  if(scene.wallpaperPanel!==false&&scene.properties.some(k=>k!=='wd_folder'&&k!=='wd_background'&&k!=='wd_caption')){
     sync=createWallpaperPanel(scene,values=>{Object.assign(local,scalarValues(scene,values));refresh();save()},()=>{
       local={};refresh();save()
     })
