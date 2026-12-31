@@ -97,11 +97,11 @@ export function readLayeredPsd(data:Buffer,w:number,h:number,source:string){
   const role=old?.role??(match?.[1]==='base'?'foreground':knownRoles.find(([re])=>re.test(name))?.[1]??'other')
   const side=old?.side??(/\b(left|l_)\b|왼쪽/i.test(name)?'left':/\b(right|r_)\b|오른쪽/i.test(name)?'right':'center')
   const box={x,y,width,height},pivot:SemanticPart['pivot']=old?.pivot??[(x+width/2)/w,(y+height/2)/h],zOrder=parts.length+1
-  const q:SemanticPart={id,name,role,side,zOrder,parentId:old?.parentId??null,points:old?.points??[[x/w,y/h],[(x+width)/w,y/h],[(x+width)/w,(y+height)/h],[x/w,(y+height)/h]],holes:old?.holes,samPoints:old?.samPoints,pivot,joint:old?.joint}
+  const q:SemanticPart={id,name,role,side,zOrder,parentId:old?.parentId??null,points:old?.points??[[x/w,y/h],[(x+width)/w,y/h],[(x+width)/w,(y+height)/h],[x/w,(y+height)/h]],holes:old?.holes,samPoints:old?.samPoints,pivot,joint:old?.joint,legGuide:old?.legGuide}
   parts.push({id,name,role,side,parentId:q.parentId,zOrder,pivot,joint:q.joint,box,rgba,visibleMask,repairMask:new Uint8Array(visibleMask.length),visiblePixels,repairPixels:0,repairFilledPixels:0,repairRequestedPixels:0})
   planned.push(q)
  }
- for(const q of planned)if(q.parentId&&!used.has(q.parentId))q.parentId=null
+ for(const q of planned){if(q.parentId&&!used.has(q.parentId))q.parentId=null;if(q.legGuide?.footPart&&!used.has(q.legGuide.footPart)){q.legGuide={...q.legGuide,footPart:undefined};warnings.push(q.name+': 연결할 독립 발이 없어 발목 끝점만 유지합니다.')}}
  for(const part of parts)part.parentId=planned.find(q=>q.id===part.id)!.parentId
  if(!parts.length)fail('레이어가 모두 비어 있습니다.')
  if(!meta)warnings.push('외부 PSD: 레이어 이름으로 부위를 추정했습니다. 복원 품질과 관절은 직접 검수하세요.')

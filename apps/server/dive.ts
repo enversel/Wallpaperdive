@@ -151,7 +151,7 @@ export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
   signal.throwIfAborted();check(p)
   const proposed=psdJointPlan.parse(parseModelJson(answer)),byId=new Map(proposed.parts.map(v=>[v.id,v]))
   if(proposed.parts.length!==d.plan.parts.length||byId.size!==proposed.parts.length||d.plan.parts.some(v=>!byId.has(v.id)))throw new Problem('PSD 레이어 ID가 일치하지 않습니다.')
-  const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,...(lockRoles||strReview?{role:v.role,side:v.side}:{}),joint:update.joint??undefined}})})
+  const plan=psdMetadataPlan(p,q.job,{parts:d.plan.parts.map(v=>{const update=byId.get(v.id)!;return {...v,...update,...(lockRoles||strReview||v.legGuide||d.plan.parts.some(p=>p.legGuide?.footPart===v.id)?{role:v.role,side:v.side}:{}),...(v.legGuide?{parentId:v.parentId}:{}),joint:v.legGuide?v.legGuide.hip:update.joint??undefined}})})
   try{logRigJointPlan(rigTrace,plan,'proposal',d.plan,performance.now()-planStart)}catch{/* diagnostic only */}
   return {plan}
  })
@@ -227,7 +227,7 @@ function lookup(id:string,job:string){
 export function rigPreview(id:string,job:string){ return lookup(id,job).preview }
 export function rigPartBytes(id:string,job:string,assetId:string){
   const draft=lookup(id,job),current=getDecompositionDraft(id,draft.job)
-  if(fingerprint(current.parts)!==draft.fingerprint)throw new Problem('파트가 변경되었습니다. 다시 리깅하세요.')
+  if(fingerprint(current.parts)+'|'+JSON.stringify(current.plan)!==draft.fingerprint)throw new Problem('파트가 변경되었습니다. 다시 리깅하세요.')
   const valid=hash.parse(assetId)
   if(draft.upscaleAssets?.some(x=>x.id===valid))return bytes(id,valid)
   const part=current.parts.find(x=>x.asset.id===valid)
@@ -245,11 +245,11 @@ export async function prepareRig(p:Project,input:unknown){
   if(incomplete.length&&!q.allowIncompleteRestoration)throw new Problem('실제 가림 복원 미완료 '+incomplete.length+'개. 복원을 마치거나 미복원 상태로 진행을 명시적으로 승인하세요.')
   const chosen=draft.parts.filter(part=>!draft.anchored||draft.anchored.includeBase||part.id!=='base')
   if(!chosen.length)throw new Problem('선택한 캐릭터 파트가 없습니다.')
-  const mark=fingerprint(draft.parts),rigTrace=traceRigDraft(q.job),buildStart=performance.now()
+  const mark=fingerprint(draft.parts)+'|'+JSON.stringify(draft.plan),rigTrace=traceRigDraft(q.job),buildStart=performance.now()
   logEvent('rig-native-build',{rigTrace,outcome:'start',stats:{parts:chosen.length,sourceWidth:a.width,sourceHeight:a.height}})
-  const result=await createRig({width:a.width,height:a.height,name:'Character',motion:q.motion,pixel:q.pixel,parts:chosen.map((part,zOrder)=>({...part,zOrder,png:decompositionBytes(p.id,q.job,part.id,'image')}))})
+  const result=await createRig({width:a.width,height:a.height,name:'Character',motion:q.motion,pixel:q.pixel,parts:chosen.map((part,zOrder)=>({...part,zOrder,legGuide:draft.plan.parts.find(p=>p.id===part.id)?.legGuide,png:decompositionBytes(p.id,q.job,part.id,'image')}))})
   check(p)
-  if(fingerprint(getDecompositionDraft(p.id,q.job).parts)!==mark)throw new Problem('복원 파트가 변경되었습니다. 다시 리깅하세요.')
+  if(fingerprint(getDecompositionDraft(p.id,q.job).parts)+'|'+JSON.stringify(getDecompositionDraft(p.id,q.job).plan)!==mark)throw new Problem('복원 파트가 변경되었습니다. 다시 리깅하세요.')
   // The document uses verified asset IDs, not external or local filesystem paths.
   let bone=boneRig.parse({engine:'openbone',engineVersion:'0.6.0',width:a.width,height:a.height,assetIds:[...new Set(chosen.map(part=>part.asset.id))],document:result.document,stateMachine:result.manifest.stateMachine,enabled:true,plan:draft.plan,assembly:draft.assembly?{sheetAssetId:draft.assembly.sheet.id,plan:draft.assembly.plan}:undefined,parts:chosen.map(part=>({id:part.id,name:part.name,role:part.role,assetId:part.asset.id,box:part.box,restored:part.repairFilledPixels,repairSource:part.repairSource,generation:(()=>{const r=repairProvenance.get(p.id+':'+q.job+':'+part.id);return r&&r.expires>Date.now()&&r.generation.output===part.repairSource?r.generation:undefined})()}))})
   const up=q.upscaleToken?getDraftUpscale(p,q.job,q.upscaleToken):undefined
@@ -271,7 +271,7 @@ export async function decideRig(p:Project,input:unknown){
   if(!q.accept){pending.delete(d.id);logEvent('rig-decision',{rigTrace:traceRigDraft(d.job),outcome:'rejected'});return {ok:true}}
   if(d.revision!==p.revision||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다. 다시 리깅하세요.')
   const current=getDecompositionDraft(p.id,d.job)
-  if(fingerprint(current.parts)!==d.fingerprint)throw new Problem('가림 복원 후 다시 리깅하세요.')
+  if(fingerprint(current.parts)+'|'+JSON.stringify(current.plan)!==d.fingerprint)throw new Problem('가림 복원 후 다시 리깅하세요.')
   const finished=await finishDecomposition(p,d.job,true)
   if(!finished.ok||!finished.assets)throw new Problem('파트 승인 실패')
   pending.delete(d.id)

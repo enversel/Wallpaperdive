@@ -8,6 +8,8 @@ import { OpenBoneInstance } from '@openbone/runtime'
 import { CanvasRenderer } from '@openbone/render-canvas'
 import { ProjectSession, exportFile } from '@openbone/mcp'
 import { z } from 'zod'
+import {legGuideSchema} from '../../packages/decomposition.ts'
+import {validateLegGuide,legKneeId,legAnkleId} from '../../packages/leg-guide.ts'
 import { validateRigDocument, OPENBONE_VERSION, RIG_MAX_DIMENSION, RIG_MAX_PARTS, RIG_MAX_PIXELS } from '../../packages/openbone-contract'
 export { validateRigDocument } from '../../packages/openbone-contract'
 
@@ -15,7 +17,7 @@ const normalPoint=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
 const dim=z.int().min(1).max(RIG_MAX_DIMENSION)
 const partSchema=z.object({
   id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),name:z.string().min(1).max(100),role:z.enum(['base','hair','front_hair','back_hair','face','eye','brow','mouth','neck','chest','torso','sleeve','upper_arm','forearm','hand','hips','skirt','leg','thigh','shin','foot','boot','tail','accessory','cloth','foreground','other']),side:z.enum(['left','right','center']),
-  parentId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).nullable(),zOrder:z.number().int().min(-1).max(100),pivot:normalPoint,joint:normalPoint.optional(),
+  parentId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).nullable(),zOrder:z.number().int().min(-1).max(100),pivot:normalPoint,joint:normalPoint.optional(),legGuide:legGuideSchema.optional(),
   box:z.strictObject({x:z.int().min(0).max(RIG_MAX_DIMENSION),y:z.int().min(0).max(RIG_MAX_DIMENSION),width:dim,height:dim}),
   asset:z.object({id:z.string().regex(/^[a-f0-9]{64}\.png$/),width:dim,height:dim}),
   png:z.custom<Buffer>(v=>Buffer.isBuffer(v)&&v.length>0&&v.length<=32*1024*1024)
@@ -82,7 +84,10 @@ export function coversAlpha(mesh:Pick<TracedMesh,'uvs'|'triangles'>,alpha:Uint8A
 export async function createRig(input:CreateRigInput):Promise<{document:OpenBoneDocument;manifest:RigManifest;preview:Buffer}>{
  const {width,height,name,parts:raw,motion,pixel}=z.strictObject({width:dim,height:dim,name:z.string().min(1).max(100).optional(),parts:z.array(partSchema).min(1).max(RIG_MAX_PARTS),motion:rigMotion.optional(),pixel:z.boolean().optional()}).parse(input)
  if(width*height>12_000_000||raw.reduce((n,p)=>n+p.box.width*p.box.height,0)>RIG_MAX_PIXELS||raw.reduce((n,p)=>n+p.png.length,0)>64*1024*1024)throw Error('리깅 이미지 예산 초과')
- const parts=[...raw].sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id))
+ const guides=new Map(raw.filter(p=>p.legGuide).map(p=>[p.id,validateLegGuide(p.legGuide!,p,raw,width,height)]))
+ const footOwner=new Map<string,typeof raw[number]>()
+ for(const p of raw.filter(p=>p.legGuide?.footPart)){if(footOwner.has(p.legGuide!.footPart!))throw Error('발 파츠 중복 연결');footOwner.set(p.legGuide!.footPart!,p)}
+ const parts=raw.map(p=>{const owner=footOwner.get(p.id);return owner?{...p,parentId:owner.id,pivot:owner.legGuide!.ankle,joint:owner.legGuide!.ankle}:p.legGuide?{...p,pivot:p.legGuide.hip,joint:p.legGuide.hip}:p}).sort((a,b)=>a.zOrder-b.zOrder||a.id.localeCompare(b.id))
  const ordered=graphOrder(parts)
  // A torso/head/hip attached to a moving arm or tail can disappear from the
  // body during a pose change. Reject that new rig without invalidating old
@@ -93,7 +98,7 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
  for(const part of parts){
   let parent=part.parentId?partById.get(part.parentId):undefined
   while(parent){
-   if(central.has(part.role)&&limb.has(parent.role))throw Error(part.name+': 중심 부위의 부모를 팔·다리·꼬리가 아닌 몸통/중심 부위로 수정하세요.')
+   if(central.has(part.role)&&(limb.has(parent.role)||!!parent.legGuide))throw Error(part.name+': 중심 부위의 부모를 팔·다리·꼬리가 아닌 몸통/중심 부위로 수정하세요.')
    parent=parent.parentId?partById.get(parent.parentId):undefined
   }
  }
@@ -121,10 +126,13 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
   store.apply('addSlot',{id:slot,name:roleName(p)+' '+i,bone:root})
   const placement={x:b.x+b.width/2-width/2,y:height/2-b.y-b.height/2,width:b.width,height:b.height}
   // Use native traced geometry for the parts that need deformation, otherwise an exact quad.
-  const traced=flex.has(p.role)?traceMesh(alpha,b.width,b.height,placement,{threshold:0,padding:2,maxHull:48,interior:Math.max(4,Math.floor(Math.min(b.width,b.height)/5),Math.ceil(Math.max(b.width,b.height)/20))}):null
+  const traced=!p.legGuide&&flex.has(p.role)?traceMesh(alpha,b.width,b.height,placement,{threshold:0,padding:2,maxHull:48,interior:Math.max(4,Math.floor(Math.min(b.width,b.height)/5),Math.ceil(Math.max(b.width,b.height)/20))}):null
   if(traced&&coversAlpha(traced,alpha,b.width,b.height)){
    meshAudit.push({part:p.id,mode:'traced',alphaPixels})
    store.apply('addMesh',{slot,name:attachment,image,...traced,activate:true})
+  }else if(p.legGuide){
+   meshAudit.push({part:p.id,mode:'grid',alphaPixels})
+   store.apply('addMesh',{slot,name:attachment,image,...placement,cols:10,rows:16,activate:true})
   }else if(flex.has(p.role)){
    meshAudit.push({part:p.id,mode:'grid',reason:traced?'rig-mesh-alpha-loss':'rig-mesh-no-trace',alphaPixels})
    warnings.push(p.name+': 원본 픽셀 보존을 위해 격자 메쉬 사용')
@@ -147,8 +155,9 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
   const pivot=p.joint??p.pivot
   const x=pivot[0]*width-width/2,y=height/2-pivot[1]*height
   const centerX=p.box.x+p.box.width/2-width/2,centerY=height/2-p.box.y-p.box.height/2
-  const length=Math.max(1,Math.min(8192,Math.hypot(centerX-x,centerY-y)*1.8||Math.max(p.box.width,p.box.height)/2))
-  const rotation=hasEye(p.role)||p.role==='base'||p.role==='torso'||p.role==='chest'?0:
+  const guide=guides.get(p.id)
+  const length=guide?guide.upper:Math.max(1,Math.min(8192,Math.hypot(centerX-x,centerY-y)*1.8||Math.max(p.box.width,p.box.height)/2))
+  const rotation=guide?guide.upperAngle:hasEye(p.role)||p.role==='base'||p.role==='torso'||p.role==='chest'?0:
    (Math.hypot(centerX-x,centerY-y)>1?Math.atan2(centerY-y,centerX-x)*180/Math.PI:proposed?.rotation??0)
   const bone=partBone.get(p.id)!
   const parent=p.parentId===null?root:partBone.get(p.parentId)??root
@@ -159,6 +168,24 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
  }
  if(nativePlan.parts.some(p=>!slotToPart.has(p.slot)))throw Error('OpenBone AutoRig 결과가 파츠와 일치하지 않습니다')
  applyAutoRig(store,adjusted)
+ // Manual three-point guides produce real native joints on existing
+ // merged leg art. No new raster, no slot changes at setup. An independent
+ // foot keeps its setup world transform when attached to the knee chain.
+ for(const [i,p] of parts.entries()){
+  const g=guides.get(p.id);if(!g)continue
+  const v=by.get(p.id)!,slot=store.doc.skeleton.slots.find(s=>s.id===v.slot)!,main=slot.bone
+  const knee=legKneeId(i),ankle=legAnkleId(i)
+  store.apply('addBone',{id:knee,name:knee,parent:main,x:g.upper,y:0,rotation:g.lowerAngle-g.upperAngle,length:g.lower})
+  const foot=p.legGuide!.footPart?by.get(p.legGuide!.footPart):undefined
+  if(foot){
+   const footSlot=store.doc.skeleton.slots.find(s=>s.id===foot.slot)!,rest=adjusted.bones.find(b=>b.slot===foot.slot)!
+   store.apply('updateBone',{bone:footSlot.bone,parent:knee,x:g.lower,y:0,rotation:rest.rotation-g.lowerAngle})
+  }else{
+   store.apply('addBone',{id:ankle,name:ankle,parent:knee,x:g.lower,y:0,rotation:0,length:1})
+   warnings.push(p.name+': 발목 끝점은 검증된 가이드입니다. 독립 발 텍스처 회전은 없으므로 별도 발 연출은 제한됩니다.')
+  }
+  store.apply('autoWeights',{slot:slot.id,attachment:v.attachment,bones:[main,knee],maxInfluences:2})
+ }
  const roles:RigManifest['roles']=[]
  const flexible:{main:string;tip:string;rotation:number;tipRotation:number}[]=[]
  for(const p of parts){
@@ -167,7 +194,7 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
   const b=store.doc.skeleton.bones.find(b=>b.id===slot.bone)!
   roles.push({part:p.id,role:p.role,slot:slot.id,bone:b.id})
   const a=store.doc.skeleton.skins[0].attachments[slot.id][v.attachment]
-  if(a.type==='mesh'){
+  if(a.type==='mesh'&&!p.legGuide){
    const tip=(store.apply('addBone',{name:partBone.get(p.id)+'_tip',parent:b.id,x:b.length*.55,y:0,rotation:0,length:Math.max(1,b.length*.5)}) as {id:string}).id
    store.apply('autoWeights',{slot:slot.id,attachment:a.name,bones:[b.id,tip],maxInfluences:2})
    flexible.push({main:b.id,tip,rotation:b.rotation,tipRotation:0})

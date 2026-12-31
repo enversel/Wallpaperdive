@@ -6,6 +6,8 @@
  */
 import type {OpenBoneDocument} from '@openbone/core'
 import {OpenBoneInstance,seekAnimation,type Bone} from '@openbone/runtime'
+import {guideGeometry,legKneeId,legAnkleId} from './leg-guide.ts'
+import {isMergedLeg} from './decomposition.ts'
 import type {BoneRig} from './schema.ts'
 
 export type MotionSide = 'left'|'right'|'unknown'
@@ -54,7 +56,7 @@ export function deriveMotionConstraints(rig:BoneRig,d:OpenBoneDocument):MotionCo
  const bones:MotionBoneProfile[]=[],chains:LimbConstraint[]=[],warnings:string[]=[]
  const dBones=new Map(d.skeleton.bones.map(b=>[b.id,b])),images=new Map(d.images.map(i=>[i.id,i]))
  const parts=new Map(rig.plan?.parts.map(p=>[p.id,p])??[])
- const skin=d.skeleton.skins[0]
+ const skin=d.skeleton.skins[0],manual=new Map<string,ReturnType<typeof guideGeometry>>()
  for(const [i,p] of rig.parts.entries()){
   const slot=d.skeleton.slots.find(s=>s.id==='slot_part_'+i)
   const att=slot?skin?.attachments[slot.id]?.['part_'+i]:undefined
@@ -74,6 +76,20 @@ export function deriveMotionConstraints(rig:BoneRig,d:OpenBoneDocument):MotionCo
   if((plan&&plan.role!==p.role)||(ps!=='unknown'&&slotSide!=='unknown'&&ps!==slotSide)){
    if(limbRoles.has(p.role))warnings.push(p.name+': 계획과 슬롯 역할/좌우 불일치; 해부학 제약 미확정')
    continue
+  }
+  // User-approved merged leg guide creates two real native segments. Bind
+  // only the exact source slot and actual skinned knee; never infer from names.
+  if(plan?.legGuide&&isMergedLeg(p)&&side!=='unknown'){
+   const guide=plan.legGuide,knee=legKneeId(i),footIndex=guide.footPart?rig.parts.findIndex(v=>v.id===guide.footPart):-1
+   const end=guide.footPart?(footIndex>=0?d.skeleton.slots.find(v=>v.id==='slot_part_'+footIndex)?.bone:undefined):legAnkleId(i)
+   const weights=att.type==='mesh'?new Set(att.weights?.flatMap(ws=>ws.map(w=>w.bone))??[]):new Set<string>()
+   if(end&&dBones.get(knee)?.parent===slot.bone&&dBones.get(end)?.parent===knee&&weights.has(slot.bone)&&weights.has(knee)){
+    bones.push({bone:slot.bone,part:p.id,role:'thigh',side},{bone:knee,part:p.id+'_knee',role:'shin',side})
+    if(!guide.footPart)bones.push({bone:end,part:p.id+'_ankle',role:'foot',side})
+    manual.set(slot.bone,guideGeometry(guide,rig.width,rig.height))
+    continue
+   }
+   warnings.push(p.name+': 사용자 다리 가이드에 대응하는 실제 메쉬/뼈대를 검증하지 못했습니다.')
   }
   bones.push({bone:slot.bone,part:p.id,role:p.role,side})
  }
@@ -109,6 +125,8 @@ export function deriveMotionConstraints(rig:BoneRig,d:OpenBoneDocument):MotionCo
    if([u,m,e].some(b=>b.inherit!=='normal')||[u,m].some(b=>Math.abs(b.scaleX-b.scaleY)>1e-5||Math.abs(b.shearX)>1e-5||Math.abs(b.shearY)>1e-5)){
     warnings.push(upper.part+': 일반 상속·균일 배율 직계 체인이 아니므로 IK 미확정');continue
    }
+   const guide=manual.get(upper.bone)
+   if(guide&&[[u,guide.hip],[m,guide.knee],[e,guide.ankle]].some(([b,xy])=>{const v=b as Bone,p=xy as [number,number];return Math.hypot(v.worldX-p[0],v.worldY-p[1])>.5})){warnings.push(upper.part+': 실제 기본 관절 위치와 사용자 가이드가 일치하지 않아 IK 미확정');continue}
    const g=geometry(u,m,e)
    if(!Number.isFinite(g.angle)||Math.min(g.l1,g.l2)<Math.max(.25,Math.min(d.width,d.height)*.001)){warnings.push(upper.part+': 관절 간격이 너무 짧아 IK 미확정');continue}
    const kind=upper.role==='upper_arm'?'arm':'leg'

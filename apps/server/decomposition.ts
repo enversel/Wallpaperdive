@@ -18,6 +18,7 @@ import { atomic,bytes,check,inspect,load,local,Problem,read,store } from './stor
 import {predictSamMasks,predictSeeThrough,samEngineId,samAudit,type SamAudit} from './sam.ts'
 import {SEE_THROUGH_ID,scopedSeeRefinement,refineSeeOwnership} from '../../packages/see-through.ts'
 import type {RasterOwnership} from '../../packages/decomposition.ts'
+import {validateLegGuide} from '../../packages/leg-guide.ts'
 import type { AssemblyPlan } from '../../packages/assembly.ts'
 
 export const decompositionRequest = z.strictObject({
@@ -487,6 +488,8 @@ export function psdMetadataPlan(p:Project,job:string,candidate:unknown){
  const q=semanticPlan.parse(candidate)
  const before=new Map(d.plan.parts.map(x=>[x.id,x]))
  if(q.parts.length!==before.size||q.parts.some(v=>!before.has(v.id)||v.zOrder!==before.get(v.id)!.zOrder||JSON.stringify(v.points)!==JSON.stringify(before.get(v.id)!.points)||JSON.stringify(v.holes)!==JSON.stringify(before.get(v.id)!.holes)||JSON.stringify(v.samPoints)!==JSON.stringify(before.get(v.id)!.samPoints)||v.repairPoints||v.repairHoles||v.occludedBy))throw new Problem('PSD 픽셀 위치와 레이어 순서는 바꿀 수 없습니다.')
+ const guideParts=d.chunks.map(c=>({...c.raw,role:q.parts.find(p=>p.id===c.raw.id)!.role,side:q.parts.find(p=>p.id===c.raw.id)!.side}))
+ for(const part of q.parts.filter(p=>p.legGuide)){const actual=guideParts.find(x=>x.id===part.id)!;validateLegGuide(part.legGuide!,actual,guideParts,d.source.width,d.source.height)}
  return q
 }
 export function applyPsdMetadata(p:Project,input:unknown){

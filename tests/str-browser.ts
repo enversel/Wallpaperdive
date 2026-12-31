@@ -7,10 +7,14 @@ import {tmpdir} from 'node:os'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import sharp from 'sharp'
-import {readLayeredPsd} from '../apps/server/psd.ts'
-import {compositeParts} from '../packages/decomposition.ts'
+import {readLayeredPsd,writeLayeredPsd} from '../apps/server/psd.ts'
+import {compositeParts,semanticPlan,type DecomposedPart} from '../packages/decomposition.ts'
 import {wpdlSchema,layerMask,layerFromMask} from '../packages/ueco.ts'
 import {installCli} from './fakeCodex'
+import {createHash} from 'node:crypto'
+import {blank as blankProject,newLayer,project,type Asset} from '../packages/schema.ts'
+import {deriveMotionConstraints} from '../packages/motion-anatomy.ts'
+import {validateRigDocument} from '../packages/openbone-contract.ts'
 import {facialBrowserFixture} from './facial-browser-fixture.ts'
 const dir=mkdtempSync(join(tmpdir(),'STR fixture ')),port=process.env.WD_STR_TEST_PORT||'47889',origin='http://127.0.0.1:'+port
 const w=128,h=128,raw=new Uint8Array(w*h*4),expected=new Uint8Array(raw.length),front=new Uint8Array(raw.length),back=new Uint8Array(raw.length),depth=new Uint8Array(w*h).fill(128)
@@ -544,6 +548,66 @@ try{
  const fixed=await readIncomplete();assert.deepEqual(fixed.document.animations,baseIncomplete.document.animations);assert.deepEqual(fixed.document.skeleton.slots,baseIncomplete.document.skeleton.slots);assert.equal(fixed.assetIds.length,baseIncomplete.assetIds.length+1)
  assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,2)
  assert.deepEqual(errors,[])
- console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, early eye pixel check before rigging, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform.')
+ // Real imported PSD → optional pre-upscale leg-guide SVG → persisted
+ // plan → manual approval → native rig (no extra CLI required).
+ const gw=200,gh=200,gp=(x:number,y:number):[number,number]=>[x/gw,y/gh]
+ const defs=[['hips','bottomwear','hips','center',65,45,70,20,null],['leftleg','Left_legwear','leg','left',54,55,31,110,'hips'],['leftfoot','Left_footwear','foot','left',56,155,26,20,'leftleg'],['rightleg','Right_legwear','leg','right',115,55,31,115,'hips']] as const
+ const parts:DecomposedPart[]=defs.map(([id,name,role,side,x,y,width,height,parentId],zOrder)=>{
+  const rgba=new Uint8Array(width*height*4);for(let i=0;i<rgba.length;i+=4)rgba.set([60+zOrder*30,125,165,255],i)
+  return {id,name,role,side,parentId,zOrder,pivot:gp(x+width/2,y+height/2),box:{x,y,width,height},rgba,visibleMask:new Uint8Array(width*height).fill(255),repairMask:new Uint8Array(width*height),visiblePixels:width*height,repairPixels:0,repairFilledPixels:0,repairRequestedPixels:0}
+ })
+ const guidePlan=semanticPlan.parse({parts:parts.map(p=>({...p,rgba:undefined,visibleMask:undefined,repairMask:undefined,visiblePixels:undefined,repairPixels:undefined,repairFilledPixels:undefined,repairRequestedPixels:undefined,box:undefined,points:[gp(p.box.x,p.box.y),gp(p.box.x+p.box.width,p.box.y),gp(p.box.x+p.box.width,p.box.y+p.box.height),gp(p.box.x,p.box.y+p.box.height)]})).map(p=>Object.fromEntries(Object.entries(p).filter(([,v])=>v!==undefined)))})
+ const guideSource=await sharp(compositeParts(gw,gh,parts),{raw:{width:gw,height:gh,channels:4}}).png().toBuffer(),guideId=createHash('sha256').update(guideSource).digest('hex')+'.png'
+ const guideAsset:Asset={id:guideId,width:gw,height:gh,bytes:guideSource.length,name:'leg source.png',source:'synthetic guide test',alpha:true,transparent:true,category:'캐릭터'}
+ const base=blankProject('Leg guide fixture'),guideProject=project.parse({...base,assets:[guideAsset],layers:[newLayer(guideAsset)]}),guideBackup=join(dir,'legs.wallpaperdive'),guidePsd=join(dir,'legs.psd')
+ writeFileSync(guideBackup,JSON.stringify({project:guideProject,files:{[guideId]:guideSource.toString('base64')}}))
+ writeFileSync(guidePsd,writeLayeredPsd(gw,gh,guideId,guidePlan,parts))
+ await page.locator('header button.project').click()
+ await page.locator('input[type=file][accept=".wallpaperdive"]').setInputFiles(guideBackup)
+ await page.locator('header button.project').getByText('Leg guide fixture',{exact:true}).waitFor()
+ if(await page.locator('.modal').isVisible())await page.keyboard.press('Escape')
+ await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".psd"]').setInputFiles(guidePsd)
+ await dialog.getByRole('button',{name:'다리 관절 가이드 편집 (선택)',exact:true}).click()
+ const editor=dialog.getByRole('region',{name:'다리 관절 가이드 편집'})
+ const guideCanvas=editor.getByLabel('관절 가이드 캔버스')
+ const dragGuide=async(k:string,x:number,y:number)=>{
+  const el=editor.locator('circle[data-guide-point="'+k+'"]').first()
+  const from=await el.boundingBox();assert(from)
+  const dest=await guideCanvas.evaluate((e,[x,y])=>{const p=new DOMPoint(x,y).matrixTransform((e as SVGSVGElement).getScreenCTM()!);return {x:p.x,y:p.y}},[x,y])
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down();await page.mouse.move(dest.x,dest.y,{steps:5});await page.mouse.up()
+ }
+ await editor.getByLabel('다리 가이드 파츠').selectOption('leftleg')
+ await editor.getByRole('button',{name:'가이드 추가',exact:true}).click()
+ await dragGuide('hip',75,60);await dragGuide('knee',65,112);await dragGuide('ankle',72,160)
+ await editor.getByLabel('발목에 연결할 발 파츠').selectOption('leftfoot')
+ await editor.getByLabel('다리 가이드 파츠').selectOption('rightleg')
+ await editor.getByRole('button',{name:'가이드 추가',exact:true}).click()
+ // Drag the active right leg circle, not the background left guide.
+ const activePoint=async(k:string,x:number,y:number)=>{
+  const el=editor.getByRole('button',{name:'Right_legwear '+({hip:'고관절',knee:'무릎',ankle:'발목'} as any)[k]})
+  const from=await el.boundingBox();assert(from)
+  const dest=await guideCanvas.evaluate((e,[x,y])=>{const p=new DOMPoint(x,y).matrixTransform((e as SVGSVGElement).getScreenCTM()!);return {x:p.x,y:p.y}},[x,y])
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down();await page.mouse.move(dest.x,dest.y,{steps:5});await page.mouse.up()
+ }
+ await activePoint('hip',125,60);await activePoint('knee',135,112);await activePoint('ankle',128,160)
+ await editor.getByRole('button',{name:'다리 관절 가이드 저장'}).click();await editor.waitFor({state:'detached'})
+ const gd=page.waitForEvent('download');await dialog.getByRole('button',{name:'관절 가이드 포함 PSD 저장'}).click();const savedGuide=join(dir,'legs-with-guide.psd');await (await gd).saveAs(savedGuide)
+ const reopenedGuide=readLayeredPsd(readFileSync(savedGuide),gw,gh,guideId).plan
+ assert.equal(reopenedGuide.parts.filter(v=>v.legGuide).length,2)
+ assert.equal(reopenedGuide.parts.find(p=>p.id==='leftleg')!.legGuide!.footPart,'leftfoot')
+ await dialog.getByRole('button',{name:'업스케일링 없이 진행'}).click()
+ await dialog.getByRole('button',{name:'현재 수동 관절 계획 검수 (AI 없이)'}).click()
+ await dialog.getByRole('button',{name:'관절 계획 승인'}).click()
+ await dialog.getByRole('button',{name:'캐릭터 생성 · OpenBone 프리뷰'}).click()
+ await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).waitFor();await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click();await dialog.waitFor({state:'detached'})
+ const gid=(await call('list')).projects.find((p:any)=>p.title==='Leg guide fixture').id
+ let gr:any
+ for(let i=0;i<60;i++){gr=(await call('open',{id:gid})).project.layers.find((l:any)=>l.boneRig)?.boneRig;if(gr)break;await page.waitForTimeout(100)}
+ assert(gr,'manual leg-guide rig not saved')
+ const constraints=deriveMotionConstraints(gr,validateRigDocument(gr.document,gr.assetIds))
+ assert.equal(constraints.chains.filter(c=>c.kind==='leg').length,2,JSON.stringify(constraints))
+ console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, early eye pixel check before rigging, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform; manual leg guides on original composite, PSD roundtrip and two verified native leg chains.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
