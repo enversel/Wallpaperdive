@@ -85,6 +85,12 @@ export type RigClickRegion=z.infer<typeof rigClickRegion>
 export const clickImage = z.strictObject({assetId:hash,size:num(.03,.6),duration:num(.2,10),motion:z.enum(['float','pop','still']),anchor:z.enum(['pointer','center']),opacity:unit,count:z.int().min(1).max(16).optional(),rise:num(.05,1).optional(),sway:num(0,.25).optional()})
 export type ClickImage = z.infer<typeof clickImage>
 export function defaultClickImage(assetId:string):ClickImage{return {assetId,size:.075,duration:1.65,motion:'float',anchor:'pointer',opacity:1,count:6,rise:.28,sway:.075}}
+export const cameraTracking=z.strictObject({enabled:flag,x:num(0,.2),y:num(0,.2),smoothness:unit})
+export type CameraTracking=z.infer<typeof cameraTracking>
+export const gazeTracking=z.strictObject({enabled:flag,strength:unit,smoothness:unit})
+export type GazeTracking=z.infer<typeof gazeTracking>
+export const defaultCameraTracking=():CameraTracking=>({enabled:false,x:.04,y:.06,smoothness:.65})
+export const defaultGazeTracking=():GazeTracking=>({enabled:false,strength:.75,smoothness:.35})
 export const layer = z.strictObject({
   id: uid,
   name: z.string().max(80),
@@ -100,6 +106,7 @@ export const layer = z.strictObject({
   color,
   boneRig: boneRig.optional(),
   rigClickRegions:z.array(rigClickRegion).max(16).optional(),
+  gaze:gazeTracking.optional(),
   visible: flag,
   locked: flag,
   pose,
@@ -138,6 +145,7 @@ export const effects = z.strictObject({
   cx: unit,
   cy: unit,
   parallax: num(0, 0.1),
+  cameraTracking:cameraTracking.optional(),
   pulse: unit,
   audio: flag,
   strength: unit,

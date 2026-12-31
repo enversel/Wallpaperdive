@@ -7,6 +7,7 @@ import { WebGLRenderer } from '@openbone/render-webgl'
 import {RIG_MAX_IMAGES} from './rig-limits.ts'
 import { validateRigDocument } from './openbone-contract'
 import {clipTrigger,playableClips} from './rig-clips'
+import {createGazeController,hasNamedGazeParts,readGazeAlpha,type GazeTarget} from './cursor-gaze'
 export {validateRigDocument,OPENBONE_VERSION} from './openbone-contract'
 
 type PointerType='move'|'down'|'up'
@@ -29,6 +30,8 @@ export interface RigPlayer{
  advance(seconds:number):void
  draw():HTMLCanvasElement
  pointer(type:PointerType,x:number,y:number):void
+ gaze(target:GazeTarget|null,seconds:number):boolean
+ gazeStatus():{checked:boolean;eyes:number}
  setHover(value:boolean):void
  click():void
  playClip(animation:string):boolean
@@ -70,6 +73,21 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
  let queued:InputEvent[]=[]
  let instance=instantiateRig(doc,assetIds)
  let view:View={x:0,y:0,zoom:1}
+ let gazeTarget:GazeTarget|null=null,gazeSeconds=0,gazeAttempted=false
+ let gazeController:ReturnType<typeof createGazeController>|undefined
+ function renderSkeleton(){
+  const sk=instance.skeleton
+  if(!gazeController?.count)return sk
+  // Both native renderers consume drawList. This facade supplies only a
+  // render-time vertex/mask overlay; animations and pointer hit data remain
+  // the original native skeleton. No mutation or per-frame pose accumulation.
+  const allowed=Object.values(player.states).every(s=>s==='Idle'||s==='Hover')
+  const items=gazeController.decorate(sk.drawList(),gazeTarget,gazeSeconds,allowed)
+  gazeSeconds=0
+  const drawable=Object.create(sk) as typeof sk
+  drawable.drawList=()=>items
+  return drawable
+ }
  function documentElement(){const c=window.document.createElement('canvas');c.width=doc.width;c.height=doc.height;return c}
  function fallback(){
   gl?.dispose()
@@ -94,10 +112,11 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
  function draw(){
   if(!disposed&&dirty){
    dirty=false
+   const sk=renderSkeleton()
    if(gl){
-    try{gl.render(instance.skeleton,view,[0,0,0,0])}
-    catch{fallback();ctx!.render(instance.skeleton,{view,background:null});dirty=false}
-   }else ctx!.render(instance.skeleton,{view,background:null})
+    try{gl.render(sk,view,[0,0,0,0])}
+    catch{fallback();ctx!.render(sk,{view,background:null});dirty=false}
+   }else ctx!.render(sk,{view,background:null})
   }
   return canvas
  }
@@ -138,6 +157,20 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
    if(move){queued.push(move);move=null}
    if(queued.length<32)queued.push(event)
   },
+  gaze(target,seconds){
+   if(disposed)return false
+   if(target&&!gazeAttempted){
+    gazeAttempted=true
+    if(hasNamedGazeParts(doc))try{gazeController=createGazeController(doc,id=>{const img=images.get(id);return img&&readGazeAlpha(img)})}catch{/* unsupported eye textures stay untouched */}
+   }
+   if(!gazeController?.count)return false
+   const changed=target?.x!==gazeTarget?.x||target?.y!==gazeTarget?.y||target?.config.strength!==gazeTarget?.config.strength||target?.config.smoothness!==gazeTarget?.config.smoothness
+   gazeTarget=target;gazeSeconds=Math.max(0,Math.min(.25,Number.isFinite(seconds)?seconds:0))
+   const tracking=changed||gazeController.moving
+   if(tracking)dirty=true
+   return tracking
+  },
+  gazeStatus(){return {checked:gazeAttempted,eyes:gazeController?.count??0}},
   setHover(value){if(!disposed&&!paused)instance.stateMachine?.setBool('hovered',value)},
   click(){
    if(disposed||paused||elapsed-lastClick<.4||Object.values(player.states).some(s=>s!=='Idle'&&s!=='Hover'))return
@@ -170,7 +203,7 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
   resume(){if(!disposed)paused=false},
   reset(){
    if(disposed)return
-   instance.dispose();instance=instantiateRig(doc,assetIds);elapsed=0;lastClick=-Infinity;acceptedDown=false;queued=[];move=null;dirty=true
+   gazeController?.reset();gazeTarget=null;gazeSeconds=0;instance.dispose();instance=instantiateRig(doc,assetIds);elapsed=0;lastClick=-Infinity;acceptedDown=false;queued=[];move=null;dirty=true
   },
   seek(seconds){
    if(disposed||!Number.isFinite(seconds)||seconds<0)return
@@ -183,7 +216,7 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
   },
   dispose(){
    if(disposed)return
-   disposed=true;queued=[];move=null
+   disposed=true;queued=[];move=null;gazeController=undefined;gazeTarget=null
    canvas.removeEventListener('webglcontextlost',lose)
    gl?.dispose();gl=undefined;ctx=undefined;instance.dispose();images.clear()
    canvas.width=canvas.height=1

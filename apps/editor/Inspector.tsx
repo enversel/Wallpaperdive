@@ -2,7 +2,7 @@ import { Parts } from './Parts'
 import { DiveButton, BoneControls, RigMotions, RigClickRegions } from './Dive'
 import { Cutout } from './Cutout'
 import { Simulate } from './Simulate'
-import { useState, useRef } from 'react'
+import { useState, useRef,useEffect } from 'react'
 import {
   SlidersHorizontal,
   RotateCcw,
@@ -20,7 +20,7 @@ import {
   WandSparkles,
 } from 'lucide-react'
 import {
-  categories, project, defaultClickImage,
+  categories, project, defaultClickImage,defaultCameraTracking,defaultGazeTracking,
   type Asset, type ClickImage,
   type Category,
   newLayer,
@@ -163,6 +163,34 @@ function ClickImageControl({l,s}:{l:Layer;s:Studio}){
   <p>등록하면 좌클릭으로 이미지가 표시됩니다. 평상시에는 숨겨지며 OpenBone 클릭 모션과 함께 실행할 수 있습니다. 에셋 등록만 하고 장면 레이어는 추가하지 않습니다.</p>
  </>
 }
+function PointerTracking({s,l}:{s:Studio;l?:Layer}){
+ const c=s.p.effects.cameraTracking??defaultCameraTracking(),g=l?.gaze??defaultGazeTracking()
+ const [status,setStatus]=useState<{checked:boolean;eyes:number}>()
+ useEffect(()=>{setStatus(undefined);if(!g.enabled||!l?.boneRig?.enabled)return;const timer=window.setInterval(()=>setStatus(s.renderer.current?.gazeStatus(l.id)),500);return()=>window.clearInterval(timer)},[g.enabled,l?.id,l?.boneRig,s.renderer])
+
+ const camera=(patch:Partial<typeof c>)=>s.update({effects:{...s.data.current.effects,cameraTracking:{...(s.data.current.effects.cameraTracking??defaultCameraTracking()),...patch}}},'camera-'+Object.keys(patch)[0])
+ const gaze=(patch:Partial<typeof g>)=>{if(l&&!l.locked&&l.boneRig){const latest=s.data.current.layers.find(x=>x.id===l.id);if(latest)s.edit({gaze:{...(latest.gaze??defaultGazeTracking()),...patch}},l.id,'gaze-'+l.id+'-'+Object.keys(patch)[0])}}
+ return <section aria-label="마우스 추적">
+  <h3><MousePointerClick/>마우스 추적</h3>
+  <Check text="카메라 추적" value={c.enabled} set={enabled=>camera({enabled})}/>
+  {c.enabled&&<>
+   <Field label="좌우 이동 범위" min={0} max={20} n={c.x*100} suffix="%" slider step={.5} set={n=>camera({x:n/100})}/>
+   <Field label="상하 이동 범위" min={0} max={20} n={c.y*100} suffix="%" slider step={.5} set={n=>camera({y:n/100})}/>
+   <Field label="카메라 부드러움" n={c.smoothness*100} suffix="%" slider set={n=>camera({smoothness:n/100})}/>
+   <p>장면 전체를 같은 비율로 확대해 빈 가장자리를 방지합니다. 시계는 고정됩니다. 마우스가 벗어나면 중앙으로 복귀합니다.</p>
+  </>}
+  <h4>커서 시선 눈동자 추적</h4>
+  {l?.boneRig?.enabled&&!l.locked?<>
+   <Check text="커서 시선 눈동자 추적" value={g.enabled} set={enabled=>gaze({enabled})}/>
+   {g.enabled&&<>
+    <Field label="시선 이동 강도" n={g.strength*100} slider suffix="%" set={n=>gaze({strength:n/100})}/>
+    <Field label="시선 부드러움" n={g.smoothness*100} slider suffix="%" set={n=>gaze({smoothness:n/100})}/>
+    {status?.checked?<p className={status.eyes?undefined:"warn"}>{status.eyes?"확인된 눈 "+status.eyes+"개 · 추적 가능":"추적 가능한 독립 홍채·흰자 조합을 찾지 못했습니다."}</p>:<p>캔버스 위로 커서를 움직여 눈 파츠를 확인하세요.</p>}
+   </>}
+   <p>검증 가능한 독립 홍채·흰자만 움직이며 눈꺼풀, 기존 깜빡임과 Reaction은 유지합니다. 병합된 눈은 개별 분절이 필요할 수 있습니다.</p>
+  </>:<p>편집 가능한 OpenBone 캐릭터 레이어를 선택하세요.</p>}
+ </section>
+}
 function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
   const { p, edit, tab } = s
   const a = p.assets.find((a) => a.id === l.assetId)
@@ -247,7 +275,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
         )}
         <ClickImageControl l={l} s={s}/>
         <Field
-          label="포인터 추적"
+          label="레이어 포인터 추적"
           n={l.follow * 100}
           max={30}
           slider
@@ -816,6 +844,7 @@ function Export({ s }: { s: Studio }) {
 }
 export function Inspector({ s }: { s: Studio }) {
   const l = s.layer
+  if(s.tab===3)return <><PointerTracking s={s} l={l}/>{l?(l.locked?<button onClick={()=>s.edit({locked:false})}><Lock/>잠금 해제</button>:<LayerEditor key={l.id} l={l} s={s}/>):null}</>
   return s.tab === 5 ? (
     <Export s={s} />
   ) : s.tab === 4 ? (

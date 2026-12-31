@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { fixture } from './openbone-fixture'
+import {facialBrowserFixture} from './facial-browser-fixture'
 import { exportRigHtml } from '../apps/server/openbone'
 import type { RigPlayer } from '../packages/openbone-runtime'
 import {createRigClip,clipTrigger} from '../packages/rig-clips'
@@ -38,6 +39,21 @@ try{
  }]} as unknown as Project
  await writeFile(join(dir,'host.html'),`<!doctype html><style>body{margin:0}canvas{display:block}</style><canvas></canvas><script src="./runtime.js"></script><script>
  window.scene=${JSON.stringify(scene)};window.rigTextures=${JSON.stringify(Object.fromEntries([...pngs].map(([id,png])=>[id,'data:image/png;base64,'+png.toString('base64')])))};window.effectDraws=0;const originalDraw=CanvasRenderingContext2D.prototype.drawImage;CanvasRenderingContext2D.prototype.drawImage=function(...args){if(this.canvas===document.querySelector('canvas')&&args[0] instanceof HTMLImageElement&&args[0].src===window.rigTextures[${JSON.stringify(effectId)}])window.effectDraws++;return originalDraw.apply(this,args)};window.startHost()
+ </script>`)
+
+ // Actual offline host with both features on. One known merged eye pair,
+ // alpha masks and live OpenBone geometry, not a mocked player.
+ const face=await facialBrowserFixture(),faceLayer=face.project.layers[0],fr=faceLayer.boneRig!
+ const wave=createRigClip(fr.document,fr.assetIds,'Tracked click',.7,'wd_action_tracked')
+ fr.document=wave.document as unknown as Record<string,unknown>
+ faceLayer.pose={...faceLayer.pose,x:.55,y:.55,scale:.55}
+ faceLayer.gaze={enabled:true,strength:1,smoothness:0}
+ faceLayer.rigClickRegions=[{id:crypto.randomUUID(),name:'Tracked',animation:wave.id,area:'rect',hx:.75,hy:.5,hw:.14,hh:.22,cooldown:.1}]
+ face.project.fit='contain';face.project.effects={...face.project.effects,weather:'off',clock:false,cameraTracking:{enabled:true,x:.16,y:.12,smoothness:0}}
+ face.project.layers.unshift({...newLayer(),color:'#123456',locked:true})
+ await writeFile(join(dir,'gaze-host.html'),`<!doctype html><style>body{margin:0}canvas{display:block}</style><canvas></canvas><script src="./runtime.js"></script><script>
+ window.scene=${JSON.stringify(face.project)};window.rigTextures=${JSON.stringify(Object.fromEntries(Object.entries(face.files).map(([id,b64])=>[id,'data:image/png;base64,'+b64])))};const draw=CanvasRenderingContext2D.prototype.drawImage;
+ CanvasRenderingContext2D.prototype.drawImage=function(...args){if(this.canvas===document.querySelector('canvas')&&window.rig&&args[0]===window.rig.canvas){const m=this.getTransform();window.lastRigDraw={x:m.e,y:m.f,w:args[3]*m.a,h:args[4]*m.d};}return draw.apply(this,args)};window.startHost()
  </script>`)
 
  for(const disabled of [false,true]){
@@ -134,6 +150,35 @@ try{
    console.log('Ultrawide 16:9 composition: live rig relative scale, stretch geometry, letterbox clipping passed')
 
 
+   // Both render backends must move only the iris in the native artboard.
+   await page.setViewportSize({width:800,height:400})
+   await page.goto(pathToFileURL(join(dir,'gaze-host.html')).href)
+   await page.waitForFunction(()=>window.rig?.ready&&(window as any).lastRigDraw)
+   const irisCentroid=()=>page.evaluate(()=>{
+    const r=window.rig,c=document.createElement('canvas');c.width=r.canvas.width;c.height=r.canvas.height
+    const ctx=c.getContext('2d')!;ctx.drawImage(r.draw(),0,0);const data=ctx.getImageData(0,0,c.width,c.height).data;let sum=0,n=0
+    for(let i=0;i<data.length/4;i++)if(data[i*4]<145&&data[i*4+1]<135&&data[i*4+2]>105&&data[i*4+2]>data[i*4]+18&&data[i*4+3]>150){sum+=i%c.width;n++}
+    return n?sum/n/c.width:0
+   })
+   const baseIris=await irisCentroid(),baseDraw=await page.evaluate(()=>(window as any).lastRigDraw)
+   assert(baseIris>.3&&baseIris<.7)
+   await page.mouse.move(790,130);await page.waitForFunction(()=>window.rig.gazeStatus().eyes===2)
+   await page.waitForTimeout(160)
+   const gazeIris=await irisCentroid(),movedDraw=await page.evaluate(()=>(window as any).lastRigDraw)
+   assert.ok(gazeIris>baseIris+.004,'native iris follows right cursor '+JSON.stringify({baseIris,gazeIris}))
+   assert.ok(movedDraw.x<baseDraw.x-50&&Math.abs(movedDraw.w-baseDraw.w)<.01,'camera pans without different per-layer scales')
+   const outsideBar=await page.evaluate(()=>Array.from(document.querySelector('canvas')!.getContext('2d')!.getImageData(3,200,1,1).data))
+   assert.deepEqual(outsideBar,[...face.project.background.slice(1).match(/../g)!.map(v=>parseInt(v,16)),255])
+   // Dispatch a click at the actual last displayed camera-transformed region.
+   await page.evaluate(({x,y,w,h})=>window.dispatchEvent(new MouseEvent('click',{clientX:x+w*.75,clientY:y+h*.5,button:0})),movedDraw)
+   await page.waitForFunction(name=>Object.values(window.rig.states)[0]===name,clipTrigger(wave.id))
+   await page.waitForFunction(()=>['Idle','Hover'].includes(Object.values(window.rig.states)[0]??''))
+   await page.evaluate(()=>document.documentElement.dispatchEvent(new MouseEvent('mouseleave')))
+   await page.waitForTimeout(160)
+   const neutral=await irisCentroid(),centerDraw=await page.evaluate(()=>(window as any).lastRigDraw)
+   assert.ok(Math.abs(neutral-baseIris)<.007,'iris recenters');assert.ok(Math.abs(centerDraw.x-baseDraw.x)<.01,'camera recenters')
+   assert.deepEqual(external,[]);assert.deepEqual(errors,[])
+   console.log('Offline camera + native eye gaze, inverse click and neutral return passed',initial.backend)
    if(!disabled){
     await page.goto(pathToFileURL(join(dir,'standalone.html')).href)
     const canvas=page.locator('canvas').first()

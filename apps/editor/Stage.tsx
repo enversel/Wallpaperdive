@@ -191,7 +191,7 @@ export function Stage({ s }: { s: Studio }) {
         ref={box}
         onMouseDown={down}
         onMouseUp={() => (drag.current = null)}
-        onMouseLeave={() => (drag.current = null)}
+        onMouseLeave={() => {drag.current=null;renderer.current?.pointerLeave()}}
         onMouseMove={(e) => {
           drag.current?.(e)
           if (!edit) renderer.current?.pointer(...point(e))

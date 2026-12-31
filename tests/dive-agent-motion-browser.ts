@@ -106,6 +106,28 @@ try{
   const id=(await call('list')).projects.find((p:any)=>p.title==='STR facial fixture').id
   const read=async()=>{const p=(await call('open',{id})).project;return p.layers.find((l:any)=>l.boneRig)}
   const original=await read(),rig=original.boneRig,d=validateRigDocument(rig.document,rig.assetIds),clip=d.animations.find(a=>a.name==='Idle')!
+  // Interaction tracking UI, actual renderer gaze readiness, persisted settings.
+  await page.getByRole('button',{name:'상호작용',exact:true}).first().click()
+  const tracking=page.getByRole('region',{name:'마우스 추적'})
+  await tracking.getByRole('checkbox',{name:'카메라 추적',exact:true}).check()
+  await tracking.getByRole('spinbutton',{name:'좌우 이동 범위'}).fill('8')
+  await tracking.getByRole('spinbutton',{name:'상하 이동 범위'}).fill('6')
+  await tracking.getByRole('spinbutton',{name:'카메라 부드러움'}).fill('15')
+  await tracking.getByRole('checkbox',{name:'커서 시선 눈동자 추적'}).check()
+  await page.locator('canvas[data-agent-scene]').hover({position:{x:100,y:100}})
+  await tracking.getByText('확인된 눈 2개 · 추적 가능').waitFor()
+  let tracked:any
+  for(let i=0;i<60;i++){tracked=(await call('open',{id})).project;if(tracked.effects.cameraTracking?.x===.08&&tracked.layers.find((l:any)=>l.boneRig)?.gaze?.enabled)break;await page.waitForTimeout(100)}
+  assert.deepEqual(tracked.effects.cameraTracking,{enabled:true,x:.08,y:.06,smoothness:.15})
+  assert.deepEqual(tracked.layers.find((l:any)=>l.boneRig).boneRig.document,rig.document)
+  const exported=await call('export',tracked),sceneText=readFileSync(join(exported.dir,'scene.js'),'utf8')
+  const exportedScene=JSON.parse(sceneText.slice('window.scene='.length,-1))
+  assert.deepEqual(exportedScene.effects.cameraTracking,tracked.effects.cameraTracking)
+  assert.deepEqual(exportedScene.layers.find((l:any)=>l.boneRig).gaze,tracked.layers.find((l:any)=>l.boneRig).gaze)
+
+  await tracking.getByRole('checkbox',{name:'카메라 추적',exact:true}).uncheck()
+  await tracking.getByRole('checkbox',{name:'커서 시선 눈동자 추적'}).uncheck()
+  await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
   const next=structuredClone(d),edited=next.animations.find(a=>a.id===clip.id)!
   // A known-valid native motion response, no simulated eye/puppet runtime.
   const bone=next.skeleton.bones.find(b=>b.parent!==null)!

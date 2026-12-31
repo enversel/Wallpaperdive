@@ -90,7 +90,9 @@ export function bootWallpaper() {
   window.addEventListener('resize', resize)
   resize()
   function inSettings(e:MouseEvent){return e.target instanceof Element&&!!e.target.closest('#wd-settings')}
-  window.addEventListener('mousemove', (e) => {if(!inSettings(e))player.pointer(e.clientX, e.clientY)})
+  window.addEventListener('mousemove', (e) => {if(!inSettings(e))player.pointer(e.clientX, e.clientY);else player.pointerLeave()})
+  window.addEventListener('blur',player.pointerLeave)
+  document.documentElement.addEventListener('mouseleave',player.pointerLeave)
   window.addEventListener('click', (e) => {
     if (!e.button&&!inSettings(e)) player.pointer(e.clientX, e.clientY, true)
   })
