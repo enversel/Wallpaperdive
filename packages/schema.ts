@@ -171,9 +171,10 @@ export const project = z
           'wd_opacity',
           'wd_clock_style', 'wd_clock_color', 'wd_clock_size', 'wd_clock_format', 'wd_clock_x', 'wd_clock_y',
           'wd_subject_scale', 'wd_subject_x', 'wd_subject_y', 'wd_subject_rotation', 'wd_reactions', 'wd_motion_speed',
+          'wd_fit', 'wd_scene_scale',
         ]),
       )
-      .max(21),
+      .max(23),
   })
   .superRefine((p, c) => {
     const error = (message: string) => c.addIssue({ code: 'custom', message })
@@ -292,7 +293,7 @@ export function blank(title: string): Project {
       strength: 0.75,
       caption: '',
     },
-    properties: ['wd_clock', 'wd_color', 'wd_weather', 'wd_amount','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_speed','wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_reactions','wd_motion_speed'],
+    properties: ['wd_clock', 'wd_color', 'wd_weather', 'wd_amount','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_speed','wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_reactions','wd_motion_speed','wd_fit','wd_scene_scale'],
   }
 }
 export const proposal = z

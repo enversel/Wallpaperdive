@@ -37,6 +37,7 @@ export function createWallpaperPanel(p:Project,apply:(values:Values)=>void,reset
   const title=document.createElement('h2');title.textContent='배경화면 설정';panel.append(title)
   const controls=new Map<PropertyKey,{input:HTMLInputElement|HTMLSelectElement;output?:HTMLOutputElement}>()
   const groups:[string,PropertyKey[]][]=[
+    ['화면 맞춤',['wd_fit','wd_scene_scale']],
     ['캐릭터·레이어',['wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_opacity','wd_motion_speed','wd_reactions']],
     ['시계·문구',['wd_clock','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_caption']],
     ['화면 효과',['wd_weather','wd_color','wd_amount','wd_speed']],
@@ -75,7 +76,7 @@ export function createWallpaperPanel(p:Project,apply:(values:Values)=>void,reset
       panel.append(label)
     }
   }
-  const note=document.createElement('p');note.textContent='주 대상: 가장 앞쪽 리깅 캐릭터 (없으면 맨 앞 일반 레이어). Wallpaper Engine 앱의 설정 변경이 우선합니다. 파일·폴더 선택은 앱에서만 지원합니다.';panel.append(note)
+  const note=document.createElement('p');note.textContent='크기 비율: 화면 중앙 기준 전체 레이어를 확대·축소합니다. 시계·파티클의 화면 위치는 유지됩니다. 주 대상: 가장 앞쪽 리깅 캐릭터 (없으면 맨 앞 일반 레이어). Wallpaper Engine 앱의 설정 변경이 우선합니다. 파일·폴더 선택은 앱에서만 지원합니다.';panel.append(note)
   const restore=document.createElement('button');restore.type='button';restore.textContent='설정 초기화';restore.addEventListener('click',reset)
   const close=document.createElement('button');close.type='button';close.textContent='닫기';close.style.marginLeft='8px';close.addEventListener('click',()=>open(false))
   panel.append(restore,close);root.append(toggle,panel);document.body.append(root)

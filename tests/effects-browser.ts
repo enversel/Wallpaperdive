@@ -80,6 +80,7 @@ try{
   const weResult=JSON.parse(readFileSync((await weDownload.path())!,'utf8'))
   assert.equal(weResult.workshopid,weOriginal.workshopid);assert.equal(weResult.preview,weOriginal.preview)
   assert.deepEqual(weResult.general.properties.schemecolor,weOriginal.general.properties.schemecolor)
+  assert.equal(weResult.general.properties.wd_fit.value,'cover');assert.equal(weResult.general.properties.wd_scene_scale.value,100)
   assert.equal(weResult.general.properties.wd_clock_style.value,'roman');assert.equal(weResult.general.properties.wd_subject_scale.value,100)
   assert.equal(weResult.general.localization['en-us'].user_wd_clock_style_roman,'Roman analog')
   assert(!existsSync(join(exported,'project.json')))
@@ -112,6 +113,37 @@ try{
   const panel=wp.locator('#wd-settings-panel')
   const gear=wp.getByRole('button',{name:'배경화면 설정',exact:true})
   await gear.click();assert(await panel.isVisible())
+  // Real ultrawide layout: 16:9 composition in a 2560×1080 viewport.
+  await wp.setViewportSize({width:2560,height:1080})
+  const sampleEdges=async()=>{
+    const {data,info}=await sharp(await wp.screenshot()).removeAlpha().raw().toBuffer({resolveWithObject:true})
+    const pixel=(x:number,y:number)=>Array.from(data.subarray((y*info.width+x)*info.channels,(y*info.width+x)*info.channels+3))
+    return {left:pixel(20,540),center:pixel(1280,540),top:pixel(1280,10)}
+  }
+  const equalPixel=(a:number[],b:number[])=>a.every((v,i)=>v===b[i])
+  async function waitEdges(predicate:(v:Awaited<ReturnType<typeof sampleEdges>>)=>boolean){
+    for(let i=0;i<12;i++){
+      await wp.waitForTimeout(80)
+      const frame=await sampleEdges()
+      if(predicate(frame))return frame
+    }
+    throw Error('Timed out waiting for ultrawide composition geometry')
+  }
+  await waitEdges(v=>equalPixel(v.left,v.center)&&equalPixel(v.top,v.center)&&v.center[0]>40)
+  await panel.getByLabel('화면 채우는 방식').selectOption('contain')
+  await waitEdges(v=>!equalPixel(v.left,v.center)&&equalPixel(v.top,v.center))
+  // The exposed side region cannot activate the image effect.
+  const outsideFrames=await wp.evaluate(()=>(window as any).particleFrames.length)
+  await wp.mouse.click(20,540);await wp.waitForTimeout(250)
+  assert.equal(await wp.evaluate(()=>(window as any).particleFrames.length),outsideFrames)
+  await panel.getByLabel('크기 비율 (%)').fill('75')
+  await waitEdges(v=>equalPixel(v.left,v.top)&&!equalPixel(v.top,v.center))
+  await wp.evaluate(()=>window.wallpaperPropertyListener.applyUserProperties({wd_fit:{value:'stretch'},wd_scene_scale:{value:100}}))
+  assert.equal(await panel.getByLabel('화면 채우는 방식').inputValue(),'stretch')
+  assert.equal(await panel.getByLabel('크기 비율 (%)').inputValue(),'100')
+  await waitEdges(v=>equalPixel(v.left,v.center)&&equalPixel(v.top,v.center)&&v.center[0]>40)
+  await panel.getByLabel('화면 채우는 방식').selectOption('cover')
+  await wp.setViewportSize({width:800,height:450})
   await panel.getByLabel('주 대상 크기 (%)').fill('50')
   // A previous local image draw taints a file:// canvas on Chromium. Read
   // rendered screenshot pixels instead of getImageData after that draw.
@@ -138,9 +170,11 @@ try{
   assert.equal(await wp.evaluate(()=>(window as any).particleFrames.length),particleCount)
   await wp.reload();await gear.click()
   assert.equal(await panel.getByLabel('주 대상 크기 (%)').inputValue(),'60')
+  assert.equal(await panel.getByLabel('화면 채우는 방식').inputValue(),'cover')
   assert.equal(await panel.getByLabel('클릭·호버 반응').isChecked(),false)
   await panel.getByRole('button',{name:'설정 초기화'}).click()
   assert.equal(await panel.getByLabel('주 대상 크기 (%)').inputValue(),'75')
+  assert.equal(await panel.getByLabel('화면 채우는 방식').inputValue(),'stretch')
   assert.equal(await panel.getByLabel('클릭·호버 반응').isChecked(),true)
   await offline.close()
   // Disable the overlay at authoring time and verify the separate export.
@@ -154,6 +188,6 @@ try{
   await page.getByRole('button',{name:'heart-test.png 에셋 삭제'}).click()
   await page.getByRole('button',{name:'heart-test.png 에셋 삭제'}).waitFor({state:'detached'})
   assert.deepEqual(errors,[])
-  console.log('Click Image, clock, native property patch, persistent panel browser: library-only upload, asset protection, editor preview, save/reload, custom color and roman style, offline export, left-only click, six independent rising particles, fade.')
+  console.log('Click Image, clock, native property patch, persistent panel browser: library-only upload, asset protection, editor preview, save/reload, custom color and roman style, offline export, left-only click, six independent rising particles, fade, 2560x1080 cover/contain/stretch and scene zoom with matching hit bounds.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

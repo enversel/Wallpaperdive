@@ -22,7 +22,7 @@ export function bootWallpaper() {
   const scene = window.scene
   const canvas = document.querySelector('canvas')!
   const player = render(canvas, scene, (id) => window.rigTextures?.[id] || './' + id)
-  const authored={...scene.effects}
+  const authored={...scene.effects},authoredFit=scene.fit
   let folderRequest = 0
   // WE cannot write its own native property controls from JS. Retain panel-only
   // changes locally until the corresponding native value actually changes.
@@ -43,6 +43,7 @@ export function bootWallpaper() {
   function refresh(){
     const values={...native,...local},view=defaultView()
     scene.effects={...authored}
+    scene.fit=authoredFit
     player.opacity(1)
     merge(scene,values,()=>{},player.opacity,view)
     player.view(view)

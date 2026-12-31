@@ -19,9 +19,9 @@ export function inspectProperties(p: Project, source: unknown): PropertyCandidat
       reason = type !== definition.type ? '속성 유형 불일치' : ''
       if (!reason) {
         const v = prop.value
-        if(key.startsWith('wd_subject_')||key==='wd_reactions'||key==='wd_motion_speed'){
+        if(key.startsWith('wd_subject_')||key==='wd_reactions'||key==='wd_motion_speed'||key==='wd_scene_scale'){
           if(v!==definition.value)reason='런타임 전용 속성 · 기본값만 가져올 수 있습니다'
-        }else if(key.startsWith('wd_clock_')){
+        }else if(key.startsWith('wd_clock_')||key==='wd_fit'){
           const normalized=normalizedValue(p,key as Key,v)
           if(normalized===undefined||(typeof v==='number'&&normalized!==v))reason='잘못된 기본값 또는 범위 불일치'
         }
@@ -53,7 +53,7 @@ export function applyImportedProperties(p: Project, source: unknown, selected: s
   }
   const copy = { ...p, properties: [...properties], effects: { ...p.effects } }
   merge(copy, values, () => {})
-  return { properties: copy.properties, effects: copy.effects }
+  return { properties: copy.properties, effects: copy.effects, fit:copy.fit }
 }
 
 export type AtlasPage = { name: string; regions: string[] }

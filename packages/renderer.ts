@@ -365,17 +365,20 @@ export function render(
       // Parts keep the full original canvas. Their pose is relative to the base;
       // rotating at a pivot must leave the neutral composition unchanged.
       const world = parent ? parentPose : pose
+      // Scale the whole composition around the viewport centre, not just the
+      // selected subject. Bounds below also drive all click-region hit tests.
+      const sceneScale=view.sceneScale/100
       const size =
-        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * world.scale
-      const bw = p.fit === 'stretch' ? w * world.scale : sw * size
-      const bh = (p.fit === 'stretch' ? h * world.scale : sh * size) * parentY
+        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * world.scale * sceneScale
+      const bw = p.fit === 'stretch' ? w * world.scale * sceneScale : sw * size
+      const bh = (p.fit === 'stretch' ? h * world.scale * sceneScale : sh * size) * parentY
       const width = bw * (parent ? pose.scale : 1),
         height = bh * sy * (parent ? pose.scale : 1)
       const root = parent ?? l
       const follow =
         root.follow + (f.parallax * ((parent ? p.layers.indexOf(parent) : i) + 1)) / p.layers.length
-      let x = w / 2 + design.w * (world.x - 0.5 + mx * follow),
-        y = h / 2 + design.h * (world.y - 0.5 + my * follow)
+      let x = w / 2 + design.w * sceneScale * (world.x - 0.5 + mx * follow),
+        y = h / 2 + design.h * sceneScale * (world.y - 0.5 + my * follow)
       const rootAngle = (world.rotation * tau) / 360
       const angle = rootAngle + (parent ? (pose.rotation * tau) / 360 : 0)
       if (parent && l.rig) {
@@ -388,13 +391,13 @@ export function render(
           dy * Math.sin(rootAngle) +
           ux * Math.cos(angle) -
           uy * Math.sin(angle) +
-          design.w * (pose.x - 0.5 + mx * l.follow)
+          design.w * sceneScale * (pose.x - 0.5 + mx * l.follow)
         y +=
           dy * Math.cos(rootAngle) +
           dx * Math.sin(rootAngle) +
           uy * Math.cos(angle) +
           ux * Math.sin(angle) +
-          design.h * (pose.y - 0.5 + my * l.follow)
+          design.h * sceneScale * (pose.y - 0.5 + my * l.follow)
         pose.opacity *= world.opacity
       }
       let g = bounds.get(l.id)

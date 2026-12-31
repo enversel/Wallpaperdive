@@ -29,3 +29,14 @@ test('Spine atlas summary recognizes pages and regions but never resolves file p
   const pages = inspectAtlas('first.png\nsize: 2048,2048\nfilter: Linear,Linear\nhead\n  bounds: 0,0,20,20\narm\n  rotate: 90\n\nsecond.png\nsize: 1024,1024\nbody\n  xy: 0,0\n  size: 40,40')
   assert.deepEqual(pages, [{name:'first.png',regions:['head','arm']},{name:'second.png',regions:['body']}])
 })
+
+test('screen fit imports valid editor defaults and refuses unsupported fit and global zoom values',()=>{
+  const p=blank('ultrawide')
+  const source={general:{properties:{wd_fit:{type:'combo',value:'contain'},wd_scene_scale:{type:'slider',value:75}}}}
+  const list=inspectProperties(p,source)
+  assert.equal(list[0].compatible,true)
+  assert.equal(list[1].compatible,false)
+  assert.equal(applyImportedProperties(p,source,['wd_fit']).fit,'contain')
+  assert.equal(p.fit,'cover')
+  assert.equal(inspectProperties(p,{general:{properties:{wd_fit:{type:'combo',value:'invalid'}}}})[0].compatible,false)
+})

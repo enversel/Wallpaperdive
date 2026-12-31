@@ -1,14 +1,16 @@
 import type { Project, Effects } from './schema'
 import { clockStyles, clockFormats, clockStyleLabels, clockFormatLabels, type ClockStyle, type ClockFormat } from './clock'
 export type PropertyKey = Project['properties'][number]
-export type ViewSettings = {scale:number;x:number;y:number;rotation:number;reactions:boolean;motionSpeed:number}
-export const defaultView = ():ViewSettings => ({scale:100,x:0,y:0,rotation:0,reactions:true,motionSpeed:100})
-export const recommendedProperties:PropertyKey[] = ['wd_clock','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_color','wd_weather','wd_amount','wd_speed','wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_reactions','wd_motion_speed']
+export type ViewSettings = {scale:number;x:number;y:number;rotation:number;reactions:boolean;motionSpeed:number;sceneScale:number}
+export const defaultView = ():ViewSettings => ({scale:100,x:0,y:0,rotation:0,reactions:true,motionSpeed:100,sceneScale:100})
+export const recommendedProperties:PropertyKey[] = ['wd_fit','wd_scene_scale','wd_clock','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_color','wd_weather','wd_amount','wd_speed','wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_reactions','wd_motion_speed']
 export const hexToRgb=(hex:string)=>hex.slice(1).match(/../g)!.map(n=>parseInt(n,16)/255).join(' ')
 export function rgbToHex(value:unknown){if(typeof value!=='string')return undefined;const rgb=value.trim().split(/\s+/).map(Number);return rgb.length===3&&rgb.every(n=>Number.isFinite(n)&&n>=0&&n<=1)?'#'+rgb.map(n=>Math.round(n*255).toString(16).padStart(2,'0')).join(''):undefined}
 export function definitions(p: Project) {
   const f = p.effects
   return {
+    wd_fit: ['화면 채우는 방식','Screen fit',{type:'combo',value:p.fit,options:[{label:'채우기 (잘림 가능)',value:'cover'},{label:'전체 보이기 (비율 유지)',value:'contain'},{label:'늘리기 (비율 변경)',value:'stretch'}]}],
+    wd_scene_scale: ['크기 비율 (%)','Scene scale (%)',{type:'slider',value:100,min:25,max:200,fraction:false}],
     wd_clock: ['시계 표시', 'Show clock', { type: 'bool', value: f.clock }],
     wd_clock_style: ['시계 디자인','Clock style',{type:'combo',value:f.clockStyle??'bold',options:clockStyles.map(value=>({label:clockStyleLabels[value],value}))}],
     wd_clock_color: ['시계 색상','Clock color',{type:'color',value:hexToRgb(f.clockColor??f.tint)}],
@@ -72,7 +74,7 @@ function propertyCondition(p:Project,key:PropertyKey){
   if(['wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format'].includes(key)&&p.properties.includes('wd_clock'))return {condition:'wd_clock.value == true'}
   return {}
 }
-const englishOptions:Record<string,string>={bold:'Bold digital',thin:'Thin digital',serif:'Classic serif',rounded:'Rounded',mono:'Monospaced',segmented:'7-segment LED',outline:'Outline',neon:'Neon',analog:'Minimal analog',roman:'Roman analog','24h':'24-hour','12h':'12-hour AM/PM','24h-seconds':'24-hour with seconds','12h-seconds':'12-hour with seconds',off:'Off',stars:'Stars',rain:'Rain',snow:'Snow'}
+const englishOptions:Record<string,string>={cover:'Fill (may crop)',contain:'Fit (keep aspect ratio)',stretch:'Stretch (change aspect ratio)',bold:'Bold digital',thin:'Thin digital',serif:'Classic serif',rounded:'Rounded',mono:'Monospaced',segmented:'7-segment LED',outline:'Outline',neon:'Neon',analog:'Minimal analog',roman:'Roman analog','24h':'24-hour','12h':'12-hour AM/PM','24h-seconds':'24-hour with seconds','12h-seconds':'12-hour with seconds',off:'Off',stars:'Stars',rain:'Rain',snow:'Snow'}
 const koreanWeather:Record<string,string>={off:'없음',stars:'별',rain:'비',snow:'눈'}
 export function propertyGuide(p: Project) {
   const lang: Record<string, Record<string, string>> = { 'ko-kr': {}, 'en-us': {} }
@@ -114,6 +116,7 @@ export function merge(
     const value = props[key]?.value
     if (key === 'wd_opacity' && typeof value === 'number' && Number.isFinite(value))
       setOpacity?.(Math.max(0, Math.min(1, value / 100)))
+    if(key==='wd_fit'&&(value==='cover'||value==='contain'||value==='stretch'))p.fit=value
     if (key === 'wd_clock' && typeof value === 'boolean') f.clock = value
     if(key==='wd_clock_style'&&clockStyles.includes(value as ClockStyle))f.clockStyle=value as ClockStyle
     if(key==='wd_clock_format'&&clockFormats.includes(value as ClockFormat))f.clockFormat=value as ClockFormat
@@ -122,6 +125,7 @@ export function merge(
       if(key==='wd_clock_size')f.clockSize=Math.max(3,Math.min(25,value))/100
       if(key==='wd_clock_x')f.cx=Math.max(0,Math.min(100,value))/100
       if(key==='wd_clock_y')f.cy=Math.max(0,Math.min(100,value))/100
+      if(view&&key==='wd_scene_scale')view.sceneScale=Math.max(25,Math.min(200,value))
       if(view&&key==='wd_motion_speed')view.motionSpeed=Math.max(25,Math.min(200,value))
       if(view&&key==='wd_subject_scale')view.scale=Math.max(25,Math.min(200,value))
       if(view&&key==='wd_subject_x')view.x=Math.max(-100,Math.min(100,value))
