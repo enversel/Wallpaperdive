@@ -26,6 +26,24 @@ export type ULayer=Wpdl['layers'][number]
 export type UPoint=ULayer['points'][number]
 export type UStroke=ULayer['strokes'][number]
 type UKnifeCut=NonNullable<ULayer['knifeCuts']>[number]
+// Remove nodes atomically, preserving contour order and even-odd fill. Closed
+// contours with fewer than three vertices no longer describe an area.
+export function eraseUecoNodes(layer:ULayer,shouldErase:(point:UPoint,ring:number,index:number)=>boolean){
+ const rings=[layer.points,...layer.rings??[]];let removed=0,removedRings=0
+ const kept=rings.map((r,ring)=>{const next=r.filter((p,i)=>!shouldErase(p,ring,i));removed+=r.length-next.length;return next})
+ if(!removed)return undefined
+ const valid=layer.closed?kept.filter(r=>r.length>=3):kept
+ if(layer.closed)removedRings=rings.length-valid.length
+ const patch:Partial<ULayer>={points:valid[0]??[],rings:valid.length>1?valid.slice(1):undefined,closed:layer.closed&&valid.length>0}
+ // Once the entire closed area disappears, its historical brush/cut masks
+ // cannot describe that area anymore; keep the layer and restoration link.
+ if(layer.closed&&!valid.length){patch.strokes=[];patch.knifeCuts=undefined}
+ return {patch,removed,removedRings}
+}
+export function pointInUecoRect(point:UPoint,start:UPoint,end:UPoint){
+ return point[0]>=Math.min(start[0],end[0])&&point[0]<=Math.max(start[0],end[0])&&point[1]>=Math.min(start[1],end[1])&&point[1]<=Math.max(start[1],end[1])
+}
+
 const defs:[string,string,ULayer['role'],ULayer['side']][]=[
  ['bangs','앞머리','front_hair','center'],['side_hair_1','옆머리1','hair','left'],['side_hair_2','옆머리2','hair','right'],['left_eye','왼쪽눈','eye','left'],['right_eye','오른쪽눈','eye','right'],['face','얼굴','face','center'],['back_hair','뒷머리','back_hair','center'],['upper_torso','upper torso (목~갈비뼈)','torso','center'],['lower_torso','lower torso (배~골반)','hips','center'],['lua','LUA (왼쪽 상완)','upper_arm','left'],['lla','LLA (왼쪽 전완)','forearm','left'],['rua','RUA (오른쪽 상완)','upper_arm','right'],['rla','RLA (오른쪽 전완)','forearm','right'],['left_hand','왼쪽 손','hand','left'],['right_hand','오른쪽 손','hand','right'],['lul','LUL (왼쪽 허벅지)','thigh','left'],['lll','LLL (왼쪽 종아리)','shin','left'],['rul','RUL (오른쪽 허벅지)','thigh','right'],['rll','RLL (오른쪽 종아리)','shin','right'],['left_foot','왼쪽 발','foot','left'],['right_foot','오른쪽 발','foot','right']
 ]

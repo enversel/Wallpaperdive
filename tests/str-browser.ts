@@ -188,6 +188,34 @@ try{
  await dialog.getByRole('button',{name:'최근 레이어 나누기 취소',exact:true}).click()
  await page.waitForFunction(()=>document.querySelectorAll('.ueco-row').length===2)
  assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+ // Multi-contour WPDL: erase a small hole in reverse drag, remove a triangle
+ // with one right-click, undo and remove the final outer ring without touching other layers.
+ const eraserDoc=wpdlSchema.parse({...d,layers:[{...d.layers[0],rings:[[[40,30],[45,30],[45,35],[40,35]],[[87,20],[93,20],[93,26]]]},d.layers[1]]})
+ const eraserFile=join(dir,'eraser.wpdl');writeFileSync(eraserFile,JSON.stringify(eraserDoc))
+ await dialog.getByRole('button',{name:'닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(eraserFile)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ assert.equal(await dialog.locator('.ueco-node').count(),11)
+ const eraserToggle=dialog.getByRole('button',{name:'지우개',exact:true})
+ await eraserToggle.click();assert.equal(await eraserToggle.getAttribute('aria-pressed'),'true')
+ await dialog.getByTitle('줌 인',{exact:true}).click()
+ const single=await coord(40,30);await page.mouse.click(single.x,single.y);assert.equal(await dialog.locator('.ueco-node').count(),11)
+ 
+ async function eraseRect(x0:number,y0:number,x1:number,y1:number){const from=await coord(x0,y0),to=await coord(x1,y1);await page.mouse.move(from.x,from.y);await page.mouse.down();await page.mouse.move(to.x,to.y,{steps:5});await dialog.locator('.ueco-erase-box').waitFor();await page.mouse.up();await dialog.locator('.ueco-erase-box').waitFor({state:'detached'})}
+ await eraseRect(46,36,39,29);assert.equal(await dialog.locator('.ueco-node').count(),7)
+ await dialog.getByRole('button',{name:/125% · 초기화/}).click()
+ // Right-click one vertex of three drops the entire contour.
+ await eraserToggle.click();const triangle=await coord(87,20);await page.mouse.click(triangle.x,triangle.y,{button:'right'});assert.equal(await dialog.locator('.ueco-node').count(),4)
+ await dialog.getByRole('button',{name:'최근 점 삭제 취소',exact:true}).click();assert.equal(await dialog.locator('.ueco-node').count(),7)
+ await eraserToggle.click()
+ await eraseRect(15,15,83,64);assert.equal(await dialog.locator('.ueco-node').count(),3)
+ // Remaining independent contour is promoted, then an under-three erase clears it.
+ await eraseRect(86,19,89,22);assert.equal(await dialog.locator('.ueco-node').count(),0)
+ const saveErased=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const erasedFile=join(dir,'erased.wpdl');await (await saveErased).saveAs(erasedFile)
+ const erased=wpdlSchema.parse(JSON.parse(readFileSync(erasedFile,'utf8')));assert.equal(erased.layers[0].closed,false);assert.deepEqual(erased.layers[0].points,[]);assert.deepEqual(erased.layers[1],d.layers[1])
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
  // Reopen original WPDL without running physical inference again.
  await dialog.getByRole('button',{name:'닫기',exact:true}).click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
