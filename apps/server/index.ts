@@ -22,6 +22,7 @@ import {DdayPlanError,planDday,remaskSamday,extendSamday,approveSamdayForeground
 import {normalizeSourceAlpha} from './alpha-normalize.ts'
 import { prepareDecomposition, prepareAnchoredOcclusion,prepareSeeThrough,refineSeeThrough,seeThroughDepthBytes, recoverAnchoredDraft, decompositionForegroundBytes, decompositionBytes, decompositionCompositeBytes, mergeDecompositionRepair, finishDecomposition,importDecompositionPsd,exportDecompositionPsd,applyPsdMetadata } from './decomposition.ts'
 import { proposeRigEdit } from './rig-edit.ts'
+import {preparePsdBrows,decidePsdBrows} from './psd-brow.ts'
 import {logRigSource,decideMotionDiagnostic,diagnoseSavedRig} from './rig-diagnostics.ts'
 import {prepareDraftUpscale} from './rig-upscale.ts'
 import {inferAnchoredOcclusion,anchoredOwnershipMap,AnchorOrderError} from './anchored.ts'
@@ -217,10 +218,10 @@ const server = http.createServer(async (req, res) => {
     if (route === '/save') return send(save(project.parse(input)))
     if (route === '/detect') return send(await detect())
     if (route === '/dive/engines') return send(await listSegmentationEngines())
-    if (['/dive/rig-upscale','/str/start','/str/repair','/ueco/restore','/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/start','/dday/candidate','/dday/sam-remask','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
+    if (['/dive/psd-brow','/dive/rig-upscale','/str/start','/str/repair','/ueco/restore','/chat', '/generate', '/suggest', '/split','/dive/analyze','/dday/plan','/dday/start','/dday/candidate','/dday/sam-remask','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/prepare','/dive/see-through','/dive/see-refine','/dive/repair','/dive/manual-repair','/dive/rig','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order','/dive/anchor-apply','/dive/anchor-recover','/dive/sheet-prepare'].includes(route)) {
       if (busy) throw new Problem('이미 작업 중입니다')
       busy = true
-      const modelRequest=!(route==='/dday/candidate'&&input?.samStage==='local-cut')&&['/str/repair','/ueco/restore','/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
+      const modelRequest=!(route==='/dday/candidate'&&input?.samStage==='local-cut')&&['/dive/psd-brow','/str/repair','/ueco/restore','/chat','/generate','/suggest','/dive/analyze','/dday/plan','/dday/candidate','/dday/sam-review','/parallel-dday/start','/parallel-dday/resume','/parallel-dday/repair','/dive/psd-analyze','/dive/direct','/dive/rig-edit','/dive/agent-plan','/dive/agent-intervene','/dive/repair','/dive/sheet-generate','/dive/sheet-analyze','/dive/sheet-review','/dive/anchor-order'].includes(route)
       let modelFailed=false
       // Motion preflight may reject locally; the rig-edit handler records its
       // actual provider planning stage only after that guard.
@@ -231,6 +232,7 @@ const server = http.createServer(async (req, res) => {
       res.once('close', () => job.abort())
       try {
         const p = load(uid.parse(input.id))
+        if(route==='/dive/psd-brow')return send(await preparePsdBrows(p,input,signal))
         if(route==='/str/start')return send(await startStr(p,input,signal))
         if(route==='/str/repair')return send(await repairStr(p,input,signal))
         if(route==='/ueco/restore')return send(await restoreUeco(p,input,signal))
@@ -316,6 +318,7 @@ const server = http.createServer(async (req, res) => {
     if(route==='/dday/decide')return send(await decideDday(p,input))
     if(route==='/dday/replan')return send(await replanDday(p,input))
     if(route==='/dive/rig-diagnostic')return send(diagnoseSavedRig(p,input))
+    if (route === '/dive/psd-brow-decision') return send(await decidePsdBrows(p,input))
     if (route === '/dive/psd-plan') return send(applyPsdMetadata(p,input))
     if (route === '/dive/normalize-alpha') return send(await normalizeSourceAlpha(p,input))
     if (route === '/dive/sheet-recover') return send(await recoverAssemblySheet(p,input))

@@ -81,6 +81,12 @@ else if(args[0]==='app-server'){
   event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
   event('turn/completed',{turn:{id:turnId,status:'completed'}});return
  }
+ if(text.includes('WALLPAPERDIVE PSD EYEBROW REDRAW')){
+  const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert.equal(p.input.filter(v=>v.type==='localImage').length,2);assert(['leftbrow','rightbrow'].includes(c.part))
+  const f=c.frame,svg='<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><path stroke="#372436" stroke-width="'+(f.height*.23)+'" fill="none" stroke-linecap="round" d="M '+(f.x+f.width*.05)+' '+(f.y+f.height*.60)+' Q '+(f.x+f.width*.50)+' '+(f.y+f.height*.20)+' '+(f.x+f.width*.95)+' '+(f.y+f.height*.55)+'"/></svg>'
+  const sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default,output=await sharp(Buffer.from(svg)).png().toBuffer()
+  fs.appendFileSync(${JSON.stringify(calls)},'brow-redraw\\n');const item={id:'brow',type:'imageGeneration',status:'completed',result:output.toString('base64')};event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
  if(text.includes('WALLPAPERDIVE MOTION VARIANT')){
   const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert(c.variant==='closed_lash');assert.equal(p.input.filter(v=>v.type==='localImage').length,2)
   const f=c.frame,svg='<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><g stroke="#302030" stroke-width="14" fill="none"><path d="M '+(f.x+f.width*.11)+' '+(f.y+f.height*.5)+' Q '+(f.x+f.width*.27)+' '+(f.y+f.height*.8)+' '+(f.x+f.width*.43)+' '+(f.y+f.height*.5)+' M '+(f.x+f.width*.57)+' '+(f.y+f.height*.5)+' Q '+(f.x+f.width*.73)+' '+(f.y+f.height*.8)+' '+(f.x+f.width*.89)+' '+(f.y+f.height*.5)+'"/></g></svg>'
@@ -551,9 +557,9 @@ try{
  // Real imported PSD → optional pre-upscale leg-guide SVG → persisted
  // plan → manual approval → native rig (no extra CLI required).
  const gw=200,gh=200,gp=(x:number,y:number):[number,number]=>[x/gw,y/gh]
- const defs=[['hips','bottomwear','hips','center',65,45,70,20,null],['leftleg','Left_legwear','leg','left',54,55,31,110,'hips'],['leftfoot','Left_footwear','foot','left',56,155,26,20,'leftleg'],['rightleg','Right_legwear','leg','right',115,55,31,115,'hips']] as const
+ const defs=[['hips','bottomwear','hips','center',65,45,70,20,null],['leftleg','Left_legwear','leg','left',54,55,31,110,'hips'],['leftfoot','Left_footwear','foot','left',56,155,26,20,'leftleg'],['rightleg','Right_legwear','leg','right',115,55,31,115,'hips'],['leftbrow','Left_eyebrow','brow','left',62,18,27,8,null],['rightbrow','Right_eyebrow','brow','right',111,18,27,8,null]] as const
  const parts:DecomposedPart[]=defs.map(([id,name,role,side,x,y,width,height,parentId],zOrder)=>{
-  const rgba=new Uint8Array(width*height*4);for(let i=0;i<rgba.length;i+=4)rgba.set([60+zOrder*30,125,165,255],i)
+  const rgba=new Uint8Array(width*height*4);for(let i=0;i<rgba.length;i+=4){if(role==='brow'){const x=(i/4)%width,y=Math.floor(i/4/width);if(y>=2&&y<=5)rgba.set(x%6===2?[233,175,172,255]:[62,43,55,255],i)}else rgba.set([60+zOrder*30,125,165,255],i)}
   return {id,name,role,side,parentId,zOrder,pivot:gp(x+width/2,y+height/2),box:{x,y,width,height},rgba,visibleMask:new Uint8Array(width*height).fill(255),repairMask:new Uint8Array(width*height),visiblePixels:width*height,repairPixels:0,repairFilledPixels:0,repairRequestedPixels:0}
  })
  const guidePlan=semanticPlan.parse({parts:parts.map(p=>({...p,rgba:undefined,visibleMask:undefined,repairMask:undefined,visiblePixels:undefined,repairPixels:undefined,repairFilledPixels:undefined,repairRequestedPixels:undefined,box:undefined,points:[gp(p.box.x,p.box.y),gp(p.box.x+p.box.width,p.box.y),gp(p.box.x+p.box.width,p.box.y+p.box.height),gp(p.box.x,p.box.y+p.box.height)]})).map(p=>Object.fromEntries(Object.entries(p).filter(([,v])=>v!==undefined)))})
@@ -566,9 +572,35 @@ try{
  await page.locator('input[type=file][accept=".wallpaperdive"]').setInputFiles(guideBackup)
  await page.locator('header button.project').getByText('Leg guide fixture',{exact:true}).waitFor()
  if(await page.locator('.modal').isVisible())await page.keyboard.press('Escape')
+ await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="이미지 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
+ await page.getByLabel('이미지 제공자').selectOption('codex')
  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
  await dialog.locator('input[type=file][accept*=".psd"]').setInputFiles(guidePsd)
+ const brow=dialog.getByRole('region',{name:'독립 눈썹 소재 교체'})
+ await brow.getByLabel('다시 그릴 눈썹').selectOption('leftbrow')
+ await brow.getByRole('button',{name:'눈썹 다시 그리기 (1회)',exact:true}).click()
+ await brow.getByAltText('새 눈썹',{exact:true}).waitFor()
+ assert(await dialog.getByRole('button',{name:'업스케일링 없이 진행'}).isDisabled())
+ await brow.getByRole('button',{name:'눈썹 후보 거절'}).click()
+ await brow.getByAltText('새 눈썹',{exact:true}).waitFor({state:'detached'})
+ await brow.getByLabel('다시 그릴 눈썹').selectOption('all')
+ await brow.getByRole('button',{name:'눈썹 다시 그리기 (2회)',exact:true}).click()
+ await brow.getByRole('button',{name:'눈썹 교체 승인'}).waitFor()
+ assert.equal(await brow.getByAltText('새 눈썹',{exact:true}).count(),2)
+ await brow.getByRole('button',{name:'눈썹 교체 승인'}).click()
+ await brow.getByText('2개 눈썹 교체 승인 완료').waitFor()
+ const browDownload=page.waitForEvent('download')
+ await brow.getByRole('button',{name:'눈썹 교체본 PSD 저장'}).click()
+ const browFile=join(dir,'brows.psd');await (await browDownload).saveAs(browFile)
+ const browExport=readLayeredPsd(readFileSync(browFile),gw,gh,guideId)
+ for(const original of parts){
+  const next=browExport.parts.find(v=>v.id===original.id)!
+  assert.deepEqual(next.box,original.box);assert.equal(next.role,original.role)
+  if(original.role==='brow')assert.notDeepEqual(next.rgba,original.rgba);else assert.deepEqual(next.rgba,original.rgba)
+ }
+ assert.equal(readFileSync(calls,'utf8').split('\n').filter(v=>v==='brow-redraw').length,3)
  await dialog.getByRole('button',{name:'다리 관절 가이드 편집 (선택)',exact:true}).click()
  const editor=dialog.getByRole('region',{name:'다리 관절 가이드 편집'})
  const guideCanvas=editor.getByLabel('관절 가이드 캔버스')
@@ -597,7 +629,13 @@ try{
  const reopenedGuide=readLayeredPsd(readFileSync(savedGuide),gw,gh,guideId).plan
  assert.equal(reopenedGuide.parts.filter(v=>v.legGuide).length,2)
  assert.equal(reopenedGuide.parts.find(p=>p.id==='leftleg')!.legGuide!.footPart,'leftfoot')
- await dialog.getByRole('button',{name:'업스케일링 없이 진행'}).click()
+ const guideUpscale=dialog.getByLabel('업스케일 모델')
+ await guideUpscale.locator('option[value="realcugan-2x"]').waitFor({state:'attached'})
+ await guideUpscale.selectOption('realcugan-2x')
+ await dialog.getByLabel('업스케일 배율').selectOption('2')
+ await dialog.getByRole('button',{name:'업스케일링 실행',exact:true}).click()
+ await dialog.getByLabel('업스케일 좌우 비교').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행'}).click()
  await dialog.getByRole('button',{name:'현재 수동 관절 계획 검수 (AI 없이)'}).click()
  await dialog.getByRole('button',{name:'관절 계획 승인'}).click()
  await dialog.getByRole('button',{name:'캐릭터 생성 · OpenBone 프리뷰'}).click()
@@ -606,6 +644,14 @@ try{
  let gr:any
  for(let i=0;i<60;i++){gr=(await call('open',{id:gid})).project.layers.find((l:any)=>l.boneRig)?.boneRig;if(gr)break;await page.waitForTimeout(100)}
  assert(gr,'manual leg-guide rig not saved')
+ assert.equal(gr.textureScale,2)
+ const guideSaved=(await call('open',{id:gid})).project
+ for(const browPart of browExport.parts.filter(p=>p.role==='brow')){
+  const originalPng=await sharp(browPart.rgba,{raw:{width:browPart.box.width,height:browPart.box.height,channels:4}}).png().toBuffer()
+  const originalId=createHash('sha256').update(originalPng).digest('hex')+'.png'
+  const rigPart=gr.parts.find((p:any)=>p.id===browPart.id),texture=guideSaved.assets.find((a:any)=>a.id===rigPart.assetId)
+  assert.equal(texture.derivedFrom,originalId);assert.equal(texture.width,browPart.box.width*2);assert.deepEqual(rigPart.box,browPart.box)
+ }
  const constraints=deriveMotionConstraints(gr,validateRigDocument(gr.document,gr.assetIds))
  assert.equal(constraints.chains.filter(c=>c.kind==='leg').length,2,JSON.stringify(constraints))
  // A scene keyframe must not hide size controls for a rendered native rig.
@@ -636,6 +682,6 @@ try{
  for(let i=0;i<60;i++){afterDelete=await readGuideLayer();if(afterDelete.keys.length===1)break;await page.waitForTimeout(100)}
  assert.deepEqual(afterDelete.keys,[afterScale.keys[1]])
  assert.deepEqual(afterDelete.boneRig,beforeScale.boneRig)
- console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, early eye pixel check before rigging, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform; manual leg guides on original composite, PSD roundtrip and two verified native leg chains.')
+ console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, early eye pixel check before rigging, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform; manual leg guides on original composite, PSD roundtrip and two verified native leg chains; independent eyebrow rejection/approval, PSD byte preservation and 2× remapped brow textures.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

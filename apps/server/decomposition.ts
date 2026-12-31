@@ -1,3 +1,4 @@
+import {isPsdBrow} from '../../packages/brow-material.ts'
 import {traceRigDraft,logRigJointPlan} from './rig-diagnostics.ts'
 import {readLayeredPsd,writeLayeredPsd} from './psd.ts'
 import {parseModelJson} from './model-json.ts'
@@ -67,6 +68,7 @@ export interface DecompositionView {
   qa: DecompositionQA
   assembly?: {sheet: Asset; ignoredPixels: number; plan: AssemblyPlan}
   psd?:{imported:true}
+  redrawnBrows?:string[]
   anchored?:{phase:'cut'|'occlusion';visiblePlan:SemanticPlan;includeBase:boolean;recoverySaved?:boolean;sam?:SamAudit;peel?:true;peelId?:string;peelSaved?:number}
 }
 type Draft = {
@@ -83,6 +85,7 @@ type Draft = {
   expires: number
   assembly?: DecompositionView['assembly']
   psd?:DecompositionView['psd']
+  originalBrowImages?:Map<string,Buffer>
   anchored?:DecompositionView['anchored']
   anchorRepairs?:AnchorRepairRecord[]
   raster?:RasterOwnership
@@ -178,7 +181,7 @@ function encodedSize(d:Draft) {
   return d.composite.length+d.chunks.reduce((n,c)=>n+c.image.length+c.mask.length+c.repairMask.length,0)
 }
 function memorySize(d:Draft) {
-  return (d.raster?.owners.byteLength??0)+d.rgba.length+encodedSize(d)+d.chunks.reduce((n,c)=>n+c.raw.rgba.length+c.raw.visibleMask.length+c.raw.repairMask.length,0)
+  return (d.raster?.owners.byteLength??0)+[...d.originalBrowImages?.values()??[]].reduce((sum,b)=>sum+b.length,0)+d.rgba.length+encodedSize(d)+d.chunks.reduce((n,c)=>n+c.raw.rgba.length+c.raw.visibleMask.length+c.raw.repairMask.length,0)
 }
 function validateBudget(d:Draft) {
   if(encodedSize(d)>MAX_ENCODED_BYTES)throw new Problem('분리/복원 PNG 및 마스크 합계 64 MiB 초과')
@@ -209,7 +212,7 @@ function lookup(projectId:string,job:string,verifyCurrent=true) {
 }
 function publicView(job:string,d:Draft):DecompositionView {
   return {
-    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),psd:d.psd,anchored:d.anchored&&structuredClone(d.anchored),
+    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),psd:d.psd,redrawnBrows:d.originalBrowImages?[...d.originalBrowImages.keys()]:undefined,anchored:d.anchored&&structuredClone(d.anchored),
     parts:d.chunks.map(c=>{
       const {rgba:_rgba,visibleMask:_visibleMask,repairMask:_repairMask,...metadata}=c.raw
       return {...structuredClone(metadata),asset:structuredClone(c.asset),repairSource:c.repairSource,repairPlacement:c.repairPlacement&&{...c.repairPlacement}}
@@ -504,6 +507,42 @@ export function applyPsdMetadata(p:Project,input:unknown){
  d.chunks=d.chunks.map(c=>({ ...c,raw:{...c.raw,name:byId.get(c.raw.id)!.name,role:byId.get(c.raw.id)!.role,side:byId.get(c.raw.id)!.side,parentId:byId.get(c.raw.id)!.parentId,pivot:byId.get(c.raw.id)!.pivot,joint:byId.get(c.raw.id)!.joint} }))
  try{logRigJointPlan(traceRigDraft(q.job),plan,'accepted',oldPlan,performance.now()-started)}catch{/* diagnostic only */}
  return publicView(q.job,d)
+}
+
+export function originalPsdBrowBytes(id:string,job:string,partId:string){
+ return lookup(id,job).originalBrowImages?.get(partId)
+}
+/** Commit only approved fixed-box brow textures in the live PSD draft.
+ * Original PNGs are retained privately to prove the STR review lineage. */
+export async function applyPsdBrowTextures(p:Project,job:string,replacements:readonly {id:string;original:string;png:Buffer}[]){
+ const d=lookup(p.id,job)
+ if(!d.psd||d.busy||d.revision!==p.revision||!replacements.length||replacements.length>4||new Set(replacements.map(v=>v.id)).size!==replacements.length)throw new Problem('눈썹 교체 대상 PSD를 다시 확인하세요.')
+ d.busy=true
+ try{
+  const changed=new Map<string,Chunk>(),originals=new Map(d.originalBrowImages)
+  for(const replacement of replacements){
+   const c=d.chunks.find(v=>v.raw.id===replacement.id)
+   if(!c||!isPsdBrow(c.raw)||c.asset.id!==replacement.original)throw new Problem('눈썹 파츠 또는 기존 소재가 변경되었습니다.')
+   const {width,height}=c.raw.box,meta=await sharp(replacement.png,{limitInputPixels:MAX_SOURCE_PIXELS}).metadata()
+   if(meta.format!=='png'||!meta.hasAlpha||meta.width!==width||meta.height!==height)throw new Problem('눈썹 교체 소재 좌표 오류')
+   const rgba=await sharp(replacement.png).ensureAlpha().raw().toBuffer(),visibleMask=new Uint8Array(width*height)
+   let visiblePixels=0
+   for(let i=0;i<visibleMask.length;i++)if(rgba[i*4+3]){visibleMask[i]=255;visiblePixels++}
+   if(!visiblePixels)throw new Problem('눈썹 교체 소재가 비어 있습니다.')
+   const raw={...c.raw,rgba,visibleMask,visiblePixels,repairMask:new Uint8Array(width*height),repairPixels:0,repairFilledPixels:0,repairRequestedPixels:0}
+   const next=await encodeChunk(raw,d.source)
+   next.asset={...next.asset,source:'독립 눈썹 재생성'}
+   if(!originals.has(c.raw.id))originals.set(c.raw.id,c.image)
+   changed.set(c.raw.id,next)
+  }
+  const chunks=d.chunks.map(c=>changed.get(c.raw.id)??c),parts=chunks.map(c=>c.raw)
+  const composite=await rgbaPng(compositeParts(d.source.width,d.source.height,parts),d.source.width,d.source.height)
+  const qa=measureDecomposition(d.rgba,d.source.width,d.source.height,parts,0,[...d.initialWarnings,'사용자 승인 독립 눈썹 소재 교체'])
+  const next={...d,chunks,composite,qa,originalBrowImages:originals}
+  validateBudget(next);check(p)
+  Object.assign(d,{chunks,composite,qa,originalBrowImages:originals})
+  return publicView(job,d)
+ }finally{refresh(d,TTL);d.busy=false}
 }
 
 /** Commit content-addressed PNG assets only after explicit acceptance.

@@ -13,9 +13,9 @@ import {buildAnchoredRepairGuide,alignAnchoredOutput} from './anchored.ts'
 import { semanticPlan,decompositionRoles } from '../../packages/decomposition.ts'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
-import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, decompositionCompositeBytes,psdMetadataPlan,mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
+import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, decompositionCompositeBytes,originalPsdBrowBytes,psdMetadataPlan,mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { createRig, exportRigHtml,renderRigPreview } from './openbone.ts'
-import {buildRigEvidence,type RigEvidenceLayer} from './rig-evidence.ts'
+import {buildRigEvidence,refreshRedrawnBrowEvidence,type RigEvidenceLayer} from './rig-evidence.ts'
 import {strRigMasks} from './str.ts'
 import {getDraftUpscale} from './rig-upscale.ts'
 import {remapRigTextures} from '../../packages/rig-textures.ts'
@@ -119,8 +119,16 @@ export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
   }
   let evidence:Awaited<ReturnType<typeof buildRigEvidence>>
   if(q.strReview){
-   const r=await strRigMasks(p,d.source,q.strReview,rasters,signal)
+   const changed=new Set(d.redrawnBrows??[])
+   const baseline=await Promise.all(rasters.map(async l=>{
+    if(!changed.has(l.id))return l
+    const prior=originalPsdBrowBytes(p.id,q.job,l.id)
+    if(!prior)throw new Problem('승인된 눈썹의 원본 검수 소재가 없습니다.')
+    return {...l,rgba:await sharp(prior).ensureAlpha().raw().toBuffer()}
+   }))
+   const r=await strRigMasks(p,d.source,q.strReview,baseline,signal)
    if(r.layers.some((l,i)=>l.id!==rasters[i]?.id))throw new Problem('STR 레이어 순서가 PSD와 일치하지 않습니다.')
+   refreshRedrawnBrowEvidence(w,h,r,rasters,changed)
    evidence=await buildRigEvidence(w,h,r.layers,r.owner,signal)
   }else{
    // Imported PSD without a verified STR review: derive overlap from actual
@@ -145,7 +153,7 @@ export async function analyzePsdRig(p:Project,input:unknown,signal:AbortSignal){
   }
   try{logRigEvidence(rigTrace,d.plan,evidence.metadata,attachments.length,performance.now()-evidenceStart)}catch{/* never interrupt rig inference for logging */}
   const {lockRoles,strReview,...selectionQ}=q
-  const prompt=(lockRoles||strReview?'STR: preserve every existing role and screen side exactly; infer parents and joints only. ':'')+'Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD and defines the user-assigned visual overlap (first/high in STR means front), not anatomical parenting. Names and side describe SCREEN left or right. Respect the existing layer role where possible, and use the exact existing IDs; do not change visual order. A stylized visible eyebrow over hair still attaches to the face, not the hair. Never move or change layer opacity. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Images are numbered 1-based by imageReferences; sheets share numbered part IDs, but sheet positions are NOT source coordinates. Use exact sourceBox and CPU-computed normalized contact/overlap centers as candidate joint anchors; select a center when anatomically appropriate, otherwise infer a joint from the actual rendered parts. Depth is relative, not a skeleton; missing depth must not be guessed as far. Occlusion is not parenting. Use the same source-space joint where consecutive limbs meet, not the centers of disconnected rectangular crops. '+(strReview?'Ownership is the approved STR mask; depth exists only where the original candidate supports it. ':'No verified Marigold depth; masks are geometric alpha overlaps from imported PSD, not ground truth. ')+'Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief,imageReferences,evidence:evidence.metadata})
+  const prompt=(lockRoles||strReview?'STR: preserve every existing role and screen side exactly; infer parents and joints only. ':'')+'Infer rigging roles, parent relationships and joint coordinates for these existing original-coordinate PSD raster layers. No cutting, moving, generating or editing geometry. All IDs must be present exactly once. zOrder is locked by PSD and defines the user-assigned visual overlap (first/high in STR means front), not anatomical parenting. Names and side describe SCREEN left or right. Respect the existing layer role where possible, and use the exact existing IDs; do not change visual order. A stylized visible eyebrow over hair still attaches to the face, not the hair. Never move or change layer opacity. Use normalized original canvas coordinates. Central torso must not be parented to an arm/leg. Distinct props should remain independent. Images are numbered 1-based by imageReferences; sheets share numbered part IDs, but sheet positions are NOT source coordinates. Use exact sourceBox and CPU-computed normalized contact/overlap centers as candidate joint anchors; select a center when anatomically appropriate, otherwise infer a joint from the actual rendered parts. Depth is relative, not a skeleton; missing depth must not be guessed as far. Occlusion is not parenting. Use the same source-space joint where consecutive limbs meet, not the centers of disconnected rectangular crops. '+(strReview?'Ownership is the approved STR mask; user-approved redrawn brow boxes use actual alpha overlaps instead, with no original depth for those redrawn parts. Depth exists only where the original candidate supports it. ':'No verified Marigold depth; masks are geometric alpha overlaps from imported PSD, not ground truth. ')+'Return only this JSON schema: '+JSON.stringify(z.toJSONSchema(psdJointPlan))+'\n'+JSON.stringify({layers:d.plan.parts.map(({id,name,role,side,zOrder,parentId,pivot,joint})=>({id,name,role,side,zOrder,parentId,pivot,joint,box:d.parts.find(p=>p.id===id)?.box})),request:q.brief,imageReferences,evidence:evidence.metadata})
   const planStart=performance.now();logEvent('rig-joint-proposal',{rigTrace,provider:q.provider,outcome:'start',stats:{parts:d.parts.length,attachments:attachments.length}})
   const {answer}=await analyzeVision({...p,assets},{...selectionQ,attachments},prompt,signal,()=>{},transient,undefined,5)
   signal.throwIfAborted();check(p)
