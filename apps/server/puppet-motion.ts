@@ -9,7 +9,7 @@ import type {FacialIntent,FacialPartEvidence} from '../../packages/facial-intent
 import {deriveEyeControls,applyEyeControls,inspectEyeControls,type EyeControlInventory,type EyeControlRequest,type EyeAlphaGeometry} from '../../packages/eye-controls.ts'
 import {listPuppetParts,compilePuppetControls,derivePuppetAlphaBounds,puppetControlSchema,type PuppetControlRequest,type PuppetAlphaBounds} from '../../packages/puppet-controls.ts'
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
-import {compoundIdleRequest} from '../../packages/blink-request.ts'
+import {compoundIdleRequest,stripPreservedBlink} from '../../packages/blink-request.ts'
 import {Problem} from './storage.ts'
 const id=z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)
 export const eyeControlSchema=z.strictObject({group:id,keys:z.array(z.strictObject({time:z.number().finite().min(0).max(12),openness:z.number().finite().min(0).max(1)})).min(2).max(24)})
@@ -20,13 +20,90 @@ export type SoftQA={eye?:ReturnType<typeof inspectEyeControls>;puppet?:ReturnTyp
 const continuousKinds=new Set(['blink','wink','close-eyes','sleep','sleepy'])
 export function eyeGesture(intent:FacialIntent){return [intent.kind,intent.secondary].find(k=>k&&continuousKinds.has(k))}
 function fail(s:string):never{throw new Problem('퍼펫/연속 눈꺼풀 · '+s+' · 기존 모션 유지')}
+const breathWords=/흉곽|가슴[가-힣\s]{0,12}(?:팽창|부풀|수축|호흡)|chest\s*(?:expand|breath|bulge)|breath\w*\s*(?:mesh|deform)|호흡[가-힣\s]{0,8}(?:메[쉬시]|변형)|팽창/
+const swayWords=/퍼펫|메[쉬시]|웨이브|국소\s*변형|좌우[가-힣\s]{0,10}(?:독립|따로)|puppet|mesh\s*(?:deform|wave)|\b(?:wave|wavy)\s+hair|independent.*(?:sway|hair)/
+const hairWords=/머리|hair|bang/
+const flowWords=/머리|꼬리|치마|옷|천|hair|bang|tail|cloth|skirt/
+const frontWords=/앞\s*머리|bangs|front\s+hair/
+const backWords=/뒷\s*머리|back\s+hair/
+const sideWords=/옆\s*머리|side\s+hair/
+const imageSide=(text:string,portion=false)=>{
+ const left=/화면\s*(?:기준\s*)?왼쪽|screen\s+left/.test(text)||portion&&/왼쪽\s*(?:부분|영역|절반)|left\s+(?:portion|region|half)/.test(text)
+ const right=/화면\s*(?:기준\s*)?오른쪽|screen\s+right/.test(text)||portion&&/오른쪽\s*(?:부분|영역|절반)|right\s+(?:portion|region|half)/.test(text)
+ return left!==right?(left?'left' as const:'right' as const):undefined
+}
+// Explicitly named, supported game idle preset. No unknown timed actions or
+// additional expressions are compiled by this shortcut.
+export function gameIdleRequest(prompt:string){
+ const t=stripPreservedBlink(prompt.normalize('NFKC')).toLowerCase()
+ return /게임[가-힣\s]{0,28}idle|idle[가-힣\s]{0,28}게임|(?:game|game-like)\s+(?:character\s+)?idle/.test(t)&&
+ !/\d+(?:\.\d+)?\s*초(?:에|마다)|깜[빡박]|윙크|눈[을이]?\s*감|걷|걸어|앉|뛰|점프|손[을이]?\s*흔들|팔[을이]?\s*들|회전|클릭|배경|시계|효과|이펙트|이미지\s*생성|에셋\s*추가|내보내기|삭제|reaction|walk|jump|wink|turn|rotate|background|clock|export/i.test(t)
+}
+// Resolve each motion clause separately. A local torso half must not restrict
+// hair controls; multiple explicit hair roles are a union, not first match.
+export function puppetRequirements(rig:BoneRig,puppet:SoftContext['puppet'],prompt:string):SoftContext['puppetExpected']{
+ const text=prompt.normalize('NFKC').toLowerCase(),lines=text.split(/[\n;；]+/),compound=compoundIdleRequest(prompt),game=gameIdleRequest(prompt)
+ const breath=breathWords.test(text)||game,sway=!!compound||game||swayWords.test(text)&&flowWords.test(text)
+ if(!breath&&!sway)return
+ const result:NonNullable<SoftContext['puppetExpected']>=[]
+ const breathLines=lines.filter(l=>breathWords.test(l)),hairLines=lines.filter(l=>flowWords.test(l)&&(!breathWords.test(l)||hairWords.test(l)))
+ if(breath){
+  const scope=breathLines.join(' ')||text
+  const namedTop=/\btopwear\b/.test(scope)
+  const parts=puppet.filter(p=>p.motions.includes('breath')&&(!namedTop||rig.parts.some(r=>r.id===p.part&&r.name.trim().toLowerCase()==='topwear')))
+  result.push({parts:parts.map(p=>p.part),motion:'breath',region:imageSide(scope,true)})
+ }
+ if(sway){
+  const scope=hairLines.join(' ')||text
+  const roles:string[]=[]
+  if(compound||game||hairWords.test(scope)){
+   if(frontWords.test(scope))roles.push('front_hair')
+   if(backWords.test(scope))roles.push('back_hair')
+   if(sideWords.test(scope))roles.push('hair')
+   if(compound||game||!roles.length)roles.push('hair','front_hair','back_hair')
+  }
+  if(/꼬리|tail/.test(scope))roles.push('tail')
+  if(/치마|옷|천|cloth|skirt/.test(scope)&&!hairWords.test(scope))roles.push('cloth','skirt','sleeve')
+  result.push({parts:puppet.filter(p=>p.motions.includes('sway')&&roles.includes(p.role)).map(p=>p.part),motion:'sway',region:imageSide(hairLines.filter(l=>!breathWords.test(l)).join(' ')||(!breath?scope:''),true),independent:/좌우[가-힣\s]{0,10}(?:독립|따로)|independent|각각/.test(scope)})
+ }
+ return result
+}
+export function partialMotionRequested(prompt:string){return /유효하지\s*않은\s*(?:경우|부분|동작|제어)(?:는|을)?\s*(?:무시|제외|건너뛰)[가-힣\s,]*나머지(?:만|를)?\s*수행|(?:지원하지\s*않는|불가능한)\s*(?:부분|동작|제어)(?:은|는|을)?\s*(?:제외하고|무시하고)\s*나머지|부분\s*동작\s*허용(?!하지|안)/i.test(prompt)}
+// Partial permission is not permission to execute unverified controls.
+// Drop unrelated/unknown controls, or correct an exact user-specified region
+// on the same verified part. Warnings disclose every omitted requirement.
+export function reconcilePartialPuppet(s:SoftContext,req:SoftRequest,face:FacialIntent){
+ const expected=s.puppetExpected??[],warnings:string[]=[],puppet:PuppetControlRequest[]=[],seen=new Set<string>()
+ let excluded=0,corrected=0
+ for(const v of req.puppet){
+  const target=s.puppet.find(p=>p.part===v.part),matching=expected.filter(e=>e.motion===v.motion&&e.parts.includes(v.part))
+  if(!target||!target.motions.includes(v.motion)||expected.length&&!matching.length||face.faceOnly&&face.kind!=='free'&&!expected.length){excluded++;continue}
+  let control=v
+  if(expected.length&&!matching.some(e=>!e.region||e.region===v.region)){
+   const regions=[...new Set(matching.map(e=>e.region))]
+   if(regions.length!==1||!regions[0]||!target.regions.includes(regions[0])){excluded++;continue}
+   control={...v,region:regions[0]};corrected++
+  }
+  const key=control.part+'|'+control.motion+'|'+control.region
+  if(!target.regions.includes(control.region)||seen.has(key)||control.strength<=0){excluded++;continue}
+  seen.add(key);puppet.push(control)
+ }
+ if(excluded)warnings.push('부분 동작 허용 · 범위 밖·지원되지 않는 메쉬 제어 '+excluded+'개 제외')
+ if(corrected)warnings.push('부분 동작 허용 · 명시한 파츠 영역으로 메쉬 제어 '+corrected+'개 보정')
+ for(const e of expected){
+  const selected=puppet.filter(v=>v.motion===e.motion&&e.parts.includes(v.part)&&(!e.region||v.region===e.region))
+  if(!selected.length)warnings.push('부분 동작 허용 · '+(e.motion==='breath'?'호흡':'흔들림')+' 메쉬 제어 미적용')
+  if(e.independent&&selected.length&&(!(selected.some(v=>v.region==='left')&&selected.some(v=>v.region==='right')||new Set(selected.map(v=>v.part)).size>=2)||new Set(selected.map(v=>Math.round(v.phase*100)+':'+v.cycles)).size<2))warnings.push('부분 동작 허용 · 좌우 독립 위상은 충족하지 못했습니다.')
+ }
+ return {puppet,warnings}
+}
 export async function softContext(rig:BoneRig,d:OpenBoneDocument,anatomy:FacialPartEvidence[],pngs:Map<string,Buffer>,face:FacialIntent,prompt:string,enableEye:boolean,enablePuppet:boolean):Promise<SoftContext>{
  const alphaBounds:Record<string,PuppetAlphaBounds>={}
  if(enablePuppet)for(const part of rig.parts.filter(p=>['hair','front_hair','back_hair','chest','torso','tail','cloth','sleeve','skirt'].includes(p.role))){const png=pngs.get(part.assetId);if(!png)continue
   const raw=await sharp(png,{limitInputPixels:12_000_000}).ensureAlpha().extractChannel('alpha').raw().toBuffer({resolveWithObject:true}),{width:w,height:h}=raw.info
   const bounds=derivePuppetAlphaBounds(raw.data,w,h);if(bounds)alphaBounds[part.id]=bounds
  }
- const puppet=enablePuppet?listPuppetParts(rig,d,alphaBounds):[],text=prompt.normalize('NFKC').toLowerCase()
+ const puppet=enablePuppet?listPuppetParts(rig,d,alphaBounds):[]
  let eye:EyeControlInventory|undefined,eyeExpected:SoftContext['eyeExpected'],puppetExpected:SoftContext['puppetExpected']
  const gesture=eyeGesture(face)
  if(enableEye&&gesture){
@@ -51,18 +128,7 @@ export async function softContext(rig:BoneRig,d:OpenBoneDocument,anatomy:FacialP
    }
   }else if(bilateral||pair)eyeExpected={kind:gesture,groups:groups.map(g=>g.id),anyOne:false,repetitions:face.repetitions,holdSeconds:face.holdSeconds}
  }
- // Recognise an explicit request for local deformation, but do not turn a
- // plain rigid motion into a forced shape edit. Model may still choose a valid
- // semantic puppet controller for ordinary hair/cloth/breathing prompts.
- const breath=/흉곽|가슴[가-힣\s]{0,12}(?:팽창|부풀|수축)|chest\s*(?:expand|breath|bulge)|breath\w*\s*(?:mesh|deform)|호흡[가-힣\s]{0,8}(?:메[쉬시]|변형)|팽창/.test(text)
- const compound=compoundIdleRequest(prompt)
- const sway=!!compound||/퍼펫|메[쉬시]|웨이브|국소\s*변형|좌우[가-힣\s]{0,10}(?:독립|따로)|puppet|mesh\s*(?:deform|wave)|\b(?:wave|wavy)\s+hair|independent.*(?:sway|hair)/.test(text)&&/머리|앞머리|뒷머리|꼬리|치마|옷|천|hair|bang|tail|cloth|skirt/.test(text)
- if(breath||sway){
-  puppetExpected=[]
-  const region=/화면\s*(?:기준\s*)?왼쪽|screen\s+left/.test(text)?'left':/화면\s*(?:기준\s*)?오른쪽|screen\s+right/.test(text)?'right':undefined
-  if(breath)puppetExpected.push({parts:puppet.filter(p=>p.motions.includes('breath')).map(p=>p.part),motion:'breath'})
-  if(sway){const roles=compound?['hair','front_hair','back_hair']:/앞머리|bangs|front\s+hair/.test(text)?['front_hair']:/뒷머리|back\s+hair/.test(text)?['back_hair']:/꼬리|tail/.test(text)?['tail']:/치마|옷|천|cloth|skirt/.test(text)&&!/머리|hair|bang/.test(text)?['cloth','skirt','sleeve']:['hair','front_hair','back_hair'];puppetExpected.push({parts:puppet.filter(p=>p.motions.includes('sway')&&roles.includes(p.role)).map(p=>p.part),motion:'sway',region,independent:/좌우[가-힣\s]{0,10}(?:독립|따로)|independent|각각/.test(text)})}
- }
+ puppetExpected=puppetRequirements(rig,puppet,prompt)
  return {eye,puppet,alphaBounds,eyeExpected,puppetExpected}
 }
 export function softSummary(s:SoftContext){return {eyes:s.eye?.groups.map(g=>({id:g.id,side:g.side,driver:g.driver,slots:g.slots,closedVariant:g.closedVariant})),eyeExpected:s.eyeExpected,eyeWarnings:s.eye?.warnings,puppet:s.puppet,puppetExpected:s.puppetExpected}}
@@ -95,17 +161,40 @@ export function validateSoftRequests(s:SoftContext,req:SoftRequest,duration:numb
  }else if(req.eyes.length)fail('연속 눈꺼풀 대상 또는 의도 확인 불가')
  const expected=s.puppetExpected??[]
  if(expected.length){
-  for(const p of expected){const selected=req.puppet.filter(v=>v.motion===p.motion&&p.parts.includes(v.part)&&(!p.region||v.region===p.region));if((!selected.length||selected.every(v=>v.strength<=0))&&(p.parts.length>0||!allowPartial))fail('요청한 메쉬 변형 제어가 누락되었습니다.')
-   if(p.independent&&selected.length&&(!(selected.some(v=>v.region==='left')&&selected.some(v=>v.region==='right')||new Set(selected.map(v=>v.part)).size>=2)||new Set(selected.map(v=>Math.round(v.phase*100)+':'+v.cycles)).size<2))fail('좌우 독립 움직임을 요청했으므로 서로 다른 위상의 제어가 필요합니다.')
+  for(const p of expected){const selected=req.puppet.filter(v=>v.motion===p.motion&&p.parts.includes(v.part)&&(!p.region||v.region===p.region));if((!selected.length||selected.every(v=>v.strength<=0))&&!allowPartial)fail('요청한 메쉬 변형 제어가 누락되었습니다.')
+   if(!allowPartial&&p.independent&&selected.length&&(!(selected.some(v=>v.region==='left')&&selected.some(v=>v.region==='right')||new Set(selected.map(v=>v.part)).size>=2)||new Set(selected.map(v=>Math.round(v.phase*100)+':'+v.cycles)).size<2))fail('좌우 독립 움직임을 요청했으므로 서로 다른 위상의 제어가 필요합니다.')
   }
   if(req.puppet.some(v=>!expected.some(p=>v.motion===p.motion&&p.parts.includes(v.part)&&(!p.region||v.region===p.region))))fail('요청한 국소 파츠/영역과 메쉬 계획이 다릅니다.')
  }
  for(const v of req.puppet){const target=s.puppet.find(x=>x.part===v.part);if(!target||!target.motions.includes(v.motion)||!target.regions.includes(v.region))fail('허용된 퍼펫 파츠·영역이 아닙니다.')}
  if(face.faceOnly&&face.kind!=='free'&&req.puppet.length&&!s.puppetExpected?.length)fail('표정만 요청했는데 몸/머리카락을 변형했습니다.')
 }
-export function compileSoft(rig:BoneRig,d:OpenBoneDocument,clipId:string,s:SoftContext,req:SoftRequest){
+export function compileSoft(rig:BoneRig,d:OpenBoneDocument,clipId:string,s:SoftContext,req:SoftRequest,allowPartial=false){
  let document=d;const qa:SoftQA={}
- if(req.puppet.length){const r=compilePuppetControls(rig,document,clipId,req.puppet,s.alphaBounds);document=r.document;qa.puppet=r.report;if(s.puppetExpected?.length&&r.report.maxDisplacement<=.05)fail('요청한 퍼펫 메쉬 움직임이 실제로 확인되지 않았습니다.')}
+ if(req.puppet.length){
+  try{
+   const r=compilePuppetControls(rig,document,clipId,req.puppet,s.alphaBounds)
+   if(s.puppetExpected?.length&&r.report.maxDisplacement<=.05)fail('요청한 퍼펫 메쉬 움직임이 실제로 확인되지 않았습니다.')
+   document=r.document;qa.puppet=r.report
+  }catch(error){
+   if(!allowPartial)throw error
+   // Isolate failures by verified part. Never apply the failed geometry;
+   // each accepted cumulative result is native-validated before proceeding.
+   const report:NonNullable<SoftQA['puppet']>={parts:[],upgraded:[],samples:0,maxDisplacement:0,keyCount:0,offsetCount:0,warnings:[]}
+   const groups=new Map<string,PuppetControlRequest[]>()
+   for(const v of req.puppet)groups.set(v.part,[...groups.get(v.part)??[],v])
+   for(const [part,controls] of groups){
+    try{
+     const r=compilePuppetControls(rig,document,clipId,controls,s.alphaBounds)
+     if(r.report.maxDisplacement<=.05||JSON.stringify(r.document).length>1_200_000)throw Error('invalid mesh proposal')
+     document=validateRigDocument(r.document,r.document.images.map(i=>i.src))
+     report.parts.push(...r.report.parts);report.upgraded.push(...r.report.upgraded);report.samples=Math.max(report.samples,r.report.samples)
+     report.maxDisplacement=Math.max(report.maxDisplacement,r.report.maxDisplacement);report.keyCount+=r.report.keyCount;report.offsetCount+=r.report.offsetCount;report.warnings.push(...r.report.warnings)
+    }catch{report.warnings.push('부분 동작 허용 · '+(rig.parts.find(p=>p.id===part)?.name??part)+' 메쉬 안전 검증 실패, 기존 모션 유지')}
+   }
+   qa.puppet=report
+  }
+ }
  if(req.eyes.length){if(!s.eye)fail('연속 눈꺼풀 준비가 없습니다.');document=applyEyeControls(document,clipId,s.eye!,req.eyes);qa.eye=inspectEyeControls(document,clipId,s.eye!,req.eyes);if(qa.eye.blocking.length)fail(qa.eye.blocking.join(' · '))}
  const checked=validateRigDocument(document,document.images.map(i=>i.src));if(JSON.stringify(checked).length>1_200_000)fail('기존 저장본의 OpenBone 문서 크기 한도를 넘습니다. 파츠/제어 수를 줄이세요.');return {document:checked,qa}
 }

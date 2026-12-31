@@ -6,6 +6,7 @@ import {simpleBlinkRequest,compoundIdleRequest,periodicBlinkClause,preserveBlink
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
 import {analyzeVision,request} from './providers.ts'
 import {agentVision,planningVision} from './dive-vision.ts'
+import {gameIdleRequest} from './puppet-motion.ts'
 import {check,Problem} from './storage.ts'
 
 const query=z.strictObject({id:uid,revision:z.int().nonnegative(),provider:request.shape.provider.exclude(['mock']),model:request.shape.model,effort:request.shape.effort,prompt:z.string().trim().min(1).max(4000),selected:uid.optional(),imageProvider:z.enum(['manual','codex','api','gemini-api']),restoredSheet:z.boolean().default(false),previous:z.string().max(1200).optional(),vision:agentVision.optional()})
@@ -24,12 +25,13 @@ export function agentContext(p:Project,q:{selected?:string;imageProvider:string;
 }
 /** A pure blink on the selected rig needs no scene-planning CLI call. */
 export function directBlinkPlan(p:Project,q:{selected?:string;prompt:string;previous?:string}):AgentPlan|undefined{
- const compound=compoundIdleRequest(q.prompt),spec=simpleBlinkRequest(q.prompt)??(compound?{clip:'Idle' as const,...compound.blink}:undefined)
+ const compound=compoundIdleRequest(q.prompt),game=gameIdleRequest(q.prompt),spec=simpleBlinkRequest(q.prompt)??(compound?{clip:'Idle' as const,...compound.blink}:game?{clip:'Idle' as const}:undefined)
  if(!spec||q.previous)return
  const l=p.layers.find(l=>l.id===q.selected)
  if(!l?.boneRig||l.locked)return
  const clips=validateRigDocument(l.boneRig.document,l.boneRig.assetIds).animations,clip=clips.find(c=>c.name===(spec.clip??'Idle'))
  if(!clip)return
+ if(game&&!compound)return parseAgentPlan({goal:'자연스러운 게임 Idle',answer:'검증된 머리/호흡 메쉬로 Idle을 제안하고 기존 눈과 뼈대는 유지합니다.',steps:[{op:'edit_motion',label:'게임 Idle 제안',layer:l.id,clip:clip.id,brief:q.prompt}]})
  if(compound)return parseAgentPlan({goal:'Idle 복합 모션 수정',answer:compound.preserveBlink?'기존 눈 깜빡임 타임라인은 변경하지 않고 머리/호흡 메쉬를 제안합니다.':'요청한 길이로 눈꺼풀과 머리/호흡 메쉬를 함께 제안합니다. 발 고정과 전신 움직임은 리그의 지원 범위를 검수합니다.',steps:[{op:'edit_motion',label:'Idle 복합 모션 제안',layer:l.id,clip:clip.id,duration:compound.duration,brief:q.prompt}]})
  return parseAgentPlan({goal:'기존 '+clip.name+' 눈깜빡임 수정',answer:'기존 동작은 유지하고 연속 눈꺼풀로 연결합니다. 저장된 감은 속눈썹을 재사용하며, 모션 ImageGen 혼합을 켠 경우에만 미등록 소재를 생성합니다.',steps:[{op:'edit_motion',label:'눈꺼풀 모션 제안',layer:l.id,clip:clip.id,brief:q.prompt}]})
 }

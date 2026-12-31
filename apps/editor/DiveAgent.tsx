@@ -423,7 +423,7 @@ export function DiveAgent({s,showRight,restoredSheet=false}:{s:Studio;showRight:
    validateRigDocument(response.document,response.assetIds??r.assetIds)
    if(response.qa?.intent?.blocking?.length)throw Error('동작 의도 불일치 · '+response.qa.intent.blocking.join(' · '))
    if(latest.current.data.current!==staging||latest.current.selected!==l.id)throw Error('프로젝트 또는 선택 레이어가 바뀌어 제안이 적용되지 않았습니다.')
-   await humanGate(signal,'agent-approve',{text:motionName+' 애니메이션 제안을 승인할까요? 대상: '+l.name+'. 같은 시각의 기존/변경 포즈 및 전체 렌더 시트를 검토해 주세요. '+(response.plannerMode==='local-compound'?'로컬 복합 Idle · 눈 동작/퍼펫 메쉬. ':response.plannerMode==='local-explicit'?'로컬 명시 키프레임 · AI 계획 호출 없음. ':'')+[...(response.qa?.warnings??[]),...(response.qa?.visual?.findings??[])].join(' · '),images:{before:response.original,after:response.preview,time:response.time,beforeSheet:response.beforeSheet,afterSheet:response.afterSheet,eyeSheet:response.eyeSheet}})
+   await humanGate(signal,'agent-approve',{text:motionName+' 애니메이션 제안을 승인할까요? 대상: '+l.name+'. 같은 시각의 기존/변경 포즈 및 전체 렌더 시트를 검토해 주세요. '+(response.plannerMode==='local-game-idle'?'로컬 게임 Idle · 국소 머리카락/호흡. ':response.plannerMode==='local-compound'?'로컬 복합 Idle · 눈 동작/퍼펫 메쉬. ':response.plannerMode==='local-explicit'?'로컬 명시 키프레임 · AI 계획 호출 없음. ':'')+[...(response.qa?.warnings??[]),...(response.qa?.visual?.findings??[])].join(' · '),images:{before:response.original,after:response.preview,time:response.time,beforeSheet:response.beforeSheet,afterSheet:response.afterSheet,eyeSheet:response.eyeSheet}})
    guard.current?.();signal.throwIfAborted()
    if(latest.current.data.current!==staging||latest.current.selected!==l.id)throw Error('검토 중 프로젝트 또는 선택 레이어가 변경되었습니다.')
    const now=getLayer(l.id)

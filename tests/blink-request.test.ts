@@ -147,3 +147,36 @@ test('affirmative keep-existing blink is not new eye intent, and native compound
  assert.equal(plan.steps[0].op,'edit_motion')
  assert(plan.answer.includes('변경하지 않고'))
 })
+
+test('mixed idle keeps named topwear right separate from all hair roles, partial permission filters invalid mesh commands',async()=>{
+ const {softContext,reconcilePartialPuppet,compileSoft,partialMotionRequested,gameIdleRequest}=await import('../apps/server/puppet-motion.ts')
+ const {localGameIdleProposal}=await import('../apps/server/rig-edit.ts')
+ const f=await facialBrowserFixture(true,false,false,true,true),rig=f.project.layers[0].boneRig!,d=validateRigDocument(rig.document,rig.assetIds),clip=d.animations.find(a=>a.name==='Idle')!
+ const constraints=deriveMotionConstraints(rig,d),anatomy=rig.parts.map((p,i)=>{const slot=d.skeleton.slots.find(s=>s.id==='slot_part_'+i)!,v=constraints.bones.find(v=>v.part===p.id);return {...p,side:v?.side??'center',verified:!!v,slot:slot.id,bone:slot.bone}})
+ const pngs=new Map(Object.entries(f.files).map(([id,b64])=>[id,Buffer.from(b64,'base64')]))
+ const prompt='현재 Idle 루프 수정 :\n- 유효하지 않은 경우 무시하고 나머지만 수행\nIdle:\n- 앞머리와 옆머리, 뒷 머리카락 끝이 부드럽게 바람에 살랑임\n- 흉곽(topwear 오른쪽 부분)이 눈에 띄게 많이 팽창·수축하며 호흡(심호흡하며 가슴이 오르내리는 것 표현, 메쉬와 리깅 둘 다 사용해도 좋음)\n- 나머지 몸은 살아있는 것 처럼 다른 간격과 방향으로 생생하게 움직인다'
+ assert(partialMotionRequested(prompt));assert(!partialMotionRequested('부분 동작 허용하지 마'))
+ const face=deriveFacialIntent(prompt,6,anatomy,d,false,'idle'),soft=await softContext(rig,d,anatomy,pngs,face,prompt,true,true)
+ const b=soft.puppetExpected!.find(e=>e.motion==='breath')!,h=soft.puppetExpected!.find(e=>e.motion==='sway')!
+ assert.deepEqual(b.parts,['torso']);assert.equal(b.region,'right')
+ assert.deepEqual([...h.parts].sort(),['backhair','hair','sidehair']);assert.equal(h.region,undefined)
+ const make=(part:string,motion:'breath'|'sway',region:'all'|'left'|'right'='all')=>({part,motion,region,strength:.7,cycles:1,phase:0})
+ const wrong={eyes:[],puppet:[make('torso','breath','left'),make('hair','sway'),make('backhair','sway'),make('sidehair','sway'),make('missing','sway'),make('torso','sway')]}
+ assert.throws(()=>validateSoftRequests(soft,wrong,6,face,false))
+ const repaired=reconcilePartialPuppet(soft,wrong,face)
+ assert.equal(repaired.puppet.length,4);assert.equal(repaired.puppet.find(v=>v.motion==='breath')!.region,'right')
+ assert(repaired.warnings.length>=2)
+ validateSoftRequests(soft,{eyes:[],puppet:repaired.puppet},6,face,true)
+ const compiled=compileSoft(rig,d,clip.id,soft,{eyes:[],puppet:repaired.puppet},true)
+ assert.equal(compiled.qa.puppet!.parts.length,4);assert(compiled.qa.puppet!.maxDisplacement>0)
+ const isolated=compileSoft(rig,d,clip.id,soft,{eyes:[],puppet:[make('hair','sway'),make('missing','sway')]},true)
+ assert.deepEqual(isolated.qa.puppet!.parts,['hair']);assert(isolated.qa.puppet!.warnings.some(w=>w.includes('안전 검증 실패')))
+ const missing=reconcilePartialPuppet(soft,{eyes:[],puppet:[make('hair','sway')]},face)
+ assert(missing.warnings.some(w=>w.includes('호흡')));validateSoftRequests(soft,{eyes:[],puppet:missing.puppet},6,face,true)
+ const game='기존 눈 깜빡임은 그대로 유지하고, 자연스러운 게임 캐릭터의 Idle 모션을 만들어줘. 머리카락은 살랑이고 가슴은 호흡하며, 몸 전체가 한꺼번에 흔들리지 않게 해줘.'
+ assert(gameIdleRequest(game));assert(!gameIdleRequest('게임 Idle 만들고 윙크도 해줘'))
+ const gf=deriveFacialIntent(game,6,anatomy,d,false,'idle'),gs=await softContext(rig,d,anatomy,pngs,gf,game,true,true)
+ const gp=localGameIdleProposal(gs)!
+ assert.equal(gp.proposal.puppet.length,4);assert.deepEqual(gp.proposal.eyes,[])
+ assert.equal(directBlinkPlan(f.project,{prompt:game,selected:f.project.layers[0].id})?.steps[0].op,'edit_motion')
+})

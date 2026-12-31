@@ -16,7 +16,7 @@ import {OpenBoneInstance,seekAnimation} from '@openbone/runtime'
 import {validateRigDocument} from '../packages/openbone-contract'
 const dir=mkdtempSync(join(tmpdir(),'Dive motion fixture ')),port=process.env.WD_DIVE_MOTION_PORT||'47897',origin='http://127.0.0.1:'+port,home=join(dir,'data')
 mkdirSync(home)
-const fixture=await facialBrowserFixture(true,false,true,true),file=join(dir,'fixture.wallpaperdive')
+const fixture=await facialBrowserFixture(true,false,true,true,true),file=join(dir,'fixture.wallpaperdive')
 // Simulate a user who already approved a successful closed-lash ImageGen.
 fixture.project.assets.find(a=>a.name==='eyebrow.png')!.name='eyebrow-2x.png'
 const fr=fixture.project.layers[0].boneRig!,fd=validateRigDocument(fr.document,fr.assetIds),lashIndex=fr.parts.findIndex(p=>p.name==='eyelash'),lashSlot='slot_part_'+lashIndex,lb=fr.parts[lashIndex].box
@@ -49,9 +49,15 @@ else if(args[0]==='app-server'){
   fs.appendFileSync(${JSON.stringify(plannerCalls)},'plan\\n')
   const c=JSON.parse(p.input[0].text.split('\\n').at(-1)),a=c.animations[0]
   if(a.name==='Idle'){
-   assert(p.input[0].text.includes(c.preserveBlink?'Existing blink is explicitly locked':'The host supplies the exact periodic native blink'))
-   const torso=c.anatomy.find(x=>x.role==='torso'),b=c.bones.find(x=>x.id===torso.bone)
+   if(!c.user.includes('topwear 오른쪽 부분'))assert(p.input[0].text.includes(c.preserveBlink?'Existing blink is explicitly locked':'The host supplies the exact periodic native blink'))
+   const torso=c.anatomy.find(x=>x.role==='torso'||x.name==='topwear'),b=c.bones.find(x=>x.id===torso.bone)
    const output={ops:[{op:'setKeys',animation:a.id,bone:b.id,property:'scaleY',keys:[{time:0,value:b.scaleY,curve:'linear'},{time:3,value:b.scaleY*1.02,curve:'linear'},{time:6,value:b.scaleY,curve:'linear'}]}],summary:'body only',phases:[],ik:[],variants:[],swaps:[],drawOrder:[],eyes:[],puppet:[]}
+   if(c.user.includes('topwear 오른쪽 부분')){
+    const breath=c.softControls.puppetExpected.find(p=>p.motion==='breath'),sway=c.softControls.puppetExpected.find(p=>p.motion==='sway')
+    assert.equal(breath.region,'right');assert.equal(sway.region,undefined);assert.equal(sway.parts.length,3);assert(c.partialMotionAllowed)
+    const ctrl=(part,motion,region)=>({part,motion,region,strength:.65,cycles:1,phase:0})
+    output.puppet=[ctrl(breath.parts[0],'breath','left'),...sway.parts.map(x=>ctrl(x,'sway','all')),ctrl(breath.parts[0],'sway','all')]
+   }
    if(c.preserveBlink){
     const eye=c.anatomy.find(x=>x.name==='eyelash'),eb=c.bones.find(x=>x.id===eye.bone)
     output.ops.push({op:'setKeys',animation:a.id,bone:eb.id,property:'scaleY',keys:[{time:0,value:eb.scaleY*.5,curve:'linear'},{time:6,value:eb.scaleY,curve:'linear'}]})
@@ -203,6 +209,19 @@ try{
   await gate.getByAltText('수정 포즈').waitFor();await approve.click();await gate.waitFor({state:'hidden'})
   for(let i=0;i<60;i++){const check=validateRigDocument((await read()).boneRig.document,rig.assetIds);if(JSON.stringify(check)===JSON.stringify(keepBody.document)){actual=check;break}await page.waitForTimeout(100)}
   assert.deepEqual(eyeTracks(actual),existingEye);assert(!existsSync(plannerCalls))
+  // The user's simple game-idle request uses verified native controls and
+  // leaves the already saved eye motion unchanged, with no planner call.
+  const game='기존 눈 깜빡임은 그대로 유지하고, 자연스러운 게임 캐릭터의 Idle 모션을 만들어줘. 머리카락은 살랑이고 가슴은 호흡하며, 몸 전체가 한꺼번에 흔들리지 않게 해줘.'
+  await agent.getByLabel('Dive 요청',{exact:true}).fill(game);await agent.getByRole('button',{name:'Dive 요청 보내기'}).click()
+  await gate.getByText(/기존 Idle 애니메이션 수정 요청/).waitFor()
+  const gameReply=page.waitForResponse(r=>r.url().endsWith('/dive/rig-edit')&&r.request().method()==='POST')
+  await approve.click();const gameResponse=await gameReply,gameBody=await gameResponse.json();assert.equal(gameResponse.status(),200,JSON.stringify(gameBody.error))
+  assert.equal(gameBody.plannerMode,'local-game-idle')
+  assert.deepEqual(eyeTracks(gameBody.document),existingEye)
+  assert.equal(gameBody.qa.soft.puppet.parts.length,4)
+  await gate.getByAltText('수정 포즈').waitFor();await approve.click();await gate.waitFor({state:'hidden'})
+  for(let i=0;i<60;i++){const check=validateRigDocument((await read()).boneRig.document,rig.assetIds);if(JSON.stringify(check)===JSON.stringify(gameBody.document)){actual=check;break}await page.waitForTimeout(100)}
+  assert.deepEqual(actual,gameBody.document);assert(!existsSync(plannerCalls))
   // Non-template mixed brief still uses provider for the remaining motion;
   // an omitted eyes array must not discard the explicit interval.
   const mixed='Idle 호흡을 부드럽게 해줘.\n3초마다 눈을 깜빡여줘.'
@@ -225,6 +244,14 @@ try{
   assert.deepEqual(eyeTracks(keepGeneric.document),existingEye)
   assert(keepGeneric.qa.warnings.some((w:string)=>w.includes('눈/그리기 순서 변경을 제외')))
   assert.deepEqual((await read()).boneRig.document,actual)
+  const localArea='현재 Idle 루프 수정 :\n- 유효하지 않은 경우 무시하고 나머지만 수행\nIdle:\n- 앞머리와 옆머리, 뒷 머리카락 끝이 부드럽게 바람에 살랑임\n- 흉곽(topwear 오른쪽 부분)이 눈에 띄게 많이 팽창·수축하며 호흡(심호흡하며 가슴이 오르내리는 것 표현, 메쉬와 리깅 둘 다 사용해도 좋음)\n- 나머지 몸은 살아있는 것 처럼 다른 간격과 방향으로 생생하게 움직인다'
+  const regionResult=await call('dive/rig-edit',{id:savedProject.id,revision:savedProject.revision,layer:original.id,provider:'codex',model:'codex-fixture',effort:'standard',animation:clip.id,prompt:localArea,confirmed:true,continuousEyes:true,puppetControls:true})
+  assert.equal(regionResult.plannerMode,'provider',regionResult.error)
+  assert.equal(regionResult.proposal.puppet.length,4)
+  assert.equal(regionResult.proposal.puppet.find((v:any)=>v.motion==='breath').region,'right')
+  assert.equal(regionResult.qa.soft.puppet.parts.length,4)
+  assert(regionResult.qa.warnings.some((w:string)=>w.includes('영역으로 메쉬 제어')))
+  assert.deepEqual(eyeTracks(regionResult.document),existingEye)
   // STR starts with disabled React. A 3-second edit plus whole-character click
   // must work with the actual server and approval, without replacing the clip.
   const react=actual.animations.find(a=>a.name==='React')!
@@ -273,6 +300,6 @@ try{
   const savedLocal=await read();assert.equal(savedLocal.boneRig.document.animations.find((a:any)=>a.name==='Reaction').duration,3)
   assert(savedLocal.boneRig.document.animations.find((a:any)=>a.name==='Reaction').timelines.length>0)
   assert.deepEqual(errors,[])
-  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled; combined hair/breath/eyes local proposal and mixed-provider omitted-eye recovery; existing blink preservation through a real second local compound request and provider conflict filtering; actual Codex fixture React 0.65 → 3 seconds, exact brow and arm keys, approved whole-character click binding; direct editor timed Korean keys without a CLI planning call.')
+  console.log('Dive Chat motion browser: exact clip and layer, explicit Claude proposal, both approval/rejection gates, no implicit ImageGen, stale ID rejected, persisted only approved clip; real periodic EyeOpen route, 3s interval and saved closed-lash reuse with hybrid enabled; combined hair/breath/eyes local proposal and mixed-provider omitted-eye recovery; existing blink preservation through a real second local compound request and provider conflict filtering; no-CLI natural game Idle; topwear-right and all hair roles with invalid mesh filtering; actual Codex fixture React 0.65 → 3 seconds, exact brow and arm keys, approved whole-character click binding; direct editor timed Korean keys without a CLI planning call.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}
