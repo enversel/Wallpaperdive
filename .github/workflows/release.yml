@@ -2,7 +2,7 @@ name: Windows Setup and draft release
 on:
   push:
     branches: [main, localization-preview]
-    paths: ['installer/**', '.github/workflows/release.yml']
+    paths: ['installer/**', 'launcher/**', '.github/workflows/release.yml']
   workflow_dispatch:
     inputs:
       prepare_draft:

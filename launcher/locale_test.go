@@ -38,12 +38,17 @@ func TestLocaleFileLocation(t *testing.T) {
 
 func TestLauncherTranslationCoverage(t *testing.T) {
  defer activeLocale.Store("ko-KR")
- for _,l:=range localeNames {
+ for index,l:=range localeNames {
   activeLocale.Store(l)
   for _,key:=range []string{"업데이트 확인","실행","폴더 선택","분절 엔진 선택 / 다운로드","언어","다운로드","이 엔진 사용"} {
    v:=tr(key)
    if v=="" || (l!="ko-KR" && v==key) {t.Fatalf("%s missing %s",l,key)}
-   if l!="ko-KR" && l!="en-US" && v==englishMessages[key] {t.Fatalf("%s unexpectedly fell back on control %s",l,key)}
+   // Identical words across languages are valid (e.g. German Download).
+   // Verify the actual catalog entry and that tr selects it instead of fallback.
+   if index>=2 {
+    row,ok:=localizedMessages[key]
+    if !ok || len(row)!=len(localeNames)-2 || row[index-2]=="" || v!=row[index-2] {t.Fatalf("%s missing or incorrect control translation %s",l,key)}
+   } else if l=="en-US" && (englishMessages[key]=="" || v!=englishMessages[key]) {t.Fatalf("missing English control translation %s",key)}
   }
   if strings.Contains(tr("새 업데이트 %d개 발견."),"%d")==false {t.Fatalf("%s missing format",l)}
  }
