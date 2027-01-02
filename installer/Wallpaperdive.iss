@@ -35,7 +35,7 @@ LanguageDetectionMethod=uilanguage
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
-Name: "chinese"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinese"; MessagesFile: "..\release-build\ChineseSimplified.isl"
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
@@ -224,6 +224,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   { Recheck silent installs too; the destination must not be arbitrary,
     contain user data, or host a running Wallpaperdive server. }
+  Log('Wallpaperdive Setup language: ' + ActiveLanguage());
   Result := DirectoryError();
 end;
 

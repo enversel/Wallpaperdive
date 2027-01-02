@@ -68,6 +68,14 @@ if (!(Test-Path -LiteralPath $ISCC)) {
     if ($LASTEXITCODE -ne 0) { throw 'Inno Setup installation failed.' }
 }
 if (!(Test-Path -LiteralPath $ISCC)) { throw 'Cannot find Inno Setup compiler.' }
+# Inno Setup 6.7.1 does not bundle Simplified Chinese. Use the matching upstream
+# language file from the exact compiler source tag and verify its bytes.
+# This is a build-only resource, not a runtime download or a system-wide change.
+$ChineseMessages = Join-Path $Build 'ChineseSimplified.isl'
+$ChineseSHA256 = '7d544b9bb1d142cfa11f2e5d3cc8abe2e55f8e066c5124e3772675aa236e1278'
+Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/jrsoftware/issrc/is-6_7_1/Files/Languages/Unofficial/ChineseSimplified.isl' -OutFile $ChineseMessages
+$ActualChineseSHA256 = (Get-FileHash -LiteralPath $ChineseMessages -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($ActualChineseSHA256 -ne $ChineseSHA256) { throw "Unexpected Simplified Chinese language file checksum: $ActualChineseSHA256" }
 & $ISCC "/DAppVersion=$Version" (Join-Path $PSScriptRoot 'Wallpaperdive.iss')
 if ($LASTEXITCODE -ne 0) { throw 'Setup compile failed.' }
 $Setup = Join-Path $Output 'Wallpaperdive-Setup.exe'

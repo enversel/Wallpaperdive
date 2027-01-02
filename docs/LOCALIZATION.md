@@ -51,7 +51,7 @@ v0.1.0의 실제 소스 확인을 기준으로 한 주요 번역 지점이다. �
 | 브라우저 에디터 | `apps/editor/main.tsx`, `studio.ts`, `Inspector.tsx`, `Stage.tsx`, `Assistant.tsx`, `DiveAgent.tsx`, `Dive.tsx`, `UecoWorkshop.tsx`, `controls.tsx` | 탭, 버튼, 툴팁, 안내, 모달, 경고, 접근성 이름, 기본 표시명 추출 |
 | 서버·진단 | `apps/server/index.ts`, `storage.ts`, `providers.ts`, `str.ts`, `str-repair.ts`, `rig-edit.ts`, `rig-diagnostics.ts`, `diagnostics.ts` | 사용자 표시 오류의 안정적인 코드·파라미터 분리, 기존 오류 메시지 호환 |
 | Windows 실행기 | `launcher/main_windows.go`, `core.go`, `engines_windows.go`, `engines.go`, `start.bat` | Win32 UTF-16 제어 요소, 메뉴·상태·오류, 명령 프롬프트 메시지 번역 |
-| Windows Setup | `installer/Wallpaperdive.iss`, `build.ps1` | Inno Setup 지원 언어 확인, 설치 화면/사용자 지정 메시지 번역, 데이터 보호 로직 불변 |
+| Windows Setup | `installer/Wallpaperdive.iss`, `build.ps1` | Inno Setup 설치 화면/사용자 지정 메시지 번역, 데이터 보호 로직 불변. 6.7.1에 내장되지 않은 간체 중국어 언어 파일은 동일 버전의 upstream 태그에서 빌드 시에만 내려받아 SHA-256 검증 |
 | 모델·분절 | `scripts/segmentation-engine.mjs`, `scripts/segmentation-runtime/` | 엔진 설명·용량·VRAM 표시와 진행 상태 번역, 원시 로그 및 다운로드 URL 유지 |
 | 자연어 행동 | `packages/motion-intent.ts`, `facial-intent.ts`, `blink-request.ts`, `apps/server/dive-agent.ts` | 기존 한국어/영어 행동·표정 사전을 다언어 입력과 별도로 확장 |
 | 내보내기 | `packages/properties.ts`, `wallpaper.ts`, `wallpaper-bone.ts`, `wallpaper-host.ts` | 기존 한국어/영어 속성 지원을 확장하되 독립 웹 재생 및 표준 속성 ID 유지 |

@@ -21,8 +21,9 @@ function Wait-Exit($Process, [int]$Seconds, [string]$Label) {
     if ($Process.ExitCode -ne 0) { throw "$Label exit code $($Process.ExitCode)." }
 }
 try {
-    $Process = Start-Process -FilePath $Setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-',"/DIR=`"$Target`"","/LOG=`"$InstallLog`"") -PassThru
+    $Process = Start-Process -FilePath $Setup -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LANG=chinese',"/DIR=`"$Target`"","/LOG=`"$InstallLog`"") -PassThru
     Wait-Exit $Process 180 'Setup'
+    if (!(Select-String -LiteralPath $InstallLog -SimpleMatch 'Wallpaperdive Setup language: chinese' -Quiet)) { throw 'Simplified Chinese setup language was not selected.' }
     $Exe = Join-Path $Target 'WallpaperdiveLauncher.exe'
     $Node = Join-Path $Target 'runtime\node\node.exe'
     if (!(Test-Path -LiteralPath $Exe) -or !(Test-Path -LiteralPath $Node) -or !(Test-Path -LiteralPath (Join-Path $Target '.wallpaperdive-release'))) { throw 'Installer missing expected application files.' }
