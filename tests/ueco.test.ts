@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {newWpdl,wpdlSchema,makeUecoPlan,autoHiddenMask,brushMask,layerFromMask,layerMask,maskContours,boundaryTrimap,uecoRaster,hiddenQuality,type ULayer} from '../packages/ueco.ts'
+import {newWpdl,wpdlSchema,makeUecoPlan,autoHiddenMask,brushMask,layerFromMask,layerMask,maskContours,boundaryTrimap,eraseUecoNodes,pointInUecoRect,uecoRaster,hiddenQuality,type ULayer} from '../packages/ueco.ts'
 import {compositeParts} from '../packages/decomposition.ts'
 import {writeLayeredPsd,readLayeredPsd} from '../apps/server/psd.ts'
 import {ddaySemanticPlan,type DdayState} from '../packages/dday.ts'
@@ -98,4 +98,33 @@ test('STR WPDL no 30-layer cap or byte-sized ownership overflow',()=>{
  assert.deepEqual(wpdlSchema.parse(JSON.parse(JSON.stringify(d))),d)
  const src=new Uint8Array(4*4*4).fill(255),p=makeUecoPlan(d,src,null)
  assert.equal(p.owner[0],301);assert.equal(p.parts[0].visibleCount,16)
+})
+
+
+test('STR rectangle deletion reconnects remaining nodes, removes tiny hole/island and promotes surviving rings',()=>{
+ const {d}=fixture(), l=d.layers[0],outer=rect(3,3,20,14),hole=rect(7,6,11,10),island=rect(24,22,28,26)
+ Object.assign(l,{points:outer,rings:[hole,island]})
+ assert.equal(eraseUecoNodes(l,p=>pointInUecoRect(p,[0,0],[1,1])),undefined)
+ // Reverse drag removes the four nodes of a hole without affecting the outer contour.
+ const removal=eraseUecoNodes(l,p=>pointInUecoRect(p,[12,12],[6,5]))!
+ assert.equal(removal.removed,4);assert.equal(removal.removedRings,1)
+ const after={...l,...removal.patch}
+ assert.deepEqual(after.points,outer);assert.deepEqual(after.rings,[island])
+ const dense={...l,points:[[3,3],[6,3],[10,3],[20,3],[20,14],[3,14]] as ULayer['points']}
+ const partial=eraseUecoNodes(dense,p=>pointInUecoRect(p,[5,2],[11,4]))!
+ assert.equal(partial.removed,2);assert.equal(partial.removedRings,0);assert.deepEqual(partial.patch.points,outer);assert.deepEqual(partial.patch.rings,[hole,island])
+ // The redundant collinear vertices were removed without changing the raster.
+ assert.deepEqual(layerMask(w,h,{...dense,...partial.patch}),layerMask(w,h,dense))
+ const beforeMask=layerMask(w,h,l),afterMask=layerMask(w,h,after)
+ assert.equal(beforeMask[8*w+9],0);assert.equal(afterMask[8*w+9],1)
+ const removePrimary=eraseUecoNodes(after,(_p,r)=>r===0)!
+ const promoted={...after,...removePrimary.patch}
+ assert.deepEqual(promoted.points,island);assert.equal(promoted.rings,undefined);assert.equal(promoted.closed,true)
+ assert.deepEqual(wpdlSchema.parse({...d,layers:[promoted,d.layers[1]]}).layers[0].points,island)
+ const triangle={...promoted,points:[[24,22],[28,22],[28,26]] as ULayer['points'],strokes:[{erase:false,radius:3,points:[[25,24]] as ULayer['points']}]}
+ const empty={...triangle,...eraseUecoNodes(triangle,(_p,_r,i)=>i===0)!.patch}
+ assert.equal(empty.closed,false);assert.deepEqual(empty.points,[]);assert.deepEqual(empty.strokes,[]);wpdlSchema.parse({...d,layers:[empty,d.layers[1]]})
+ assert.equal(l.rings?.length,2);assert.equal(l.points.length,4)
+ const draft={...l,closed:false,points:[[3,3],[5,5]] as ULayer['points'],rings:undefined}
+ assert.deepEqual(eraseUecoNodes(draft,(_p,_r,i)=>i===0)!.patch.points,[[5,5]])
 })

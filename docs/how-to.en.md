@@ -9,7 +9,7 @@
 
 [← Back to the README](../README.en.md)
 
-The screenshots show the current Korean-language interface. English translations of important controls are provided alongside the Korean labels where helpful.
+The screenshots are from the earlier Korean interface. In the latest source, the launcher and the editor’s globe menu let you select a language; the Windows display language is used by default. The released v0.1.0 installer remains the earlier build.
 
 > **v0.1.0 standard installer:** Install [Wallpaperdive-Setup.exe](https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe) and open the launcher. An internet connection is required on first launch. The screenshot below shows an earlier development launcher; the standard installer's Check for updates button opens the official Releases page. CLIs require separate installation and authentication. To install a CLI with npm, Node.js/npm must be available in Windows Command Prompt. See the [provider setup guide (Korean)](PROVIDERS.md) for dedicated authentication profiles for Gemini and Antigravity.
 

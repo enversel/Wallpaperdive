@@ -14,8 +14,8 @@
     "start": "tsx apps/server/index.ts",
     "dev": "npm run bundle && npm start",
     "test": "node --import tsx --test tests/*.test.ts",
-    "e2e": "npm run build && node --import tsx tests/browser.ts && node --import tsx tests/effects-browser.ts",
-    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/str-browser.ts && node --import tsx tests/library-browser.ts && node --import tsx tests/dive-agent-motion-browser.ts && node --import tsx tests/rig-pack-browser.ts && node --import tsx tests/soft-runtime-browser.ts",
+    "e2e": "npm run build && node --import tsx tests/browser.ts && node --import tsx tests/effects-browser.ts && node --import tsx tests/media-widget-browser.ts && node --import tsx tests/i18n-browser.ts",
+    "e2e:dive": "npm run build && node --import tsx tests/provider-ui.ts && node --import tsx tests/openbone-browser.ts && node --import tsx tests/half-occlusion-browser.ts && node --import tsx tests/native-motion-presets-browser.ts && node --import tsx tests/str-browser.ts && node --import tsx tests/library-browser.ts && node --import tsx tests/dive-agent-motion-browser.ts && node --import tsx tests/rig-pack-browser.ts && node --import tsx tests/soft-runtime-browser.ts",
     "e2e:str": "npm run build && node --import tsx tests/str-browser.ts"
   },
   "dependencies": {

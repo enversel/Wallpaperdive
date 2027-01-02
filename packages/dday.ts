@@ -78,7 +78,7 @@ export function fullPart(part:DecomposedPart,width:number,height:number){const r
 export function ddayWorkPart(s:DdayState){return cropPart(s.work,s.width,s.height,'dday_work','작업 중 · 남은 그림','other','center',0)}
 export function ddaySemanticPlan(s:DdayState):SemanticPlan{
  // Bounding rectangles here are metadata for PSD import, NOT extraction masks.
- return semanticPlan.parse({parts:s.layers.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,pivot:p.pivot,points:[[p.box.x/s.width,p.box.y/s.height],[(p.box.x+p.box.width)/s.width,p.box.y/s.height],[(p.box.x+p.box.width)/s.width,(p.box.y+p.box.height)/s.height],[p.box.x/s.width,(p.box.y+p.box.height)/s.height]]}))})
+ return semanticPlan.parse({parts:s.layers.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,halfOccludedBy:p.halfOccludedBy?.filter(id=>s.layers.some(v=>v.id===id)),pivot:p.pivot,points:[[p.box.x/s.width,p.box.y/s.height],[(p.box.x+p.box.width)/s.width,p.box.y/s.height],[(p.box.x+p.box.width)/s.width,(p.box.y+p.box.height)/s.height],[p.box.x/s.width,(p.box.y+p.box.height)/s.height]]}))})
 }
 export function ddayQa(s:DdayState){
  const work=ddayWorkPart(s)

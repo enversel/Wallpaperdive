@@ -1,3 +1,4 @@
+import {motionIntentText} from './motion-language.ts'
 // Conservative intent hints for Korean/English motion requests. These are
 // evidence-driven planning and review hints, not a text-to-motion generator
 // and not an authority on 3D anatomy or physical left/right.
@@ -150,7 +151,7 @@ function holdSeconds(text:string,kind:MotionKind){
 }
 const stages=(pairs:readonly [number,string][])=>pairs.map(([fraction,label])=>({fraction,label}))
 export function deriveMotionIntent(prompt:string,duration:number,anatomy:readonly MotionIntentPart[],document:OpenBoneDocument,verifiedChains?:readonly Pick<IntentChain,'upper'|'middle'|'end'>[]):MotionIntent{
- const text=prompt.normalize('NFKC').toLowerCase(),kind=classify(text)
+ const text=motionIntentText(prompt),kind=classify(text)
  const sides=requestedSide(text,kind),chains=identifyChains(anatomy,document).filter(c=>!verifiedChains||verifiedChains.some(v=>v.upper===c.upper&&v.middle===c.middle&&v.end===c.end)),warnings:string[]=[],guidance:string[]=[]
  const by=anatomy.filter(a=>a.bone&&document.skeleton.bones.some(b=>b.id===a.bone))
  const hips=[...new Set(by.filter(a=>a.role==='hips').map(a=>a.bone!))],pelvis=hips.length===1?hips[0]:undefined

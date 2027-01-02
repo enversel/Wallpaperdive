@@ -1,3 +1,4 @@
+import {pruneHalfOcclusionReferences} from './half-occlusion.ts'
 /** Conservative See-through corner-island cleanup. Native masks only; raw
  * restoration/depth evidence is never modified. */
 import {layerFromMask,layerMask,type Wpdl} from './ueco.ts'
@@ -76,5 +77,5 @@ export function cleanStrCornerDocument(d:Wpdl):{document:Wpdl,removedPixels:numb
   if(!replacement.closed){removedLayers++;removedPixels+=removed;continue}
   removedPixels+=removed;layers.push({...l,...replacement})
  }
- return removedPixels&&layers.length?{document:{...d,layers},removedPixels,removedLayers}:{document:d,removedPixels:0,removedLayers:0}
+ return removedPixels&&layers.length?{document:{...d,layers:pruneHalfOcclusionReferences(layers)},removedPixels,removedLayers}:{document:d,removedPixels:0,removedLayers:0}
 }

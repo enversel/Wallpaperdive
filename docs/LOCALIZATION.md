@@ -2,7 +2,10 @@
 
 - 작성일: **2026-12-30 (KST)**
 - 기준 버전: [v0.1.0 첫 공개판](https://github.com/enversel/Wallpaperdive/releases/tag/v0.1.0) (`a5ab72d`)
-- 상태: **계획·분석·설계**. 이번 변경에는 사용자 문서 번역만 포함하며, 설치기·실행기·편집기의 10개 언어 구현은 후속 작업으로 남긴다.
+- 상태: **2027-01-02 소스 로컬라이징 프리뷰**. 이전 문서의 단계별 설계에 이어, Windows 실행기/설치기, 편집기 공통 UI, STR 작업실, 사용자 속성 및 WE 내장 패널/미디어 문구에 10개 언어 선택을 연결했다.
+- 기존 공개 v0.1.0 설치 파일은 덮어쓰지 않는다. 설치·사용법 스크린샷과 출시 바이너리는 이전 한국어 버전일 수 있다.
+- 언어 설정 파일은 앱 데이터 폴더의 `locale.json` (버전 1)이다. 최초 Windows 표시 언어를 선택하고 편집기 상단 🌐 및 실행기 언어 선택에서 변경한다. 편집 중 프로젝트의 이름, 픽셀, 레이어 ID, 애니메이션, 사용자 캡션, 미디어 메타데이터는 번역하지 않는다.
+- 주요 현지화 대상과 테스트를 추가했다. 드물거나 동적인 기술 진단, 자유형 AI 응답과 일부 미이행 도움말은 원래 언어 또는 영어로 표시될 수 있다. 전체 원어민 검수와 실제 Wallpaper Engine 환경의 10개 UI 언어 실기 검증은 별도다.
 
 ## 1. 목표 및 언어 선정
 
@@ -53,7 +56,7 @@ v0.1.0의 실제 소스 확인을 기준으로 한 주요 번역 지점이다. �
 | 자연어 행동 | `packages/motion-intent.ts`, `facial-intent.ts`, `blink-request.ts`, `apps/server/dive-agent.ts` | 기존 한국어/영어 행동·표정 사전을 다언어 입력과 별도로 확장 |
 | 내보내기 | `packages/properties.ts`, `wallpaper.ts`, `wallpaper-bone.ts`, `wallpaper-host.ts` | 기존 한국어/영어 속성 지원을 확장하되 독립 웹 재생 및 표준 속성 ID 유지 |
 
-현재 `apps/editor/studio.ts`의 제공자 표시명과 탭 등은 한국어 문자열을 코드 안에 포함한다. `packages/motion-intent.ts`는 한국어/영어의 보수적 동작 힌트를 사용하고, `facial-intent.ts`에는 해당 두 언어의 표정 사전이 있다. `packages/properties.ts`의 `propertyGuide`는 이미 `ko-kr`, `en-us` 번역 객체를 생성하므로 이 방식을 유지·확장한다.
+기존 `apps/editor/studio.ts`의 제공자 표시명과 탭의 한국어 기본값은 데이터·호환성 때문에 유지하며, 편집기 표시 단계에서 번역한다. `packages/motion-intent.ts`는 한국어/영어의 보수적 동작 힌트를 사용하고, `facial-intent.ts`에는 해당 두 언어의 표정 사전이 있다. `packages/properties.ts`의 `propertyGuide`는 이미 `ko-kr`, `en-us` 번역 객체를 생성하므로 이 방식을 유지·확장한다.
 
 ## 4. 공통 국제화(i18n) 설계
 
@@ -83,7 +86,7 @@ v0.1.0의 실제 소스 확인을 기준으로 한 주요 번역 지점이다. �
 
 ### 4.2 언어 선택과 저장
 
-- 새 설치: Windows 사용자 언어(`GetUserDefaultLocaleName`)와 웹 브라우저 `navigator.languages`를 같은 정규화 표로 매핑한다. 지원하지 않는 언어는 영어, 기존 사용자(설정 없음)는 현재 한국어 UI를 유지하는 migration을 검토한다.
+- 새 설치: Windows 표시 언어(`GetUserPreferredUILanguages` / `GetUserDefaultUILanguage`)와 웹 브라우저 `navigator.languages`를 같은 정규화 표로 매핑한다. 지원하지 않는 언어는 영어, 기존 사용자(설정 없음)는 현재 한국어 UI를 유지하는 migration을 검토한다.
 - 편집기 설정 메뉴와 실행기의 언어 선택 드롭다운에는 언어 고유 명칭을 표시한다. 선택을 즉시 반영하거나 실행기 재시작이 필요하면 이유를 표시한다. 언어 변경은 모델 다운로드/서버 재설치 사유가 아니다.
 - 앱 단위의 검증된 locale만 기존 로컬 데이터 위치의 별도 사용자 환경설정(예: `%LOCALAPPDATA%\Wallpaperdive\preferences.json`)에 원자적으로 저장한다. 프로젝트 파일이나 WPDL에 locale을 강제 삽입하지 않는다. 인증, API 키 및 모델 저장 설정은 건드리지 않는다. 서버 포트·새 브라우저에서도 공유 가능한 구조로 설계하되, 현재 사용자의 설정을 덮어쓰지 않는다.
 - `ko`, `en`, `ja`, `zh-Hans` 및 OS 대소문자·지역 표기 차이를 매핑한다. `zh-Hant`는 간체로 강제 전환하지 않고 영어 또는 사용자가 고른 언어로 fallback한다.

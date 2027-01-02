@@ -22,7 +22,7 @@
   <a href="https://github.com/enversel/Wallpaperdive/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/enversel/Wallpaperdive?label=Release&color=43C6AC"/></a>
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4"/>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-7ECF88"/></a>
-  <img alt="Language: Korean" src="https://img.shields.io/badge/Language-Korean-5B6270"/>
+  <img alt="UI languages: 10 (source preview)" src="https://img.shields.io/badge/UI-10%20languages-5B6270"/>
 </p>
 
 <p align="center">
@@ -40,6 +40,8 @@
 Windows에서 일러스트를 직접 편집하고, 캐릭터 리깅과 다양한 움직임·상호작용을 추가하여 **Wallpaper Engine용 Web 배경화면**을 만드는 무료 오픈소스 제작 도구입니다.
 
 로컬 편집기에 AI를 선택적으로 연결할 수 있으며, 원하는 그림과 움직임을 직접 수정하고 검수할 수 있습니다. 완성된 배경화면은 독립적인 HTML 기반 프로젝트로 내보내며, 재생할 때 Node.js·AI 계정·인터넷 연결이 필요하지 않습니다.
+
+> **최신 소스의 다국어 UI (프리뷰):** Windows 표시 언어를 자동 감지하고 상단 🌐 메뉴에서 10개 언어를 선택할 수 있습니다. Launcher와 편집기는 언어 설정을 공유합니다. 현재 공개된 v0.1.0 다운로드 파일과 가이드 스크린샷은 이전 한국어 빌드일 수 있습니다. 일부 전문 기술 진단 및 동적 안내는 영어/한국어 원문이 표시될 수 있습니다.
 
 ## 주요 기능
 
@@ -114,7 +116,7 @@ AI 계정, CLI 설치, 모델 다운로드 없이 기본 샘플을 체험할 수
 | [AI 제공자 설정](docs/PROVIDERS.md) | CLI 인증·이미지 생성·전송·비용 |
 | [내보내기 가이드](docs/EXPORT.md) | Wallpaper Engine Web 프로젝트 / OpenBone |
 | [테스트 기록](docs/TESTING.md) | 검증 범위와 알려진 제한 사항 |
-| [로컬라이징 계획](docs/LOCALIZATION.md) | 향후 10개 언어 UI·AI·내보내기 설계 (아직 구현 전) |
+| [로컬라이징 계획](docs/LOCALIZATION.md) | 10개 언어 UI·AI·내보내기 구조와 검증 범위 |
 
 <details>
 <summary>개발자용: 소스에서 실행</summary>

@@ -1,7 +1,7 @@
 import sharp from 'sharp'
 import {createCanvas,loadImage} from '@napi-rs/canvas'
 import {OpenBoneInstance,seekAnimation} from '@openbone/runtime'
-import {CanvasRenderer} from '@openbone/render-canvas'
+import {HalfOcclusionCanvasRenderer} from '../../packages/half-occlusion-renderer.ts'
 import type {OpenBoneDocument} from '@openbone/core'
 import {validateRigDocument} from '../../packages/openbone-contract.ts'
 import {createHash} from 'node:crypto'
@@ -19,12 +19,12 @@ async function frames(d:OpenBoneDocument,pngs:ReadonlyMap<string,Buffer>,clipId:
  if(!clip)throw Error('렌더 검수 클립 누락')
  const images=new Map(await Promise.all(checked.images.map(async a=>{const b=pngs.get(a.src);if(!b||createHash('sha256').update(b).digest('hex')+'.png'!==a.src)throw Error('모션 이미지 해시 오류');return [a.id,await loadImage(b)] as const})))
  const zoom=Math.min(1,size/Math.max(d.width,d.height)),w=Math.max(1,Math.round(d.width*zoom)),h=Math.max(1,Math.round(d.height*zoom))
- const canvas=createCanvas(w,h),instance=new OpenBoneInstance(checked),renderer=new CanvasRenderer(canvas.getContext('2d') as unknown as CanvasRenderingContext2D,id=>images.get(id) as any)
+ const canvas=createCanvas(w,h),instance=new OpenBoneInstance(checked),renderer=new HalfOcclusionCanvasRenderer(canvas.getContext('2d') as unknown as CanvasRenderingContext2D,id=>images.get(id) as any,()=>createCanvas(1,1).getContext('2d') as unknown as CanvasRenderingContext2D)
  try{
   const out:Buffer[]=[]
   for(const time of times){seekAnimation(instance.skeleton,clip,time);renderer.render(instance.skeleton,{view:{x:0,y:0,zoom},background:null});out.push(canvas.toBuffer('image/png'))}
   return {imgs:out,w,h}
- }finally{instance.dispose()}
+ }finally{renderer.dispose();instance.dispose()}
 }
 
 /** One optional initial visual reference: same setup pose as the numeric

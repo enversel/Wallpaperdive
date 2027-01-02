@@ -1,3 +1,5 @@
+import {ui} from './coreMessages'
+import {LOCALES,localeNames,setLocale,useLocale,useLocaleSync} from './locale'
 import {EditorErrorBoundary} from './EditorErrorBoundary'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
@@ -32,6 +34,7 @@ import {
   X,
   Play,
   HardDrive,
+  Globe,
 } from 'lucide-react'
 import { categories, type Category, type Project } from '../../packages/schema'
 import { assetUsage } from '../../packages/library'
@@ -67,21 +70,21 @@ function LayersPanel({ s }: { s: Studio }) {
       <div className="panel">
         <h3>
           <Layers />
-          레이어 <small>{p.layers.length}</small>
+          {ui("레이어")} <small>{p.layers.length}</small>
           <b />
           <Icon
-            title="위로"
+            title={ui("위로")}
             i={ArrowUp}
             disabled={index < 0 || index === p.layers.length - 1}
             click={() => reorder(s.selected!, index + 1)}
           />
           <Icon
-            title="아래로"
+            title={ui("아래로")}
             i={ArrowDown}
             disabled={index <= 0}
             click={() => reorder(s.selected!, index - 1)}
           />
-          <Icon title="색상 레이어 추가" i={Plus} click={() => s.add()} />
+          <Icon title={ui("색상 레이어 추가")} i={Plus} click={() => s.add()} />
         </h3>
         {p.layers
           .slice()
@@ -99,26 +102,26 @@ function LayersPanel({ s }: { s: Studio }) {
                 <span className="thumb" style={{ backgroundColor: l.assetId ? '' : l.color }}>
                   {l.assetId && <img src={locationOf(p, l.assetId)} />}
                 </span>
-                <span>{l.name || '레이어'}</span>
+                <span>{l.name || ui('레이어')}</span>
               </button>
               <Icon
-                title={l.locked ? '잠금 해제' : '잠금'}
+                title={l.locked ? ui("잠금 해제") : ui("잠금")}
                 i={l.locked ? Lock : LockOpen}
                 click={() => s.edit({ locked: !l.locked }, l.id)}
               />
               <Icon
-                title={l.visible ? '숨기기' : '표시'}
+                title={l.visible ? ui("숨기기") : ui("표시")}
                 i={l.visible ? Eye : EyeOff}
                 click={() => s.edit({ visible: !l.visible }, l.id)}
               />
             </div>
           ))}
-        {!p.layers.length && <p>아래에서 에셋을 가져오세요.</p>}
+        {!p.layers.length && <p>{ui("아래에서 에셋을 가져오세요.")}</p>}
       </div>
       <div className="panel library">
         <h3>
           <Picture />
-          에셋 라이브러리 <small>{p.assets.length}</small>
+          {ui("에셋 라이브러리")} <small>{p.assets.length}</small>
         </h3>
         <input
           type="file"
@@ -132,45 +135,45 @@ function LayersPanel({ s }: { s: Studio }) {
           }}
         />
         <label className="row">
-          가져올 분류
+          {ui("가져올 분류")}
           <select
-            aria-label="가져올 분류"
+            aria-label={ui("가져올 분류")}
             value={s.category}
             onChange={(e) => s.categorize(e.target.value as Category)}
           >
             {categories.map((c) => (
-              <option key={c}>{c}</option>
+              <option key={c} value={c}>{ui(c)}</option>
             ))}
           </select>
         </label>
         <button className="import" onClick={() => file.current?.click()}>
           <Upload />
-          이미지 가져오기
+          {ui("이미지 가져오기")}
         </button>
         <div className="assets">
           {p.assets.map((a) => (
             <div className="asset-card" key={a.id}>
-              <button className="asset-add" title={a.name + ' · 레이어에 추가'} onClick={() => s.add(a)}>
+              <button className="asset-add" title={ui('{name} · 레이어에 추가',{name:a.name})} onClick={() => s.add(a)}>
                 <span className="thumb">
                   <img src={locationOf(p, a.id)} />
                 </span>
                 <span>
-                  {a.category && <small>{a.category} · </small>}
+                  {a.category && <small>{ui(a.category)} · </small>}
                   {a.name}
                 </span>
               </button>
               <button
                 type="button"
                 className="delete-item"
-                aria-label={a.name + ' 에셋 삭제'}
-                title={assetUsage(p, a.id).length ? '사용 중 · 연결된 레이어/에셋을 먼저 정리하세요' : '에셋 삭제'}
+                aria-label={ui('{name} 에셋 삭제',{name:a.name})}
+                title={assetUsage(p, a.id).length ? ui('사용 중 · 연결된 레이어/에셋을 먼저 정리하세요') : ui("에셋 삭제")}
                 onClick={() => {
                   if (assetUsage(s.data.current, a.id).length) {
                     // Surface the dependency instead of deleting a live asset.
                     s.removeAsset(a.id).catch(s.report)
                     return
                   }
-                  if (confirm('"' + a.name + '" 에셋을 라이브러리에서 삭제할까요? 실행 취소와 이전 버전을 위해 파일은 보존됩니다.'))
+                  if (confirm(ui('"{name}" 에셋을 라이브러리에서 삭제할까요? 실행 취소와 이전 버전을 위해 파일은 보존됩니다.',{name:a.name})))
                     s.removeAsset(a.id).catch(s.report)
                 }}
               >
@@ -184,6 +187,7 @@ function LayersPanel({ s }: { s: Studio }) {
   )
 }
 function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOnEmpty?: boolean) => Promise<void> }) {
+  const locale = useLocale()
   const s = useStudio(state.project, state.history)
   const { p, tab, setTab } = s
   const [menu, toggle] = useState(false),
@@ -221,7 +225,7 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
     else await open(r.id)
   }
   async function deleteProject(d: SavedProject) {
-    if (deletion.current || !confirm('"' + d.title + '" 저장된 프로젝트를 삭제할까요? 데이터 폴더의 휴지통에 보관됩니다.')) return
+    if (deletion.current || !confirm(ui('"{name}" 저장된 프로젝트를 삭제할까요? 데이터 폴더의 휴지통에 보관됩니다.',{name:d.title}))) return
     deletion.current = true
     setDeleting(d.id)
     try {
@@ -301,11 +305,11 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
         </button>
         <button className="saved" onClick={() => s.flush().catch(s.report)}>
           <CloudCheck />
-          {s.status}
+          {ui(s.status)}
         </button>
         <i />
-        <Icon i={Undo2} title="실행 취소" disabled={!s.data.before.length} click={() => s.undo()} />
-        <Icon i={Redo2} title="다시 실행" disabled={!s.data.after.length} click={() => s.undo(true)} />
+        <Icon i={Undo2} title={ui("실행 취소")} disabled={!s.data.before.length} click={() => s.undo()} />
+        <Icon i={Redo2} title={ui("다시 실행")} disabled={!s.data.after.length} click={() => s.undo(true)} />
         <b />
         <button
           className="outline"
@@ -315,7 +319,7 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
           }}
         >
           <Play />
-          미리보기
+          {ui("미리보기")}
         </button>
         <button
           className="primary"
@@ -326,8 +330,14 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
           }}
         >
           <Download />
-          내보내기
+          {ui("내보내기")}
         </button>
+        <label className="editor-language" title={ui('언어')}>
+          <Globe size={16} aria-hidden="true" />
+          <select aria-label={ui('언어')} data-editor-language value={locale} onChange={e=>setLocale(e.target.value)}>
+            {LOCALES.map(code=><option key={code} value={code}>{localeNames[code]}</option>)}
+          </select>
+        </label>
       </header>
       <nav>
         {tabs.map((label, i) => {
@@ -343,7 +353,7 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
               }}
             >
               <I />
-              {label}
+              {ui(label)}
             </button>
           )
         })}
@@ -374,7 +384,7 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
             {!s.ai && tab !== 0 && (
               <button className="ask" onClick={() => s.chat(true)}>
                 <Sparkles />
-                AI 도우미
+                {ui("AI 도우미")}
                 <b />
                 <ChevronDown />
               </button>
@@ -383,29 +393,29 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
         )}
       </div>
       <footer>
-        <Icon i={PanelLeft} title="레이어 패널" click={() => L(!left)} />
+        <Icon i={PanelLeft} title={ui("레이어 패널")} click={() => L(!left)} />
         <i />
         <HardDrive />
-        로컬 프로젝트 <span>·</span> <Layers />
-        {p.layers.length} 레이어 <span>·</span> 예상 텍스처{' '}
+        {ui("로컬 프로젝트")} <span>·</span> <Layers />
+        {p.layers.length} {ui("레이어")} <span>·</span> {ui("예상 텍스처")}{' '}
         {(p.assets.reduce((n, a) => n + a.width * a.height * 4, 0) / 1048576).toFixed(1)} MiB
         <b />
         <span className="live" />
-        로컬 모드
+        {ui("로컬 모드")}
         <i />
-        <Icon i={PanelRight} title="속성 패널" click={() => R(!right)} />
+        <Icon i={PanelRight} title={ui("속성 패널")} click={() => R(!right)} />
       </footer>
       {menu && (
         <div className="shade" onMouseDown={() => !deletion.current && toggle(false)}>
           <div className="modal" inert={!!deleting} aria-busy={!!deleting} onMouseDown={(e) => e.stopPropagation()}>
             <h3>
               <FolderOpen />
-              프로젝트
+              {ui("프로젝트")}
               <b />
-              <Icon title="닫기" i={X} click={() => toggle(false)} />
+              <Icon title={ui("닫기")} i={X} click={() => toggle(false)} />
             </h3>
             <input
-              aria-label="프로젝트 이름"
+              aria-label={ui("프로젝트 이름")}
               value={title}
               onChange={(e) => rename(e.target.value)}
               maxLength={128}
@@ -418,15 +428,15 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
                   toggle(false)
                 }}
               >
-                이름 변경
+                {ui("이름 변경")}
               </button>
-              <button onClick={() => action('create').catch(s.report)}>새 프로젝트</button>
+              <button onClick={() => action('create').catch(s.report)}>{ui("새 프로젝트")}</button>
               <button onClick={() => action('create', { sample: true }).catch(s.report)}>
-                샘플 생성
+                {ui("샘플 생성")}
               </button>
-              <button onClick={() => action('duplicate').catch(s.report)}>복제</button>
+              <button onClick={() => action('duplicate').catch(s.report)}>{ui("복제")}</button>
             </div>
-            <h4>저장된 프로젝트</h4>
+            <h4>{ui("저장된 프로젝트")}</h4>
             {projects.map((d) => (
               <div className="saved-project-row" key={d.id}>
                 <button
@@ -445,17 +455,17 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
                 <button
                   type="button"
                   className="delete-item"
-                  aria-label={d.title + ' 프로젝트 삭제'}
-                  title="프로젝트 삭제"
+                  aria-label={ui('{name} 프로젝트 삭제',{name:d.title})}
+                  title={ui("프로젝트 삭제")}
                   onClick={() => deleteProject(d).catch(s.report)}
                 ><Trash2 /></button>
               </div>
             ))}
-            <h4>복원 및 백업</h4>
+            <h4>{ui("복원 및 백업")}</h4>
             <div className="chips">
-              <button onClick={() => action('backup').catch(s.report)}>백업 다운로드</button>
+              <button onClick={() => action('backup').catch(s.report)}>{ui("백업 다운로드")}</button>
               <label className="outline">
-                백업 불러오기
+                {ui("백업 불러오기")}
                 <input
                   hidden
                   type="file"
@@ -476,7 +486,7 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
                 disabled={!s.data.rev}
                 onClick={async () => {
                   const number = prompt(
-                    '복원할 버전 번호 (0 ~ ' + (s.data.rev - 1) + ')',
+                    ui('복원할 버전 번호 (0 ~ {max})',{max:s.data.rev-1}),
                     String(s.data.rev - 1),
                   )
                   if (number)
@@ -490,7 +500,7 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
                     }
                 }}
               >
-                이전 버전 복원
+                {ui("이전 버전 복원")}
               </button>
             </div>
             <Analyze s={s} close={() => toggle(false)} />
@@ -500,7 +510,7 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
       <DiveAgent s={s} showRight={()=>R(true)} restoredSheet={false}/>
       {s.error && (
         <button className="error" onClick={() => s.setError('')}>
-          {s.error}
+          {ui(s.error)}
           <X />
         </button>
       )}
@@ -508,6 +518,8 @@ function StudioApp({ state, open }: { state: State; open: (id?: string, sampleOn
   )
 }
 function App() {
+  useLocaleSync()
+  useLocale()
   const [state, show] = useState<State>(),
     [error, fail] = useState('')
   async function open(id?: string, sampleOnEmpty = true) {
@@ -522,7 +534,7 @@ function App() {
   return state ? (
     <StudioApp key={state.project.id} state={state} open={open} />
   ) : (
-    <p>{error || '프로젝트를 여는 중…'}</p>
+    <p>{error ? ui(error) : ui('프로젝트를 여는 중…')}</p>
   )
 }
 createRoot(document.getElementById('root')!).render(<EditorErrorBoundary scope="studio"><App /></EditorErrorBoundary>)

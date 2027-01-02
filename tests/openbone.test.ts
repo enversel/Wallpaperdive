@@ -4,7 +4,7 @@ import sharp from 'sharp'
 import { createRig, exportRigHtml, renderRigPreview } from '../apps/server/openbone'
 import { fixture } from './openbone-fixture'
 import { instantiateRig, validateRigDocument } from '../packages/openbone-runtime'
-import {createRigClip,deleteRigClip,clipTrigger,playableClips,setRigClipKey} from '../packages/rig-clips'
+import {createRigClip,deleteRigClip,clipTrigger,playableClips,resizeRigClip,enableRigReact,setRigClipKey} from '../packages/rig-clips'
 import {findRigClickRegion} from '../packages/renderer'
 import type {RigClickRegion} from '../packages/schema'
 test('native OpenBone weighted rig, local PNG rendering and movement',async()=>{
@@ -123,4 +123,26 @@ test('new rig rejects a central body part below a movable limb ancestor',async()
  // Acyclic face → hair → tail → body: indirect limb ancestor must be rejected.
  const changed=parts.map(p=>p.id==='face'?{...p,parentId:'hair'}:p.id==='hair'?{...p,parentId:'tail'}:p)
  await assert.rejects(createRig({width:120,height:120,parts:changed}),/중심 부위/)
+})
+
+test('STR disabled React can be explicitly enabled, resized to three seconds and returns to Idle without altering other clips',async()=>{
+ const {document,pngs}=await fixture(),ids=[...pngs.keys()],copy=structuredClone(document),l=copy.stateMachines[0].layers[0],reactState=l.states.find(s=>s.name==='React')!
+ l.transitions=l.transitions.filter(t=>t.to!==reactState.id)
+ const old=copy.animations.find(a=>a.name==='React')!
+ assert.equal(old.duration,.65);assert(!playableClips(copy).some(a=>a.id===old.id))
+ const resized=resizeRigClip(copy,ids,old.id,3)
+ const target=resized.animations.find(a=>a.id===old.id)!
+ assert.equal(target.duration,3)
+ assert.equal(target.timelines[0].keys.at(-1)!.time,3)
+ assert.deepEqual(resized.animations.filter(a=>a.id!==old.id),copy.animations.filter(a=>a.id!==old.id))
+ assert.deepEqual(resized.stateMachines,copy.stateMachines)
+ const d=enableRigReact(resized,ids)
+ assert.deepEqual(d.animations,resized.animations);assert.deepEqual(enableRigReact(d,ids),d)
+ const player=instantiateRig(d,ids)
+ const state=()=>Object.values(player.stateMachine!.activeStates)[0]
+ player.stateMachine!.fire('interact');player.advance(.05);assert.equal(state(),'React')
+ for(let i=0;i<120;i++)player.advance(1/60)
+ assert.equal(state(),'React')
+ for(let i=0;i<100;i++)player.advance(1/60)
+ assert.equal(state(),'Idle');player.dispose()
 })

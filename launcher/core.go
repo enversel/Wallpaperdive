@@ -48,12 +48,12 @@ func validateRoot(dir string) (string, error) {
 	}
 	root, err := filepath.EvalSymlinks(abs)
 	if err != nil {
-		return "", fmt.Errorf("프로젝트 폴더를 확인하세요.")
+		return "", errors.New(tr("프로젝트 폴더를 확인하세요."))
 	}
 	for _, name := range []string{"start.bat", "package.json", "package-lock.json"} {
 		f, e := os.Lstat(filepath.Join(root, name))
 		if e != nil || !f.Mode().IsRegular() {
-			return "", fmt.Errorf("선택한 폴더에 Wallpaperdive의 %s 파일이 없습니다.", name)
+			return "", fmt.Errorf(tr("선택한 폴더에 Wallpaperdive의 %s 파일이 없습니다."), name)
 		}
 	}
 	b, err := os.ReadFile(filepath.Join(root, "package.json"))
@@ -65,7 +65,7 @@ func validateRoot(dir string) (string, error) {
 		Scripts map[string]string `json:"scripts"`
 	}
 	if json.Unmarshal(b, &pkg) != nil || pkg.Name != "wallpaperdive" || pkg.Scripts["start"] == "" || pkg.Scripts["build"] == "" {
-		return "", errors.New("Wallpaperdive 프로젝트 폴더를 선택하세요.")
+		return "", errors.New(tr("Wallpaperdive 프로젝트 폴더를 선택하세요."))
 	}
 	return root, nil
 }
@@ -106,9 +106,9 @@ func runCommand(ctx context.Context, dir, name string, args ...string) (string, 
 	result := strings.TrimSpace(buf.String())
 	if err != nil {
 		if ctx.Err() != nil {
-			return result, fmt.Errorf("시간 제한 또는 취소: %w", ctx.Err())
+			return result, fmt.Errorf(tr("시간 제한 또는 취소: %w"), ctx.Err())
 		}
-		return result, fmt.Errorf("명령 실패: %s\n%s", filepath.Base(name), tail(result, 6500))
+		return result, fmt.Errorf(tr("명령 실패: %s\n%s"), filepath.Base(name), tail(result, 6500))
 	}
 	return result, nil
 }
@@ -135,7 +135,7 @@ func (b *boundedOutput) String() string { return string(b.b) }
 func tool(name string) (string, error) {
 	p, err := exec.LookPath(name)
 	if err != nil || !filepath.IsAbs(p) {
-		return "", fmt.Errorf("%s가 PATH에 없습니다. 설치 후 다시 실행하세요.", name)
+		return "", fmt.Errorf(tr("%s가 PATH에 없습니다. 설치 후 다시 실행하세요."), name)
 	}
 	return p, nil
 }
@@ -156,7 +156,7 @@ func releaseInstall(root string) bool {
 func bundledNode(root string) (string, error) {
 	canonical, rootErr := filepath.EvalSymlinks(root)
 	if rootErr != nil {
-		return "", errors.New("설치 폴더를 확인할 수 없습니다.")
+		return "", errors.New(tr("설치 폴더를 확인할 수 없습니다."))
 	}
 	root = canonical
 	p := filepath.Join(root, "runtime", "node", "node.exe")
@@ -167,18 +167,18 @@ func bundledNode(root string) (string, error) {
 		clean, resolved = strings.ToLower(clean), strings.ToLower(resolved)
 	}
 	if err != nil || !info.Mode().IsRegular() || resolveErr != nil || clean != resolved {
-		return "", errors.New("설치된 Node.js 런타임을 찾을 수 없습니다. 공식 Setup 파일로 재설치하세요.")
+		return "", errors.New(tr("설치된 Node.js 런타임을 찾을 수 없습니다. 공식 Setup 파일로 재설치하세요."))
 	}
 	// Reject directory junctions/symlinks that resolve outside the validated
 	// app root, rather than letting an arbitrary path enter the child PATH.
 	for _, dir := range []string{filepath.Join(root, "runtime"), filepath.Join(root, "runtime", "node")} {
 		st, e := os.Lstat(dir)
 		if e != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
-			return "", errors.New("설치된 Node.js 런타임 폴더를 확인할 수 없습니다.")
+			return "", errors.New(tr("설치된 Node.js 런타임 폴더를 확인할 수 없습니다."))
 		}
 	}
 	if !fileExists(filepath.Join(filepath.Dir(p), "node_modules", "npm", "bin", "npm-cli.js")) {
-		return "", errors.New("설치된 npm을 찾을 수 없습니다. 공식 Setup 파일로 재설치하세요.")
+		return "", errors.New(tr("설치된 npm을 찾을 수 없습니다. 공식 Setup 파일로 재설치하세요."))
 	}
 	return p, nil
 }
@@ -216,37 +216,37 @@ func gitStateTo(ctx context.Context, root, git, remoteCommit string, run runner)
 	var u Update
 	out, err := run(ctx, root, git, "rev-parse", "--show-toplevel")
 	if err != nil || !samePath(root, out) {
-		return u, errors.New("Git 저장소가 아닌 설치본입니다. 서버 실행은 가능하지만 Git 업데이트는 지원하지 않습니다.")
+		return u, errors.New(tr("Git 저장소가 아닌 설치본입니다. 서버 실행은 가능하지만 Git 업데이트는 지원하지 않습니다."))
 	}
 	// Restrict network fetch to the actual official repository with the current
 	// tracked branch. Never switch branches, override a remote, or reset files.
 	out, err = run(ctx, root, git, "remote", "get-url", "origin")
 	if err != nil || !officialRemote(out) {
-		return u, errors.New("공식 Wallpaperdive origin이 아니므로 실행기 업데이트를 중단했습니다.")
+		return u, errors.New(tr("공식 Wallpaperdive origin이 아니므로 실행기 업데이트를 중단했습니다."))
 	}
 	u.Branch, err = run(ctx, root, git, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || u.Branch == "" {
-		return u, errors.New("현재 브랜치가 없습니다. detached HEAD에서는 업데이트하지 않습니다.")
+		return u, errors.New(tr("현재 브랜치가 없습니다. detached HEAD에서는 업데이트하지 않습니다."))
 	}
 	target := "@{upstream}"
 	if remoteCommit == "" {
 		upstream, err := run(ctx, root, git, "rev-parse", "--abbrev-ref", "--symbolic-full-name", target)
 		if err != nil || upstream != "origin/"+u.Branch {
-			return u, errors.New("현재 브랜치가 origin의 동명 브랜치를 추적하지 않습니다.")
+			return u, errors.New(tr("현재 브랜치가 origin의 동명 브랜치를 추적하지 않습니다."))
 		}
 	} else {
 		if !sumRE.MatchString(remoteCommit) {
-			return u, errors.New("원격 커밋을 확인하지 못했습니다.")
+			return u, errors.New(tr("원격 커밋을 확인하지 못했습니다."))
 		}
 		target = remoteCommit
 	}
 	u.Local, err = run(ctx, root, git, "rev-parse", "HEAD")
 	if err != nil || !sumRE.MatchString(u.Local) {
-		return u, errors.New("현재 커밋을 확인하지 못했습니다.")
+		return u, errors.New(tr("현재 커밋을 확인하지 못했습니다."))
 	}
 	u.Remote, err = run(ctx, root, git, "rev-parse", target)
 	if err != nil || !sumRE.MatchString(u.Remote) {
-		return u, errors.New("원격 커밋을 확인하지 못했습니다.")
+		return u, errors.New(tr("원격 커밋을 확인하지 못했습니다."))
 	}
 	out, err = run(ctx, root, git, "rev-list", "--left-right", "--count", "HEAD..."+target)
 	if err != nil {
@@ -254,7 +254,7 @@ func gitStateTo(ctx context.Context, root, git, remoteCommit string, run runner)
 	}
 	n, scan := fmt.Sscan(out, &u.Ahead, &u.Behind)
 	if n != 2 || scan != nil || u.Ahead < 0 || u.Behind < 0 {
-		return u, errors.New("업데이트 차이를 확인하지 못했습니다.")
+		return u, errors.New(tr("업데이트 차이를 확인하지 못했습니다."))
 	}
 	out, err = run(ctx, root, git, "status", "--porcelain", "--untracked-files=all")
 	if err != nil {
@@ -284,7 +284,7 @@ func checkUpdate(ctx context.Context, root, git string, run runner) (Update, err
 		return after, err
 	}
 	if before.Branch != after.Branch || before.Local != after.Local {
-		return Update{}, errors.New("확인 중 브랜치 또는 로컬 커밋이 바뀌었습니다. 다시 확인하세요.")
+		return Update{}, errors.New(tr("확인 중 브랜치 또는 로컬 커밋이 바뀌었습니다. 다시 확인하세요."))
 	}
 	return after, nil
 }
@@ -305,13 +305,13 @@ func newestBranch(out, current string) (branchHead, error) {
 		}
 		fields := strings.Split(line, "\t")
 		if len(fields) < 3 || len(fields) > 4 {
-			return best, errors.New("원격 브랜치 목록 형식 오류")
+			return best, errors.New(tr("원격 브랜치 목록 형식 오류"))
 		}
 		if len(fields) == 4 && fields[3] != "" {
 			continue
 		}
 		if !strings.HasPrefix(fields[2], "refs/remotes/origin/") {
-			return best, errors.New("원격 브랜치 형식 오류")
+			return best, errors.New(tr("원격 브랜치 형식 오류"))
 		}
 		name := strings.TrimPrefix(fields[2], "refs/remotes/origin/")
 		if name == "HEAD" {
@@ -319,7 +319,7 @@ func newestBranch(out, current string) (branchHead, error) {
 		}
 		stamp, err := strconv.ParseInt(fields[0], 10, 64)
 		if err != nil || stamp < 0 || !sumRE.MatchString(fields[1]) || name == "" || strings.HasPrefix(name, "-") || len(name) > 255 {
-			return best, errors.New("원격 브랜치 또는 커밋 정보 오류")
+			return best, errors.New(tr("원격 브랜치 또는 커밋 정보 오류"))
 		}
 		candidate := branchHead{name, fields[1], stamp}
 		if best.name == "" || candidate.unix > best.unix || (candidate.unix == best.unix && (candidate.name == current || best.name != current && candidate.name < best.name)) {
@@ -327,7 +327,7 @@ func newestBranch(out, current string) (branchHead, error) {
 		}
 	}
 	if best.name == "" {
-		return best, errors.New("공식 원격 브랜치가 없습니다.")
+		return best, errors.New(tr("공식 원격 브랜치가 없습니다."))
 	}
 	return best, nil
 }
@@ -336,19 +336,19 @@ func checkLatestBranchUpdate(ctx context.Context, root, git string, run runner) 
 	// on the current branch upstream: it might have been renamed or removed.
 	top, err := run(ctx, root, git, "rev-parse", "--show-toplevel")
 	if err != nil || !samePath(root, top) {
-		return Update{}, errors.New("Git 프로젝트 폴더를 확인하세요.")
+		return Update{}, errors.New(tr("Git 프로젝트 폴더를 확인하세요."))
 	}
 	origin, err := run(ctx, root, git, "remote", "get-url", "origin")
 	if err != nil || !officialRemote(origin) {
-		return Update{}, errors.New("공식 Wallpaperdive origin이 아닙니다.")
+		return Update{}, errors.New(tr("공식 Wallpaperdive origin이 아닙니다."))
 	}
 	branch, err := run(ctx, root, git, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || branch == "" {
-		return Update{}, errors.New("업데이트할 로컬 브랜치가 없습니다.")
+		return Update{}, errors.New(tr("업데이트할 로컬 브랜치가 없습니다."))
 	}
 	head, err := run(ctx, root, git, "rev-parse", "HEAD")
 	if err != nil || !sumRE.MatchString(head) {
-		return Update{}, errors.New("로컬 커밋 확인 실패")
+		return Update{}, errors.New(tr("로컬 커밋 확인 실패"))
 	}
 	// Even a single-branch clone must see every official branch. The explicit
 	// refspec updates only origin's remote-tracking refs, never local branches.
@@ -364,14 +364,14 @@ func checkLatestBranchUpdate(ctx context.Context, root, git string, run runner) 
 		return Update{}, err
 	}
 	if _, err = run(ctx, root, git, "check-ref-format", "refs/heads/"+newest.name); err != nil {
-		return Update{}, errors.New("최신 브랜치 이름을 확인할 수 없습니다.")
+		return Update{}, errors.New(tr("최신 브랜치 이름을 확인할 수 없습니다."))
 	}
 	u, err := gitStateTo(ctx, root, git, newest.sha, run)
 	if err != nil {
 		return u, err
 	}
 	if u.Local != head || u.Branch != branch {
-		return Update{}, errors.New("확인 중 로컬 브랜치 또는 커밋이 변경되었습니다.")
+		return Update{}, errors.New(tr("확인 중 로컬 브랜치 또는 커밋이 변경되었습니다."))
 	}
 	u.TargetBranch = newest.name
 	u.TargetTime = newest.unix
@@ -385,7 +385,7 @@ func checkLatestBranchUpdate(ctx context.Context, root, git string, run runner) 
 		fields := strings.Split(line, "\t")
 		if len(fields) == 2 && fields[0] == "refs/heads/"+newest.name {
 			if !sumRE.MatchString(fields[1]) {
-				return Update{}, errors.New("기존 대상 브랜치 확인 실패")
+				return Update{}, errors.New(tr("기존 대상 브랜치 확인 실패"))
 			}
 			u.TargetLocal = fields[1]
 		}
@@ -398,24 +398,24 @@ func checkLatestBranchUpdate(ctx context.Context, root, git string, run runner) 
 		var behind int
 		n, e := fmt.Sscan(out, &u.TargetAhead, &behind)
 		if n != 2 || e != nil || u.TargetAhead < 0 || behind < 0 {
-			return Update{}, errors.New("대상 브랜치의 로컬 변경 확인 실패")
+			return Update{}, errors.New(tr("대상 브랜치의 로컬 변경 확인 실패"))
 		}
 	}
 	if u.TargetBranch == u.Branch && u.TargetLocal != u.Local {
-		return Update{}, errors.New("확인 중 대상 브랜치가 변경되었습니다.")
+		return Update{}, errors.New(tr("확인 중 대상 브랜치가 변경되었습니다."))
 	}
 	return u, nil
 }
 func applyBranchUpdate(ctx context.Context, root, git string, expected Update, run runner) error {
 	if !expected.canApply() || expected.TargetBranch == "" {
-		return errors.New("이 상태에서는 자동 업데이트할 수 없습니다.")
+		return errors.New(tr("이 상태에서는 자동 업데이트할 수 없습니다."))
 	}
 	now, err := checkLatestBranchUpdate(ctx, root, git, run)
 	if err != nil {
 		return err
 	}
 	if now != expected || !now.canApply() {
-		return errors.New("확인 이후 최신 브랜치 또는 로컬 상태가 변경되었습니다. 다시 확인하세요.")
+		return errors.New(tr("확인 이후 최신 브랜치 또는 로컬 상태가 변경되었습니다. 다시 확인하세요."))
 	}
 	if now.TargetBranch != now.Branch {
 		if now.TargetLocal == "" {
@@ -429,10 +429,10 @@ func applyBranchUpdate(ctx context.Context, root, git string, expected Update, r
 				// config yet. Add only this official remote branch mapping;
 				// retain every existing fetch refspec and local branch.
 				if _, addErr := run(ctx, root, git, "remote", "set-branches", "--add", "origin", now.TargetBranch); addErr != nil {
-					return fmt.Errorf("브랜치는 전환됐지만 추적 설정 실패: %w", addErr)
+					return fmt.Errorf(tr("브랜치는 전환됐지만 추적 설정 실패: %w"), addErr)
 				}
 				if _, err = run(ctx, root, git, "branch", "--set-upstream-to=origin/"+now.TargetBranch, now.TargetBranch); err != nil {
-					return fmt.Errorf("브랜치는 전환됐지만 추적 설정 실패: %w", err)
+					return fmt.Errorf(tr("브랜치는 전환됐지만 추적 설정 실패: %w"), err)
 				}
 			}
 		} else {
@@ -441,7 +441,7 @@ func applyBranchUpdate(ctx context.Context, root, git string, expected Update, r
 			}
 			head, e := run(ctx, root, git, "rev-parse", "HEAD")
 			if e != nil || head != now.TargetLocal {
-				return errors.New("대상 로컬 브랜치가 변경되었습니다. 기존 커밋은 보존했습니다.")
+				return errors.New(tr("대상 로컬 브랜치가 변경되었습니다. 기존 커밋은 보존했습니다."))
 			}
 		}
 	}
@@ -450,11 +450,11 @@ func applyBranchUpdate(ctx context.Context, root, git string, expected Update, r
 	}
 	head, err := run(ctx, root, git, "rev-parse", "HEAD")
 	if err != nil || head != now.Remote {
-		return errors.New("업데이트 후 커밋 확인 실패")
+		return errors.New(tr("업데이트 후 커밋 확인 실패"))
 	}
 	branch, err := run(ctx, root, git, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil || branch != now.TargetBranch {
-		return errors.New("업데이트 후 브랜치 확인 실패")
+		return errors.New(tr("업데이트 후 브랜치 확인 실패"))
 	}
 	return nil
 }
@@ -475,14 +475,14 @@ func applyUpdate(ctx context.Context, root, git string, expected Update, run run
 		return applyBranchUpdate(ctx, root, git, expected, run)
 	}
 	if !expected.canApply() {
-		return errors.New("이 상태에서는 자동 업데이트할 수 없습니다.")
+		return errors.New(tr("이 상태에서는 자동 업데이트할 수 없습니다."))
 	}
 	now, err := gitState(ctx, root, git, run)
 	if err != nil {
 		return err
 	}
 	if now != expected || !now.canApply() {
-		return errors.New("확인 이후 저장소 상태가 바뀌었습니다. 업데이트를 다시 확인하세요.")
+		return errors.New(tr("확인 이후 저장소 상태가 바뀌었습니다. 업데이트를 다시 확인하세요."))
 	}
 	// Merge only the exact commit confirmed by the user (fetch + ff-only merge
 	// is the non-destructive equivalent of pull --ff-only). No force/stash/reset.
@@ -491,7 +491,7 @@ func applyUpdate(ctx context.Context, root, git string, expected Update, run run
 	}
 	head, err := run(ctx, root, git, "rev-parse", "HEAD")
 	if err != nil || head != now.Remote {
-		return errors.New("업데이트 후 커밋 확인에 실패했습니다.")
+		return errors.New(tr("업데이트 후 커밋 확인에 실패했습니다."))
 	}
 	return nil
 }
@@ -502,7 +502,7 @@ func port() (string, error) {
 	}
 	n, e := strconv.Atoi(p)
 	if e != nil || n < 1024 || n > 65535 {
-		return "", errors.New("PORT 환경 변수가 올바르지 않습니다.")
+		return "", errors.New(tr("PORT 환경 변수가 올바르지 않습니다."))
 	}
 	return strconv.Itoa(n), nil
 }
@@ -540,7 +540,7 @@ func npmCLI(node string) (string, error) {
 			return p, nil
 		}
 	}
-	return "", errors.New("npm이 포함된 Node.js 설치를 확인할 수 없습니다. 공식 Node.js 설치가 필요합니다.")
+	return "", errors.New(tr("npm이 포함된 Node.js 설치를 확인할 수 없습니다. 공식 Node.js 설치가 필요합니다."))
 }
 func fileExists(p string) bool { s, e := os.Stat(p); return e == nil && s.Mode().IsRegular() }
 func lockDigest(root string) (string, error) {
@@ -551,7 +551,7 @@ func lockDigest(root string) (string, error) {
 	defer f.Close()
 	h := sha256.New()
 	if stat, e := f.Stat(); e != nil || stat.Size() > 16<<20 {
-		return "", errors.New("패키지 잠금 파일이 너무 큽니다.")
+		return "", errors.New(tr("패키지 잠금 파일이 너무 큽니다."))
 	}
 	if _, e = io.Copy(h, io.LimitReader(f, 16<<20)); e != nil {
 		return "", e
@@ -571,11 +571,11 @@ func writeStamp(root, stamp string) error {
 	dir := filepath.Join(root, "node_modules")
 	info, e := os.Lstat(dir)
 	if e != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-		return errors.New("종속성 폴더 위치를 확인할 수 없습니다.")
+		return errors.New(tr("종속성 폴더 위치를 확인할 수 없습니다."))
 	}
 	dest := filepath.Join(dir, ".wallpaperdive-launcher-lock")
 	if info, e := os.Lstat(dest); e == nil && !info.Mode().IsRegular() {
-		return errors.New("종속성 상태 파일이 일반 파일이 아닙니다.")
+		return errors.New(tr("종속성 상태 파일이 일반 파일이 아닙니다."))
 	}
 	f, e := os.CreateTemp(dir, ".launcher-lock-*")
 	if e != nil {
@@ -596,20 +596,20 @@ func prepare(ctx context.Context, root, node, npm string, run runner, progress P
 	// Running from a fresh checkout / changed lockfile performs the locked
 	// dependency installation. Every launch builds current source to avoid stale
 	// dist after manual git updates or local edits. No existing user files touched.
-	report(progress, "Node.js 환경 확인 중…")
+	report(progress, tr("Node.js 환경 확인 중…"))
 	v, e := run(ctx, root, node, "--version")
 	if e != nil {
 		return e
 	}
 	if !supportedNode(v) {
-		return fmt.Errorf("Node.js 22.17 이상이 필요합니다. 현재: %s", tail(v, 40))
+		return fmt.Errorf(tr("Node.js 22.17 이상이 필요합니다. 현재: %s"), tail(v, 40))
 	}
 	need, stamp, e := preparationNeeded(root, v)
 	if e != nil {
 		return e
 	}
 	if need {
-		report(progress, "종속성 설치 중 (첫 실행 또는 패키지 변경)…")
+		report(progress, tr("종속성 설치 중 (첫 실행 또는 패키지 변경)…"))
 		if _, e = run(ctx, root, node, npm, "ci", "--no-audit", "--no-fund"); e != nil {
 			return e
 		}
@@ -617,12 +617,12 @@ func prepare(ctx context.Context, root, node, npm string, run runner, progress P
 			return e
 		}
 	}
-	report(progress, "현재 소스로 빌드 중…")
+	report(progress, tr("현재 소스로 빌드 중…"))
 	if _, e = run(ctx, root, node, npm, "run", "build"); e != nil {
 		return e
 	}
 	if !fileExists(filepath.Join(root, "dist", "index.html")) || !fileExists(filepath.Join(root, "dist", "runtime.js")) {
-		return errors.New("빌드 결과 파일을 찾을 수 없습니다.")
+		return errors.New(tr("빌드 결과 파일을 찾을 수 없습니다."))
 	}
 	return nil
 }

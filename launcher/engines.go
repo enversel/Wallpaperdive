@@ -49,22 +49,22 @@ func engineSourceURL(raw string) bool {
 func parseEngineCatalog(data string) (engineCatalog, error) {
 	var c engineCatalog
 	if len(data) > 40000 || json.Unmarshal([]byte(data), &c) != nil || len(c.Engines) == 0 || len(c.Engines) > 32 {
-		return c, errors.New("분절 엔진 목록 응답 형식이 올바르지 않습니다.")
+		return c, errors.New(tr("분절 엔진 목록 응답 형식이 올바르지 않습니다."))
 	}
 	ids := make(map[string]bool)
 	for _, m := range c.Engines {
 		if !engineIDRE.MatchString(m.ID) || ids[m.ID] || strings.TrimSpace(m.Name) == "" || len(m.Name) > 250 ||
 			strings.TrimSpace(m.Requirements) == "" || len(m.Requirements) > 1600 || m.DownloadBytes <= 0 ||
 			!engineSourceURL(m.SourceURL) || (m.OfficialURL != "" && !engineSourceURL(m.OfficialURL)) {
-			return c, errors.New("분절 엔진 목록에 유효하지 않은 항목이 있습니다.")
+			return c, errors.New(tr("분절 엔진 목록에 유효하지 않은 항목이 있습니다."))
 		}
 		ids[m.ID] = true
 	}
 	if c.StorePath != "" && (!filepath.IsAbs(c.StorePath) || len(c.StorePath) > 4096 || strings.ContainsAny(c.StorePath, "\r\n\x00")) {
-		return c, errors.New("모델 저장소 경로가 올바르지 않습니다.")
+		return c, errors.New(tr("모델 저장소 경로가 올바르지 않습니다."))
 	}
 	if c.Selected != "" && !c.installed(c.Selected) {
-		return c, errors.New("선택된 엔진이 설치 상태가 아닙니다.")
+		return c, errors.New(tr("선택된 엔진이 설치 상태가 아닙니다."))
 	}
 	return c, nil
 }
@@ -91,14 +91,14 @@ func engineScriptPath(root string) (string, error) {
 	p := filepath.Join(validated, "scripts", engineScript)
 	s, e := os.Lstat(p)
 	if e != nil || !s.Mode().IsRegular() || s.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("이 프로젝트에는 분절 엔진 관리 기능이 없습니다. 지원 브랜치를 확인하거나 업데이트하세요.")
+		return "", errors.New(tr("이 프로젝트에는 분절 엔진 관리 기능이 없습니다. 지원 브랜치를 확인하거나 업데이트하세요."))
 	}
 	// Reject an engine manager reached through a reparse/symlink outside the
 	// checked-out scripts directory.
 	scripts := filepath.Join(validated, "scripts")
 	dirInfo, e := os.Lstat(scripts)
 	if e != nil || !dirInfo.IsDir() || dirInfo.Mode()&os.ModeSymlink != 0 {
-		return "", errors.New("분절 엔진 스크립트 폴더를 확인할 수 없습니다.")
+		return "", errors.New(tr("분절 엔진 스크립트 폴더를 확인할 수 없습니다."))
 	}
 	actual, e := filepath.EvalSymlinks(p)
 	want := p
@@ -106,7 +106,7 @@ func engineScriptPath(root string) (string, error) {
 		actual, want = strings.ToLower(actual), strings.ToLower(want)
 	}
 	if e != nil || filepath.Clean(actual) != filepath.Clean(want) {
-		return "", errors.New("분절 엔진 스크립트 경로를 확인할 수 없습니다.")
+		return "", errors.New(tr("분절 엔진 스크립트 경로를 확인할 수 없습니다."))
 	}
 	return p, nil
 }
@@ -178,7 +178,7 @@ func (b *engineOutput) diagnostic() string {
 // reach Node. No shell command string, URL, or path from the UI is evaluated.
 func engineAction(ctx context.Context, root, node, action, id string, progress Progress) error {
 	if (action != "install" && action != "select") || !engineIDRE.MatchString(id) {
-		return errors.New("지원하지 않는 분절 엔진 작업입니다.")
+		return errors.New(tr("지원하지 않는 분절 엔진 작업입니다."))
 	}
 	p, err := engineScriptPath(root)
 	if err != nil {
@@ -195,12 +195,12 @@ func engineAction(ctx context.Context, root, node, action, id string, progress P
 	detail := out.diagnostic()
 	if e != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("분절 엔진 작업이 취소되었습니다: %w", ctx.Err())
+			return fmt.Errorf(tr("분절 엔진 작업이 취소되었습니다: %w"), ctx.Err())
 		}
 		if detail == "" {
 			detail = e.Error()
 		}
-		return fmt.Errorf("분절 엔진 %s 실패\n%s", action, detail)
+		return fmt.Errorf(tr("분절 엔진 %s 실패\n%s"), action, detail)
 	}
 	return nil
 }
@@ -209,7 +209,7 @@ func engineAction(ctx context.Context, root, node, action, id string, progress P
 // never embed it in a command line or shell command.
 func engineSetStore(ctx context.Context, root, node, store string, run runner) error {
 	if !filepath.IsAbs(store) || strings.ContainsAny(store, "\r\n\x00") || len(store) > 4096 {
-		return errors.New("모델 저장소 폴더가 올바르지 않습니다.")
+		return errors.New(tr("모델 저장소 폴더가 올바르지 않습니다."))
 	}
 	p, e := engineScriptPath(root)
 	if e != nil {

@@ -3,6 +3,7 @@ import {RIG_MAX_PARTS,RIG_MAX_IMAGES} from './rig-limits.ts'
 import { semanticPlan } from './decomposition.ts'
 import { assemblyPlan } from './assembly.ts'
 import { clockStyles, clockFormats } from './clock.ts'
+import { mediaStyles } from './media-widget.ts'
 const num = (min: number, max: number) => z.number().min(min).max(max)
 const unit = num(0, 1),
   flag = z.boolean(),
@@ -53,7 +54,7 @@ export const boneRig = z.strictObject({
   width: z.int().min(1).max(4096),
   height: z.int().min(1).max(4096),
   assetIds: z.array(hash).min(1).max(RIG_MAX_IMAGES),
-  textureScale: z.literal(2).optional(),
+  textureScale: z.union([z.literal(2),z.literal(4)]).optional(),
   document: z.record(z.string(), z.unknown()),
   stateMachine: z.string().min(1).max(80),
   enabled: flag,
@@ -85,6 +86,12 @@ export type RigClickRegion=z.infer<typeof rigClickRegion>
 export const clickImage = z.strictObject({assetId:hash,size:num(.03,.6),duration:num(.2,10),motion:z.enum(['float','pop','still']),anchor:z.enum(['pointer','center']),opacity:unit,count:z.int().min(1).max(16).optional(),rise:num(.05,1).optional(),sway:num(0,.25).optional()})
 export type ClickImage = z.infer<typeof clickImage>
 export function defaultClickImage(assetId:string):ClickImage{return {assetId,size:.075,duration:1.65,motion:'float',anchor:'pointer',opacity:1,count:6,rise:.28,sway:.075}}
+export const cameraTracking=z.strictObject({enabled:flag,x:num(0,.2),y:num(0,.2),smoothness:unit})
+export type CameraTracking=z.infer<typeof cameraTracking>
+export const gazeTracking=z.strictObject({enabled:flag,strength:unit,smoothness:unit})
+export type GazeTracking=z.infer<typeof gazeTracking>
+export const defaultCameraTracking=():CameraTracking=>({enabled:false,x:.04,y:.06,smoothness:.65})
+export const defaultGazeTracking=():GazeTracking=>({enabled:false,strength:.75,smoothness:.35})
 export const layer = z.strictObject({
   id: uid,
   name: z.string().max(80),
@@ -100,6 +107,7 @@ export const layer = z.strictObject({
   color,
   boneRig: boneRig.optional(),
   rigClickRegions:z.array(rigClickRegion).max(16).optional(),
+  gaze:gazeTracking.optional(),
   visible: flag,
   locked: flag,
   pose,
@@ -125,7 +133,9 @@ export const layer = z.strictObject({
   hw: num(0.01, 1),
   hh: num(0.01, 1),
 })
+export const mediaSettings=z.strictObject({enabled:flag,style:z.enum(mediaStyles),size:num(.18,.8),x:unit,y:unit,color,hideWhenStopped:flag})
 export const effects = z.strictObject({
+  media:mediaSettings.optional(),
   weather: z.enum(['off', 'rain', 'snow', 'stars']),
   speed: num(0.1, 4),
   count: z.int().min(1).max(600),
@@ -138,6 +148,7 @@ export const effects = z.strictObject({
   cx: unit,
   cy: unit,
   parallax: num(0, 0.1),
+  cameraTracking:cameraTracking.optional(),
   pulse: unit,
   audio: flag,
   strength: unit,
@@ -156,6 +167,7 @@ export const project = z
     assets: z.array(asset).max(128),
     layers: z.array(layer).max(64),
     effects,
+    wallpaperPanel: flag.optional(),
     properties: z
       .array(
         z.enum([
@@ -168,9 +180,13 @@ export const project = z
           'wd_background',
           'wd_folder',
           'wd_opacity',
+          'wd_clock_style', 'wd_clock_color', 'wd_clock_size', 'wd_clock_format', 'wd_clock_x', 'wd_clock_y',
+          'wd_subject_scale', 'wd_subject_x', 'wd_subject_y', 'wd_subject_rotation', 'wd_reactions', 'wd_motion_speed',
+          'wd_fit', 'wd_scene_scale',
+          'wd_media','wd_media_style','wd_media_size','wd_media_x','wd_media_y','wd_media_color','wd_media_hide',
         ]),
       )
-      .max(9),
+      .max(30),
   })
   .superRefine((p, c) => {
     const error = (message: string) => c.addIssue({ code: 'custom', message })
@@ -289,7 +305,7 @@ export function blank(title: string): Project {
       strength: 0.75,
       caption: '',
     },
-    properties: ['wd_clock', 'wd_color', 'wd_weather', 'wd_amount'],
+    properties: ['wd_clock', 'wd_color', 'wd_weather', 'wd_amount','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_speed','wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_reactions','wd_motion_speed','wd_fit','wd_scene_scale'],
   }
 }
 export const proposal = z

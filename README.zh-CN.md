@@ -19,7 +19,7 @@
   <a href="https://github.com/enversel/Wallpaperdive/releases"><img alt="GitHub 发布版本" src="https://img.shields.io/github/v/release/enversel/Wallpaperdive?label=Release&color=43C6AC"/></a>
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4"/>
   <a href="LICENSE"><img alt="MIT 许可证" src="https://img.shields.io/badge/License-MIT-7ECF88"/></a>
-  <img alt="当前界面语言：韩语" src="https://img.shields.io/badge/UI-Korean-5B6270"/>
+  <img alt="界面语言：10 种（源码预览）" src="https://img.shields.io/badge/UI-10%20languages-5B6270"/>
 </p>
 
 <p align="center">
@@ -38,7 +38,7 @@ Wallpaperdive 是一款免费的开源 Windows 制作工具。你可以直接编
 
 你可以按需将本地编辑器连接到 AI 服务，自定义图片及动作，并检查生成结果。完成的壁纸将导出为独立的 HTML 项目，播放时不需要 Node.js、AI 账号或互联网连接。
 
-> 当前软件界面和指南截图为韩语。本文档已翻译为简体中文，但暂未完成软件界面本地化。
+> **多语言界面（源码预览）：** 当前源码支持 10 种界面语言，自动识别 Windows 显示语言，也可以在顶部的地球图标菜单中切换。启动器与编辑器共享语言设置。已发布的 v0.1.0 安装包及指南截图可能仍为旧版韩语界面，部分高级诊断和动态提示可能保留英语或韩语原文。
 
 ## 主要功能
 
@@ -113,7 +113,7 @@ Wallpaperdive 是一款免费的开源 Windows 制作工具。你可以直接编
 | [AI 服务设置](docs/PROVIDERS.md) | CLI 认证、图像生成、数据传输及费用 |
 | [导出指南](docs/EXPORT.md) | Wallpaper Engine Web 项目 / OpenBone |
 | [测试记录](docs/TESTING.md) | 验证范围和已知限制 |
-| [本地化路线图（韩语）](docs/LOCALIZATION.md) | 计划支持 10 种语言的界面、AI 指令及导出；尚未实现 |
+| [本地化路线图（韩语）](docs/LOCALIZATION.md) | 10 种语言的界面、AI 指令与导出支持范围 |
 
 详细技术文档目前主要使用韩语。
 

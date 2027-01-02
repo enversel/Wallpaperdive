@@ -1,3 +1,4 @@
+import {ui} from './coreMessages'
 import { useState, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
 export function Icon({
@@ -18,8 +19,8 @@ export function Icon({
   return (
     <button
       type="button"
-      title={title}
-      aria-label={title}
+      title={ui(title)}
+      aria-label={ui(title)}
       className={active ? 'on' : ''}
       onClick={click}
       disabled={disabled}
@@ -40,7 +41,7 @@ export function Check({
 }) {
   return (
     <label className="row">
-      {text}
+      {ui(text)}
       <input type="checkbox" checked={value} onChange={(e) => set(e.target.checked)} />
     </label>
   )
@@ -67,7 +68,7 @@ export function Field({
   const [temp, change] = useState<string>()
   return (
     <label className="field">
-      <span>{label}</span>
+      <span>{ui(label)}</span>
       {slider && (
         <input
           type="range"
@@ -81,7 +82,7 @@ export function Field({
       <div>
         <input
           type="number"
-          aria-label={label}
+          aria-label={ui(label)}
           value={temp ?? Number(n.toFixed(3))}
           min={min}
           max={max}
@@ -96,7 +97,7 @@ export function Field({
           }}
           onBlur={() => change(undefined)}
         />
-        {suffix}
+        {ui(suffix)}
       </div>
     </label>
   )
@@ -114,11 +115,11 @@ export function Options<T extends string>({
 }) {
   return (
     <label className="row">
-      {label}
-      <select aria-label={label} value={value} onChange={(e) => set(e.target.value as T)}>
+      {ui(label)}
+      <select aria-label={ui(label)} value={value} onChange={(e) => set(e.target.value as T)}>
         {Object.entries(choices).map(([v, t]) => (
           <option key={v} value={v}>
-            {String(t)}
+            {ui(String(t))}
           </option>
         ))}
       </select>

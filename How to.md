@@ -9,6 +9,8 @@
 
 > **v0.1.0 일반 설치판:** [Wallpaperdive-Setup.exe](https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe)로 설치한 후 실행기를 여세요. 첫 실행은 인터넷이 필요합니다. 아래 스크린샷은 기존 개발판의 실행기 화면이며, 새 설치판의 업데이트 확인은 공식 릴리즈 페이지를 엽니다. CLI는 별도 설치·인증해야 하며 npm을 사용하려면 명령 프롬프트에서 Node.js/npm을 이용할 수 있어야 합니다. Gemini 및 Antigravity 등의 전용 인증 프로필은 [제공자 설정](docs/PROVIDERS.md)을 참고하세요.
 
+> 최신 소스는 Windows 표시 언어를 자동 감지하며 실행기 언어 드롭다운 및 편집기 상단 🌐 메뉴에서 변경할 수 있습니다. 아래 이미지는 이전 한국어 화면입니다.
+
 ## 0. AI 없이 바로 체험하기
 
 AI 계정, CLI 설치, 모델 다운로드 없이 기본 샘플을 체험할 수 있습니다. 첫 실행의 패키지 설치·빌드에는 인터넷 연결이 필요합니다.

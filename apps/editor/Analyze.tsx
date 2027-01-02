@@ -1,3 +1,4 @@
+import {ui} from './coreMessages'
 import { useRef, useState } from 'react'
 import { api, type Studio } from './studio'
 import { applyImportedProperties, inspectAtlas, inspectProperties, type AtlasPage } from '../../packages/we-import'
@@ -68,44 +69,44 @@ export function Analyze({ s, close }: { s: Studio; close: () => void }) {
   const supported = files.filter((f) => !f.reason)
   return (
     <details>
-      <summary>Wallpaper Engine 폴더 분석</summary>
-      <p>구조와 이미지 헤더만 검사합니다. HTML·JS는 실행하지 않습니다. 권한이 있는 파일만 복사하세요.</p>
-      <input aria-label="Wallpaper Engine 폴더" type="file" multiple {...{ webkitdirectory: '' }}
+      <summary>{ui("Wallpaper Engine 폴더 분석")}</summary>
+      <p>{ui("구조와 이미지 헤더만 검사합니다. HTML·JS는 실행하지 않습니다. 권한이 있는 파일만 복사하세요.")}</p>
+      <input aria-label={ui("Wallpaper Engine 폴더")} type="file" multiple {...{ webkitdirectory: '' }}
         disabled={working} onChange={(e) => scan([...(e.target.files || [])]).catch(s.report)} />
       <p>{report}</p><p role="status">{status}</p>
       {properties.length > 0 && <details open>
         <summary>사용자 속성 분석 ({properties.length})</summary>
         {properties.map(v => <label key={v.key} className="row">
-          <span>{v.key} · {v.type} · {v.value}<br/><small>{v.compatible ? '호환' : v.reason}</small></span>
+          <span>{v.key} · {v.type} · {v.value}<br/><small>{v.compatible ? ui("호환") : v.reason}</small></span>
           <input type="checkbox" disabled={!v.compatible || working} checked={props.includes(v.key)}
             onChange={e=>selectProps(e.target.checked ? [...props,v.key] : props.filter(k=>k!==v.key))}/>
         </label>)}
         <button className="wide" disabled={!props.length || working} onClick={()=> {
           s.update(applyImportedProperties(s.data.current, source, props))
           selectProps([]); progress('호환 속성 적용 완료 · 설정 탭에서 확인하세요.')
-        }}>호환 속성 적용</button>
+        }}>{ui("호환 속성 적용")}</button>
       </details>}
       {atlas.length > 0 && <details>
         <summary>Atlas 구조 ({atlas.length}개 · 읽기 전용)</summary>
-        {atlas.map(a=><div key={a.file}><p>{a.file}</p>{a.pages.map((p,i)=><p key={i}><small>{p.name} · 영역 {p.regions.length}개<br/>{p.regions.slice(0, 6).join(', ')}</small></p>)}</div>)}
-        <p>텍스처 조각을 보여주는 구조 정보입니다. Skeleton·애니메이션·런타임 변환은 하지 않습니다.</p>
+        {atlas.map(a=><div key={a.file}><p>{a.file}</p>{a.pages.map((p,i)=><p key={i}><small>{p.name} · 영역 {p.regions.length}{ui("개")}<br/>{p.regions.slice(0, 6).join(', ')}</small></p>)}</div>)}
+        <p>{ui("텍스처 조각을 보여주는 구조 정보입니다. Skeleton·애니메이션·런타임 변환은 하지 않습니다.")}</p>
       </details>}
       {files.length > 0 && <>
         <div className="chips">
           {['2K','4K','8K','기타'].filter(g=>files.some(f=>group(f.file)===g)).map(g=>
             <button key={g} disabled={working || !supported.some(f=>group(f.file)===g)} onClick={()=>pick(supported.filter(f=>group(f.file)===g).map(f=>f.file))}>{g} 호환 선택</button>)}
-          <button disabled={working || !supported.length} onClick={()=>pick(supported.map(f=>f.file))}>호환 전체 선택</button>
-          <button disabled={working} onClick={()=>pick([])}>선택 해제</button>
+          <button disabled={working || !supported.length} onClick={()=>pick(supported.map(f=>f.file))}>{ui("호환 전체 선택")}</button>
+          <button disabled={working} onClick={()=>pick([])}>{ui("선택 해제")}</button>
         </div>
         {files.map((f)=><label className="row" key={f.file.webkitRelativePath || f.file.name}>
           <span style={{overflowWrap:'anywhere'}}>{f.label}<br/><small>{f.width && f.height ? f.width+'×'+f.height+' · ' : ''}{(f.file.size/1024**2).toFixed(2)} MiB{f.reason ? ' · '+f.reason : ' · 호환'}</small></span>
           <input type="checkbox" disabled={working || !!f.reason} checked={chosen.includes(f.file)}
             onChange={e=>pick(e.target.checked ? [...chosen,f.file] : chosen.filter(x=>x!==f.file))}/>
         </label>)}
-        <label className="row">라이브러리에만 등록<input type="checkbox" checked={only} onChange={e=>library(e.target.checked)}/></label>
+        <label className="row">{ui("라이브러리에만 등록")}<input type="checkbox" checked={only} onChange={e=>library(e.target.checked)}/></label>
         <button className="wide" disabled={working || !chosen.length} onClick={importChosen}>이미지 {chosen.length}개 가져오기</button>
         {results.map((r,i)=><p key={i}>{r}</p>)}
-        <button className="wide" disabled={working} onClick={close}>닫기</button>
+        <button className="wide" disabled={working} onClick={close}>{ui("닫기")}</button>
       </>}
     </details>
   )

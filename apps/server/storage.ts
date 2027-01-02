@@ -336,10 +336,12 @@ export function exportScene(p: Project) {
       : [],
   )
   const scene = {
+    settingsKey: createHash('sha256').update(p.id).digest('hex').slice(0,24),
     layers: visible,
     background,
     effects: { ...effects, parallax: 0 },
     properties,
+    wallpaperPanel: p.wallpaperPanel!==false,
     duration,
     loop,
     fit,

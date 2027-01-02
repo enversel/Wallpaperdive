@@ -1,3 +1,4 @@
+import {ui} from './coreMessages'
 import { useEffect, useRef, useState } from 'react'
 import { WandSparkles, X } from 'lucide-react'
 import { createPortal } from 'react-dom'
@@ -24,7 +25,7 @@ export function Parts({ s, a, l }: { s: Studio; a: Asset; l: Layer }) {
     <>
       <button className="outline wide" onClick={() => show(true)}>
         <WandSparkles />
-        {character ? '애니메이트' : '파트 분리'}
+        {character ? ui("애니메이트") : ui("파트 분리")}
       </button>
       {open &&
         createPortal(
@@ -126,8 +127,7 @@ function Workshop({
     if (
       mode === 'suggest' &&
       !confirm(
-        a.name +
-          ' 한 장을 '+s.provider+'에 전송해 파트와 기준점을 분석할까요? 계정 한도를 사용하며 현재 가이드를 교체합니다.',
+        ui('{name} 한 장을 {provider}에 전송해 파트와 기준점을 분석할까요? 계정 한도를 사용하며 현재 가이드를 교체합니다.',{name:a.name,provider:s.provider}),
       )
     )
       return
@@ -182,21 +182,21 @@ function Workshop({
     <div
       className="shade"
       role="dialog"
-      aria-label="파트 작업실"
+      aria-label={ui("파트 작업실")}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => e.preventDefault()}
     >
       <div className="workshop">
         <h3>
           <WandSparkles />
-          {character ? '캐릭터 리깅' : '의미 단위 분리'}{' '}
+          {character ? ui("캐릭터 리깅") : ui("의미 단위 분리")}{' '}
           <small>
             {a.width} × {a.height}
           </small>
           <b />
           <Icon
             i={X}
-            title="분리 닫기"
+            title={ui("분리 닫기")}
             disabled={!!working}
             click={() => {
               back()
@@ -298,11 +298,11 @@ function Workshop({
             <fieldset disabled={!!working}>
               {draft ? (
                 <>
-                  <h4>02　합성 검토</h4>
+                  <h4>{ui('02　합성 검토')}</h4>
                   <div className="chips">
                     {['합성', '원본'].map((v) => (
                       <button key={v} className={v === view ? 'on' : ''} onClick={() => display(v)}>
-                        {v}
+                        {ui(v)}
                       </button>
                     ))}
                   </div>
@@ -316,31 +316,29 @@ function Workshop({
                       {v.name}
                     </button>
                   ))}
-                  <Check text="Idle · 호흡과 흔들림" value={idle} set={animate} />
+                  <Check text={ui("Idle · 호흡과 흔들림")} value={idle} set={animate} />
                   <p>
-                    기본 레이어에 파트를 연결합니다. 움직일 때 틈이 보이면 경계를 수정하거나 승인 후
-                    강도를 낮추세요. 원본은 숨긴 채 보관합니다.
+                    {ui("기본 레이어에 파트를 연결합니다. 움직일 때 틈이 보이면 경계를 수정하거나 승인 후 강도를 낮추세요. 원본은 숨긴 채 보관합니다.")}
                   </p>
                   <button className="outline" onClick={back}>
-                    경계 수정
+                    {ui("경계 수정")}
                   </button>
                   <button className="primary" onClick={() => work('apply')}>
-                    승인 및 등록
+                    {ui("승인 및 등록")}
                   </button>
                 </>
               ) : (
                 <>
-                  <h4>01　분리 계획</h4>
-                  <p>{label}</p>
+                  <h4>{ui('01　분리 계획')}</h4>
+                  <p>{ui(label)}</p>
                   {character && !a.transparent && (
-                    <p className="warn">투명 배경 미확인 · 배경도 기본 레이어에 남습니다.</p>
+                    <p className="warn">{ui("투명 배경 미확인 · 배경도 기본 레이어에 남습니다.")}</p>
                   )}
                   <button className="outline wide" disabled={!part||!s.activeProvider?.ready||s.activeProvider.capabilities.imageInput!=='ready'} onClick={() => work('suggest')}>
-                    {s.provider==='codex'?'Codex로 파트 분석':s.provider==='manual'?'비전 제공자 선택 필요':s.provider+'로 파트 분석'}
+                    {s.provider==='codex'?ui("Codex로 파트 분석"):s.provider==='manual'?ui("비전 제공자 선택 필요"):s.provider+'로 파트 분석'}
                   </button>
                   <p>
-                    흰 점은 회전 기준점입니다. 색 점을 끌어 윤곽을 맞추고 우클릭으로 삭제하세요. 뒤에서
-                    앞으로 순서대로 분리합니다.
+                    {ui("흰 점은 회전 기준점입니다. 색 점을 끌어 윤곽을 맞추고 우클릭으로 삭제하세요. 뒤에서 앞으로 순서대로 분리합니다.")}
                   </p>
                   <div className="chips">
                     {parts.map((v, i) => (
@@ -358,13 +356,13 @@ function Workshop({
                     <>
                       <div className="row">
                         <input
-                          aria-label="파트 이름"
+                          aria-label={ui("파트 이름")}
                           maxLength={32}
                           value={part.name}
                           onChange={(e) => patch({ name: e.target.value })}
                         />
                         <select
-                          aria-label="동작 부위"
+                          aria-label={ui("동작 부위")}
                           value={part.kind}
                           onChange={(e) => patch({ kind: e.target.value as Part['kind'] })}
                         >
@@ -379,12 +377,12 @@ function Workshop({
                         className={tracing ? 'wide on' : 'wide outline'}
                         onClick={() => tool(!tracing)}
                       >
-                        {tracing ? '색상 선택 취소' : '색으로 윤곽 선택'}
+                        {tracing ? ui("색상 선택 취소") : ui("색으로 윤곽 선택")}
                       </button>
                       {tracing && (
                         <>
                           <label className="row">
-                            오차 {tolerance}
+                            {ui("오차")} {tolerance}
                             <input
                               type="range"
                               min={0}
@@ -394,18 +392,17 @@ function Workshop({
                             />
                           </label>
                           <p>
-                            원본에서 색을 클릭하면 연결된 영역의 바깥 윤곽으로 교체합니다. 내부 구멍은
-                            포함됩니다.
+                            {ui("원본에서 색을 클릭하면 연결된 영역의 바깥 윤곽으로 교체합니다. 내부 구멍은 포함됩니다.")}
                           </p>
                         </>
                       )}
                       {part.occlusion && <p>가림 · {part.occlusion}</p>}
                       <div className="chips">
                         <button disabled={!active} onClick={() => move(-1)}>
-                          뒤로
+                          {ui("뒤로")}
                         </button>
                         <button disabled={active === parts.length - 1} onClick={() => move(1)}>
-                          앞으로
+                          {ui("앞으로")}
                         </button>
                         <button
                           disabled={parts.length === 1}
@@ -414,7 +411,7 @@ function Workshop({
                             select(0)
                           }}
                         >
-                          삭제
+                          {ui("삭제")}
                         </button>
                         <button
                           disabled={parts.length === 8}
@@ -437,7 +434,7 @@ function Workshop({
                             select(parts.length)
                           }}
                         >
-                          + 파트
+                          {ui("+ 파트")}
                         </button>
                         <button
                           disabled={part.points.length >= 96}
@@ -454,16 +451,16 @@ function Workshop({
                             patch({ points: pts })
                           }}
                         >
-                          + 긴 변에 점
+                          {ui("+ 긴 변에 점")}
                         </button>
                       </div>
-                      <p>가려진 픽셀은 자동 복원하지 않습니다. 겹치면 앞 파트에만 픽셀을 배정합니다.</p>
+                      <p>{ui("가려진 픽셀은 자동 복원하지 않습니다. 겹치면 앞 파트에만 픽셀을 배정합니다.")}</p>
                   <button className="outline wide" onClick={()=>{
                     close()
                     s.prepareImage(a.id, '배경', '첨부한 원본의 구도와 카메라를 유지하고 움직일 대상 ('+parts.map(v=>v.name).join(', ')+')을 제외한 배경을 시각적으로 복원해 주세요. 가려진 부분은 추정 복원이며 새로운 이미지로 생성합니다.')
-                  }}>AI로 가려진 배경 복원 초안 준비</button>
+                  }}>{ui("AI로 가려진 배경 복원 초안 준비")}</button>
                       <button className="primary wide" onClick={() => work('split')}>
-                        계획 확인 · PNG 분리
+                        {ui("계획 확인 · PNG 분리")}
                       </button>
                     </>
                   )}
@@ -472,9 +469,9 @@ function Workshop({
             </fieldset>
             {working && (
               <p>
-                처리 중…{' '}
+                {ui("처리 중…")}{' '}
                 {working === 'suggest' && (
-                  <button onClick={() => cancel.current?.abort()}>분석 중지</button>
+                  <button onClick={() => cancel.current?.abort()}>{ui("분석 중지")}</button>
                 )}
               </p>
             )}

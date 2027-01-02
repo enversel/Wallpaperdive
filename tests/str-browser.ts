@@ -7,10 +7,14 @@ import {tmpdir} from 'node:os'
 import {spawn} from 'node:child_process'
 import {once} from 'node:events'
 import sharp from 'sharp'
-import {readLayeredPsd} from '../apps/server/psd.ts'
-import {compositeParts} from '../packages/decomposition.ts'
-import {wpdlSchema,layerMask} from '../packages/ueco.ts'
+import {readLayeredPsd,writeLayeredPsd} from '../apps/server/psd.ts'
+import {compositeParts,semanticPlan,type DecomposedPart} from '../packages/decomposition.ts'
+import {wpdlSchema,layerMask,layerFromMask} from '../packages/ueco.ts'
 import {installCli} from './fakeCodex'
+import {createHash} from 'node:crypto'
+import {blank as blankProject,newLayer,project,type Asset} from '../packages/schema.ts'
+import {deriveMotionConstraints} from '../packages/motion-anatomy.ts'
+import {validateRigDocument} from '../packages/openbone-contract.ts'
 import {facialBrowserFixture} from './facial-browser-fixture.ts'
 const dir=mkdtempSync(join(tmpdir(),'STR fixture ')),port=process.env.WD_STR_TEST_PORT||'47889',origin='http://127.0.0.1:'+port
 const w=128,h=128,raw=new Uint8Array(w*h*4),expected=new Uint8Array(raw.length),front=new Uint8Array(raw.length),back=new Uint8Array(raw.length),depth=new Uint8Array(w*h).fill(128)
@@ -20,7 +24,7 @@ paint(raw,1,1,9,9,[250,250,0,255]) // unassigned opaque background is excluded, 
 paint(front,20,20,80,60,[220,55,55,255])
 paint(back,40,40,100,100,[0,255,0,255]) // generated green candidate; only hidden portion may be used
 const toPng=(x:Uint8Array)=>sharp(x,{raw:{width:w,height:h,channels:4}}).png().toBuffer()
-const src=join(dir,'source.png'),alphaFront=join(dir,'front.png'),alphaBack=join(dir,'back.png'),depthFile=join(dir,'depth.png'),calls=join(dir,'calls.log')
+const src=join(dir,'source.png'),alphaFront=join(dir,'front.png'),alphaBack=join(dir,'back.png'),depthFile=join(dir,'depth.png'),calls=join(dir,'calls.log'),autoEyeCalls=join(dir,'auto-eye.log')
 writeFileSync(src,await toPng(raw));writeFileSync(alphaFront,await toPng(front));writeFileSync(alphaBack,await toPng(back));writeFileSync(depthFile,await sharp(depth,{raw:{width:w,height:h,channels:1}}).png().toBuffer())
 mkdirSync(join(dir,'scripts'));cpSync(resolve('dist'),join(dir,'dist'),{recursive:true});cpSync(resolve('samples'),join(dir,'samples'),{recursive:true})
 writeFileSync(join(dir,'scripts','segmentation-engine.mjs'),`
@@ -76,6 +80,18 @@ else if(args[0]==='app-server'){
   const item={id:'repair',type:'imageGeneration',status:'completed',result:'${repaired.toString('base64')}'}
   event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item})
   event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
+ if(text.includes('WALLPAPERDIVE PSD EYEBROW REDRAW')){
+  const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert.equal(p.input.filter(v=>v.type==='localImage').length,2);assert(['leftbrow','rightbrow','manual_brow'].includes(c.part))
+  const f=c.frame,svg='<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><path stroke="#372436" stroke-width="'+(f.height*.23)+'" fill="none" stroke-linecap="round" d="M '+(f.x+f.width*.05)+' '+(f.y+f.height*.60)+' Q '+(f.x+f.width*.50)+' '+(f.y+f.height*.20)+' '+(f.x+f.width*.95)+' '+(f.y+f.height*.55)+'"/></svg>'
+  const sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default,output=await sharp(Buffer.from(svg)).png().toBuffer()
+  fs.appendFileSync(c.part==='manual_brow'?${JSON.stringify(autoEyeCalls)}:${JSON.stringify(calls)},'brow-redraw\\n');const item={id:'brow',type:'imageGeneration',status:'completed',result:output.toString('base64')};event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
+ if(text.includes('WALLPAPERDIVE PSD CLOSED LASH')){
+  const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert(c.part==='manual_lash');assert.equal(p.input.filter(v=>v.type==='localImage').length,2)
+  const f=c.frame,svg='<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><g stroke="#302030" stroke-width="'+(f.height*.15)+'" fill="none"><path d="M '+(f.x+f.width*.02)+' '+(f.y+f.height*.4)+' Q '+(f.x+f.width*.18)+' '+(f.y+f.height*.9)+' '+(f.x+f.width*.35)+' '+(f.y+f.height*.4)+' M '+(f.x+f.width*.65)+' '+(f.y+f.height*.4)+' Q '+(f.x+f.width*.83)+' '+(f.y+f.height*.9)+' '+(f.x+f.width*.98)+' '+(f.y+f.height*.4)+'"/></g></svg>'
+  const sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default,output=await sharp(Buffer.from(svg)).png().toBuffer()
+  fs.appendFileSync(${JSON.stringify(autoEyeCalls)},'closed-lash\\n');const item={id:'psd-lash',type:'imageGeneration',status:'completed',result:output.toString('base64')};event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
  }
  if(text.includes('WALLPAPERDIVE MOTION VARIANT')){
   const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert(c.variant==='closed_lash');assert.equal(p.input.filter(v=>v.type==='localImage').length,2)
@@ -138,6 +154,8 @@ try{
  await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="대화 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
  await page.getByLabel('대화 제공자').selectOption('codex')
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="이미지 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
+ await page.getByLabel('이미지 제공자').selectOption('codex')
  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
  const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'})
  await dialog.getByRole('button',{name:'만들기',exact:true}).click()
@@ -157,6 +175,16 @@ try{
  const save=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
  const wpdl=join(dir,'initial.wpdl');await (await save).saveAs(wpdl)
  const d=wpdlSchema.parse(JSON.parse(readFileSync(wpdl,'utf8')));assert(d.strJob);assert.equal(d.layers.length,2)
+ // The real UECO editor exposes add, selection, WPDL persistence, and deletion.
+ const half=dialog.getByLabel('반만 가려짐',{exact:true})
+ await half.getByRole('button',{name:'새 필터',exact:true}).click()
+ await half.getByLabel('새 반만 가려짐 레이어').selectOption('st_back')
+ assert.equal(await half.getByLabel('반만 가려짐 레이어 1').inputValue(),'st_back')
+ const savedHalf=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const halfWpdl=join(dir,'half-occlusion.wpdl');await (await savedHalf).saveAs(halfWpdl)
+ assert.deepEqual(wpdlSchema.parse(JSON.parse(readFileSync(halfWpdl,'utf8'))).layers[0].halfOccludedBy,['st_back'])
+ await half.getByLabel('반만 가려짐 필터 1 삭제').click()
+ assert.equal(await half.getByLabel('반만 가려짐 레이어 1').count(),0)
  const svg=dialog.getByLabel('STR 원본 편집 캔버스')
  const coord=async(x:number,y:number)=>svg.evaluate((e,[x,y])=>{const g=e.querySelector('g')!,p=new DOMPoint(x,y).matrixTransform(g.getScreenCTM()!);return {x:p.x,y:p.y}},[x,y])
  // Existing node move, edge insertion and right-click deletion; no generation.
@@ -188,6 +216,34 @@ try{
  await dialog.getByRole('button',{name:'최근 레이어 나누기 취소',exact:true}).click()
  await page.waitForFunction(()=>document.querySelectorAll('.ueco-row').length===2)
  assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+ // Multi-contour WPDL: erase a small hole in reverse drag, remove a triangle
+ // with one right-click, undo and remove the final outer ring without touching other layers.
+ const eraserDoc=wpdlSchema.parse({...d,layers:[{...d.layers[0],rings:[[[40,30],[45,30],[45,35],[40,35]],[[87,20],[93,20],[93,26]]]},d.layers[1]]})
+ const eraserFile=join(dir,'eraser.wpdl');writeFileSync(eraserFile,JSON.stringify(eraserDoc))
+ await dialog.getByRole('button',{name:'닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(eraserFile)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ assert.equal(await dialog.locator('.ueco-node').count(),11)
+ const eraserToggle=dialog.getByRole('button',{name:'지우개',exact:true})
+ await eraserToggle.click();assert.equal(await eraserToggle.getAttribute('aria-pressed'),'true')
+ await dialog.getByTitle('줌 인',{exact:true}).click()
+ const single=await coord(40,30);await page.mouse.click(single.x,single.y);assert.equal(await dialog.locator('.ueco-node').count(),11)
+ 
+ async function eraseRect(x0:number,y0:number,x1:number,y1:number){const from=await coord(x0,y0),to=await coord(x1,y1);await page.mouse.move(from.x,from.y);await page.mouse.down();await page.mouse.move(to.x,to.y,{steps:5});await dialog.locator('.ueco-erase-box').waitFor();await page.mouse.up();await dialog.locator('.ueco-erase-box').waitFor({state:'detached'})}
+ await eraseRect(46,36,39,29);assert.equal(await dialog.locator('.ueco-node').count(),7)
+ await dialog.getByRole('button',{name:/125% · 초기화/}).click()
+ // Right-click one vertex of three drops the entire contour.
+ await eraserToggle.click();const triangle=await coord(87,20);await page.mouse.click(triangle.x,triangle.y,{button:'right'});assert.equal(await dialog.locator('.ueco-node').count(),4)
+ await dialog.getByRole('button',{name:'최근 점 삭제 취소',exact:true}).click();assert.equal(await dialog.locator('.ueco-node').count(),7)
+ await eraserToggle.click()
+ await eraseRect(15,15,83,64);assert.equal(await dialog.locator('.ueco-node').count(),3)
+ // Remaining independent contour is promoted, then an under-three erase clears it.
+ await eraseRect(86,19,89,22);assert.equal(await dialog.locator('.ueco-node').count(),0)
+ const saveErased=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const erasedFile=join(dir,'erased.wpdl');await (await saveErased).saveAs(erasedFile)
+ const erased=wpdlSchema.parse(JSON.parse(readFileSync(erasedFile,'utf8')));assert.equal(erased.layers[0].closed,false);assert.deepEqual(erased.layers[0].points,[]);assert.deepEqual(erased.layers[1],d.layers[1])
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
  // Reopen original WPDL without running physical inference again.
  await dialog.getByRole('button',{name:'닫기',exact:true}).click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
@@ -197,6 +253,75 @@ try{
  await dialog.getByText('02　복원본 검수').waitFor()
  assert.equal(readFileSync(calls,'utf8').trim(),'inference')
  await dialog.getByText(/미지정 배경 64px 제외/).waitFor()
+ const eyeCheck=dialog.getByLabel('눈 깜빡임 요건',{exact:true})
+ await eyeCheck.getByText(/흰자 \(eyewhite\) 독립 레이어 없음/).waitFor()
+ assert(await dialog.getByRole('button',{name:'리깅 시작',exact:true}).isEnabled())
+ await eyeCheck.getByRole('button',{name:'눈 레이어 수정하기'}).click()
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+ // Reopen a user-edited WPDL with independent eye components. The original
+ // fixture is flat RGBA; use its opaque source to test the actual exported
+ // alpha layout without invoking See-through or ImageGen again.
+ const eyeMask=(kind:'iris'|'white'|'lash')=>{
+  const mask=new Uint8Array(w*h)
+  for(let y=25;y<46;y++)for(let x=22;x<72;x++)for(const cx of [34,60]){
+   const dx=x-cx,dy=y-35
+   if(kind==='white'?(dx/8)**2+(dy/5)**2<=1:kind==='iris'?(dx/3)**2+(dy/4)**2<=1:Math.abs(dx)<=8&&Math.abs(dy-(-5+dx*dx/20))<=1)mask[y*w+x]=1
+  }
+  return mask
+ }
+ const eyeLayer=(id:string,name:string,kind:'iris'|'white'|'lash')=>({id,name,role:'eye' as const,side:'center' as const,strCandidate:'st_front',...layerFromMask(eyeMask(kind),w,h),strokes:[]})
+ const iris=eyeLayer('manual_iris','irides','iris'),eyeLash=eyeLayer('manual_lash','eyelash','lash'),white=eyeLayer('manual_white','eyewhite','white')
+ const browMask=new Uint8Array(w*h);for(let y=25;y<28;y++)for(const cx of [34,60])for(let x=cx-7;x<=cx+7;x++)browMask[y*w+x]=1
+ const browLayer={id:'manual_brow',name:'eyebrow',role:'brow' as const,side:'center' as const,strCandidate:'st_front',...layerFromMask(browMask,w,h),strokes:[]}
+ const eyeFile=join(dir,'eyes.wpdl')
+ for(const withWhite of [false,true]){
+  writeFileSync(eyeFile,JSON.stringify(wpdlSchema.parse({...d,boundaryPx:0,layers:[eyeLash,iris,...(withWhite?[white,browLayer]:[]),...d.layers]})))
+  await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+  await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(eyeFile)
+  await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+  const previewResponse=page.waitForResponse(r=>r.url().endsWith('/str/review')&&r.request().method()==='POST')
+  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+  const e=await (await previewResponse).json()
+  await dialog.getByText('02　복원본 검수').waitFor()
+  assert.equal(e.eyeReadiness.components.find((v:any)=>v.kind==='white').count,withWhite?1:0)
+  if(withWhite){assert.equal(e.eyeReadiness.status,'compatible',JSON.stringify(e.eyeReadiness));await dialog.getByLabel('눈 깜빡임 요건').getByText(/기본 눈꺼풀 기하 요건 충족/).waitFor()}
+  else {assert.equal(e.eyeReadiness.status,'incomplete');await dialog.getByLabel('눈 깜빡임 요건').getByText(/흰자 \(eyewhite\) 독립 레이어 없음/).waitFor()}
+  assert(await dialog.getByRole('button',{name:'리깅 시작',exact:true}).isEnabled())
+  if(withWhite){
+   // Confirm the restored STR image, then automatic preparation before either
+   // upscaler. Both materials require their own explicit acceptance.
+   await dialog.getByRole('button',{name:'리깅 시작',exact:true}).click()
+   await dialog.getByText('03　리깅 전 텍스처 업스케일 (선택)').waitFor()
+   try{await dialog.getByAltText('새 눈썹',{exact:true}).waitFor();await dialog.getByAltText('새 감은 눈 소재',{exact:true}).waitFor()}
+   catch(error){console.error(await dialog.innerText());throw error}
+   assert.equal(readFileSync(autoEyeCalls,'utf8').trim(),'brow-redraw\nclosed-lash')
+   assert(!await dialog.getByRole('button',{name:'업스케일링 없이 진행',exact:true}).isEnabled())
+   await dialog.getByRole('button',{name:'눈썹 교체 승인',exact:true}).click()
+   await dialog.getByText('1개 눈썹 교체 승인 완료').waitFor()
+   await dialog.getByRole('button',{name:'감은 눈 소재 승인',exact:true}).click()
+   await dialog.getByText('1개 감은 눈 소재 승인 완료').waitFor()
+   const resultFile=join(dir,'prepared-face.psd'),savePrepared=page.waitForEvent('download')
+   await dialog.getByRole('button',{name:'표정 소재 포함 PSD 저장',exact:true}).click()
+   await (await savePrepared).saveAs(resultFile)
+   const prepared=readLayeredPsd(readFileSync(resultFile),w,h,d.asset)
+   assert.equal(prepared.closedLashes.length,1)
+   assert.equal(prepared.closedLashes[0].partId,'manual_lash')
+   assert(prepared.parts.some(v=>v.id==='manual_lash'));assert(prepared.parts.some(v=>v.id==='manual_brow'))
+   assert(await dialog.getByRole('button',{name:'업스케일링 없이 진행',exact:true}).isEnabled())
+  }
+ }
+ await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(wpdl)
+ await dialog.getByText('STR · 원본 좌표 레이어 편집').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
+ await dialog.getByText('02　복원본 검수').waitFor()
+ assert.equal(readFileSync(calls,'utf8').trim(),'inference')
+
  // Deliberately unlinked candidate: identify missing layer, allow reconnect
  // without rerunning physical inference.
  await dialog.getByRole('button',{name:'레이어·가림 영역 다시 편집'}).click()
@@ -327,20 +452,27 @@ try{
  assert.deepEqual(await compositeAt(90,90),[216,144,80,255])
  await dialog.getByRole('button',{name:'리깅 시작',exact:true}).click()
  await dialog.getByText('03　리깅 전 텍스처 업스케일 (선택)').waitFor()
- const upscale=dialog.getByLabel('업스케일 모델')
+ const upscale=dialog.getByLabel('업스케일 모델'),upscaleScale=dialog.getByLabel('업스케일 배율')
  await upscale.locator('option[value="realesrgan-anime6b"]').waitFor({state:"attached"})
  await upscale.selectOption('realesrgan-anime6b')
  await dialog.getByRole('button',{name:'업스케일링 실행',exact:true}).click()
  const compare=dialog.getByLabel('업스케일 좌우 비교')
  await compare.waitFor()
+ await dialog.getByText('업스케일 2×',{exact:true}).waitFor()
  await compare.hover();await page.mouse.wheel(0,-120)
  const cbox=await compare.boundingBox();assert(cbox)
  await page.mouse.move(cbox.x+cbox.width/2,cbox.y+cbox.height/2);await page.mouse.down();await page.mouse.move(cbox.x+cbox.width/2+25,cbox.y+cbox.height/2+20);await page.mouse.up()
+ await dialog.getByRole('button',{name:'4배로 다시 비교'}).click()
+ await dialog.getByText('업스케일 4×',{exact:true}).waitFor()
+ const after=dialog.getByAltText('업스케일 복원본')
+ assert.equal(await after.evaluate((img:HTMLImageElement)=>img.naturalWidth),w*4)
  await dialog.getByRole('button',{name:'업스케일링 실행 취소'}).click()
  await compare.waitFor({state:'detached'})
  await upscale.selectOption('realcugan-2x')
+ await upscaleScale.selectOption('4')
  await dialog.getByRole('button',{name:'업스케일링 실행',exact:true}).click()
  await compare.waitFor()
+ await dialog.getByText('업스케일 4×',{exact:true}).waitFor()
  await dialog.getByRole('button',{name:'이대로 진행',exact:true}).click()
  await dialog.getByText('04　PSD 레이어 첨부 완료').waitFor()
  await dialog.getByRole('button',{name:'AI 관절·부모 추론'}).click()
@@ -350,7 +482,7 @@ try{
  await dialog.getByText(/최초 검수는 기본 자세입니다/).waitFor()
  await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click()
  await dialog.waitFor({state:'detached'});assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw\njoint')
- await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor();await page.getByRole('button',{name:'원본 텍스처로 되돌리기'}).click();await page.getByText('2배 텍스처 적용됨',{exact:true}).waitFor({state:'detached'})
+ await page.getByText('4배 텍스처 적용됨',{exact:true}).waitFor();await page.getByRole('button',{name:'원본 텍스처로 되돌리기'}).click();await page.getByText('4배 텍스처 적용됨',{exact:true}).waitFor({state:'detached'})
  await page.getByRole('button',{name:'현재 리그 진단 · 로그 기록'}).click()
  await page.getByText('확인된 IK 체인: 팔 0 / 다리 0 · 방향 미확정 0',{exact:true}).waitFor()
  assert.equal(readFileSync(calls,'utf8').trim(),'inference\nrepair\nfull-redraw\njoint')
@@ -380,7 +512,7 @@ try{
  // Decision logging is asynchronous and deliberately cannot block the editor.
  const until=Date.now()+5000;while(!readFileSync(logfile,'utf8').includes('"phase":"motion-decision"')&&Date.now()<until)await new Promise(r=>setTimeout(r,50))
  const logText=readFileSync(logfile,'utf8'),events=logText.trim().split('\n').map(line=>JSON.parse(line))
- const rigSource=events.find(e=>e.phase==='rig-source'),audit=events.find(e=>e.phase==='rig-chain-audit'),motion=events.find(e=>e.phase==='motion-intent'&&e.motionKind==='hair')
+ const audit=events.find(e=>e.phase==='rig-chain-audit'),rigSource=events.find(e=>e.phase==='rig-source'&&e.rigTrace===audit?.rigTrace),motion=events.find(e=>e.phase==='motion-intent'&&e.motionKind==='hair')
  assert(rigSource?.rigTrace&&audit?.rigTrace===rigSource.rigTrace&&motion?.rigTrace===rigSource.rigTrace)
  assert.equal(audit.stats.armChains,0);assert.equal(audit.stats.legChains,0);assert.equal(audit.stats.boundParts,2)
  for(const phase of ['rig-evidence','rig-evidence-part','rig-joint-proposal-part','rig-joint-accepted-part','rig-part-binding','rig-chain-incomplete','rig-preview-ready','rig-decision','rig-recheck'])assert(events.some(e=>e.phase===phase&&e.rigTrace===rigSource.rigTrace),phase)
@@ -410,6 +542,20 @@ try{
  const readRig=async()=>{const p=(await call('open',{id:projectId})).project;return p.layers.find((l:any)=>l.boneRig).boneRig}
  const originalRig=await readRig()
  await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click();await page.getByLabel('대화 제공자').selectOption('codex');await page.getByLabel('이미지 제공자').selectOption('codex');await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+ // The explicit material button works without a motion request/timeline edit.
+ await page.getByRole('button',{name:'감은 눈 소재 만들기 / 재사용',exact:true}).click()
+ await page.getByAltText('감은 눈 소재',{exact:true}).waitFor()
+ await page.getByRole('button',{name:'감은 눈 소재 저장',exact:true}).click()
+ await page.getByText('저장됨',{exact:true}).waitFor()
+ const prepared=await readRig()
+ assert.equal(prepared.assetIds.length,originalRig.assetIds.length+1)
+ assert.deepEqual(prepared.document.animations,originalRig.document.animations)
+ assert.deepEqual(prepared.document.skeleton.slots,originalRig.document.skeleton.slots)
+ assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1)
+ await page.getByRole('button',{name:'감은 눈 소재 만들기 / 재사용',exact:true}).click()
+ await page.getByText('등록된 교체 소재 재사용',{exact:true}).waitFor()
+ await page.getByRole('button',{name:'거절',exact:true}).click()
+ assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1)
  await page.getByLabel('ImageGen 혼합 제작 (새 표정/파츠 그림, 이미지 전송)').check()
  await page.getByLabel('OpenBone 모션 요청').fill('양쪽 눈을 자연스럽게 한 번 깜빡이기')
  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
@@ -426,8 +572,158 @@ try{
  await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click();await page.getByText(/표정 의도 검수:/).waitFor();await page.getByAltText('눈꺼풀 확대 검수 시트').waitFor();assert(await page.getByRole('button',{name:'모션 수정 승인',exact:true}).isEnabled())
  await page.getByRole('button',{name:'모션 수정 승인',exact:true}).click();await page.getByText('저장됨',{exact:true}).waitFor()
  const secondRig=await readRig();assert.deepEqual(secondRig.assetIds,firstRig.assetIds);assert.deepEqual(secondRig.document.animations.find((a:any)=>a.name==='Idle'),firstIdle);assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,1);assert(secondRig.document.skeleton.slots.some((s:any)=>s.id.startsWith('wd_eye_mask_')));assert(secondRig.document.animations.find((a:any)=>a.name==='Hover').timelines.some((t:any)=>t.target==='deform'))
- const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-eye-qa'&&e.stats.blocked===0).length>=2);assert(faceRows.some(e=>e.phase==='motion-puppet-qa'&&e.stats.maxDisplacement>0));assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
+ const finalLogs=readFileSync(logfile,'utf8');const faceRows=finalLogs.trim().split('\n').map(line=>JSON.parse(line));assert(faceRows.some(e=>e.phase==='str-eye-preflight'&&e.outcome==='warning'&&e.stats.eyeWhiteCount===0));assert(faceRows.some(e=>e.phase==='str-eye-preflight'&&e.outcome==='ok'&&e.stats.eyeGroups===1));assert(faceRows.some(e=>e.phase==='motion-face-preflight'&&e.faceKind==='wink'&&e.reason==='motion-face-unavailable'));assert(faceRows.filter(e=>e.phase==='motion-eye-qa'&&e.stats.blocked===0).length>=2);assert(faceRows.some(e=>e.phase==='motion-puppet-qa'&&e.stats.maxDisplacement>0));assert(!finalLogs.includes('양쪽 눈을 자연스럽게 한 번'))
+ // Reproduce missing complete eye group: normal blink blocks before CLI,
+ // but the material-only button must still reach the image provider.
+ const incompleteFaceFixture=await facialBrowserFixture(false,true),incompleteFile=join(dir,'incomplete-eye.wallpaperdive');writeFileSync(incompleteFile,JSON.stringify(incompleteFaceFixture))
+ await page.locator('header button.project').click()
+ await page.locator('input[type=file][accept=".wallpaperdive"]').setInputFiles(incompleteFile)
+ await page.locator('header button.project').getByText('STR incomplete eye fixture',{exact:true}).waitFor()
+ if(await page.locator('.modal').isVisible())await page.keyboard.press('Escape')
+ await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+ await page.getByLabel('OpenBone 모션 요청').fill('양쪽 눈을 자연스럽게 한 번 깜빡이기')
+ const originalIncompleteId=(await call('list')).projects.find((p:any)=>p.title==='STR incomplete eye fixture').id
+ const readIncomplete=async()=>((await call('open',{id:originalIncompleteId})).project.layers.find((l:any)=>l.boneRig).boneRig)
+ const baseIncomplete=await readIncomplete(),beforeCalls=readFileSync(calls,'utf8')
+ const deniedFace=page.waitForResponse(r=>r.url().endsWith('/dive/rig-edit')&&r.request().method()==='POST')
+ await page.getByRole('button',{name:'AI 뼈대·키프레임 제안',exact:true}).click()
+ assert.equal((await deniedFace).status(),400)
+ assert.equal(readFileSync(calls,'utf8'),beforeCalls)
+ await page.getByRole('button',{name:'감은 눈 소재 만들기 / 재사용',exact:true}).click()
+ await page.getByAltText('감은 눈 소재',{exact:true}).waitFor()
+ await page.getByRole('button',{name:'감은 눈 소재 저장',exact:true}).click()
+ await page.getByText('저장됨',{exact:true}).waitFor()
+ const fixed=await readIncomplete();assert.deepEqual(fixed.document.animations,baseIncomplete.document.animations);assert.deepEqual(fixed.document.skeleton.slots,baseIncomplete.document.skeleton.slots);assert.equal(fixed.assetIds.length,baseIncomplete.assetIds.length+1)
+ assert.equal(readFileSync(calls,'utf8').trim().split('\n').filter(x=>x==='closed-lash').length,2)
  assert.deepEqual(errors,[])
- console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform.')
+ // Real imported PSD → optional pre-upscale leg-guide SVG → persisted
+ // plan → manual approval → native rig (no extra CLI required).
+ const gw=200,gh=200,gp=(x:number,y:number):[number,number]=>[x/gw,y/gh]
+ const defs=[['hips','bottomwear','hips','center',65,45,70,20,null],['leftleg','Left_legwear','leg','left',54,55,31,110,'hips'],['leftfoot','Left_footwear','foot','left',56,155,26,20,'leftleg'],['rightleg','Right_legwear','leg','right',115,55,31,115,'hips'],['leftbrow','Left_eyebrow','brow','left',62,18,27,8,null],['rightbrow','Right_eyebrow','brow','right',111,18,27,8,null]] as const
+ const parts:DecomposedPart[]=defs.map(([id,name,role,side,x,y,width,height,parentId],zOrder)=>{
+  const rgba=new Uint8Array(width*height*4);for(let i=0;i<rgba.length;i+=4){if(role==='brow'){const x=(i/4)%width,y=Math.floor(i/4/width);if(y>=2&&y<=5)rgba.set(x%6===2?[233,175,172,255]:[62,43,55,255],i)}else rgba.set([60+zOrder*30,125,165,255],i)}
+  return {id,name,role,side,parentId,zOrder,pivot:gp(x+width/2,y+height/2),box:{x,y,width,height},rgba,visibleMask:new Uint8Array(width*height).fill(255),repairMask:new Uint8Array(width*height),visiblePixels:width*height,repairPixels:0,repairFilledPixels:0,repairRequestedPixels:0}
+ })
+ const guidePlan=semanticPlan.parse({parts:parts.map(p=>({...p,rgba:undefined,visibleMask:undefined,repairMask:undefined,visiblePixels:undefined,repairPixels:undefined,repairFilledPixels:undefined,repairRequestedPixels:undefined,box:undefined,points:[gp(p.box.x,p.box.y),gp(p.box.x+p.box.width,p.box.y),gp(p.box.x+p.box.width,p.box.y+p.box.height),gp(p.box.x,p.box.y+p.box.height)]})).map(p=>Object.fromEntries(Object.entries(p).filter(([,v])=>v!==undefined)))})
+ const guideSource=await sharp(compositeParts(gw,gh,parts),{raw:{width:gw,height:gh,channels:4}}).png().toBuffer(),guideId=createHash('sha256').update(guideSource).digest('hex')+'.png'
+ const guideAsset:Asset={id:guideId,width:gw,height:gh,bytes:guideSource.length,name:'leg source.png',source:'synthetic guide test',alpha:true,transparent:true,category:'캐릭터'}
+ const base=blankProject('Leg guide fixture'),guideProject=project.parse({...base,assets:[guideAsset],layers:[newLayer(guideAsset)]}),guideBackup=join(dir,'legs.wallpaperdive'),guidePsd=join(dir,'legs.psd')
+ writeFileSync(guideBackup,JSON.stringify({project:guideProject,files:{[guideId]:guideSource.toString('base64')}}))
+ writeFileSync(guidePsd,writeLayeredPsd(gw,gh,guideId,guidePlan,parts))
+ await page.locator('header button.project').click()
+ await page.locator('input[type=file][accept=".wallpaperdive"]').setInputFiles(guideBackup)
+ await page.locator('header button.project').getByText('Leg guide fixture',{exact:true}).waitFor()
+ if(await page.locator('.modal').isVisible())await page.keyboard.press('Escape')
+ await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="이미지 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
+ await page.getByLabel('이미지 제공자').selectOption('codex')
+ await page.getByRole('button',{name:'애니메이션',exact:true}).first().click()
+ await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
+ await dialog.locator('input[type=file][accept*=".psd"]').setInputFiles(guidePsd)
+ const brow=dialog.getByRole('region',{name:'독립 눈썹 소재 교체'})
+ await brow.getByLabel('다시 그릴 눈썹').selectOption('leftbrow')
+ await brow.getByRole('button',{name:'눈썹 다시 그리기 (1회)',exact:true}).click()
+ await brow.getByAltText('새 눈썹',{exact:true}).waitFor()
+ assert(await dialog.getByRole('button',{name:'업스케일링 없이 진행'}).isDisabled())
+ await brow.getByRole('button',{name:'눈썹 후보 거절'}).click()
+ await brow.getByAltText('새 눈썹',{exact:true}).waitFor({state:'detached'})
+ await brow.getByLabel('다시 그릴 눈썹').selectOption('all')
+ await brow.getByRole('button',{name:'눈썹 다시 그리기 (2회)',exact:true}).click()
+ await brow.getByRole('button',{name:'눈썹 교체 승인'}).waitFor()
+ assert.equal(await brow.getByAltText('새 눈썹',{exact:true}).count(),2)
+ await brow.getByRole('button',{name:'눈썹 교체 승인'}).click()
+ await brow.getByText('2개 눈썹 교체 승인 완료').waitFor()
+ const browDownload=page.waitForEvent('download')
+ await brow.getByRole('button',{name:'눈썹 교체본 PSD 저장'}).click()
+ const browFile=join(dir,'brows.psd');await (await browDownload).saveAs(browFile)
+ const browExport=readLayeredPsd(readFileSync(browFile),gw,gh,guideId)
+ for(const original of parts){
+  const next=browExport.parts.find(v=>v.id===original.id)!
+  assert.deepEqual(next.box,original.box);assert.equal(next.role,original.role)
+  if(original.role==='brow')assert.notDeepEqual(next.rgba,original.rgba);else assert.deepEqual(next.rgba,original.rgba)
+ }
+ assert.equal(readFileSync(calls,'utf8').split('\n').filter(v=>v==='brow-redraw').length,3)
+ await dialog.getByRole('button',{name:'다리 관절 가이드 편집 (선택)',exact:true}).click()
+ const editor=dialog.getByRole('region',{name:'다리 관절 가이드 편집'})
+ const guideCanvas=editor.getByLabel('관절 가이드 캔버스')
+ const dragGuide=async(k:string,x:number,y:number)=>{
+  const el=editor.locator('circle[data-guide-point="'+k+'"]').first()
+  const from=await el.boundingBox();assert(from)
+  const dest=await guideCanvas.evaluate((e,[x,y])=>{const p=new DOMPoint(x,y).matrixTransform((e as SVGSVGElement).getScreenCTM()!);return {x:p.x,y:p.y}},[x,y])
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down();await page.mouse.move(dest.x,dest.y,{steps:5});await page.mouse.up()
+ }
+ await editor.getByLabel('다리 가이드 파츠').selectOption('leftleg')
+ await editor.getByRole('button',{name:'가이드 추가',exact:true}).click()
+ await dragGuide('hip',75,60);await dragGuide('knee',65,112);await dragGuide('ankle',72,160)
+ await editor.getByLabel('발목에 연결할 발 파츠').selectOption('leftfoot')
+ await editor.getByLabel('다리 가이드 파츠').selectOption('rightleg')
+ await editor.getByRole('button',{name:'가이드 추가',exact:true}).click()
+ // Drag the active right leg circle, not the background left guide.
+ const activePoint=async(k:string,x:number,y:number)=>{
+  const el=editor.getByRole('button',{name:'Right_legwear '+({hip:'고관절',knee:'무릎',ankle:'발목'} as any)[k]})
+  const from=await el.boundingBox();assert(from)
+  const dest=await guideCanvas.evaluate((e,[x,y])=>{const p=new DOMPoint(x,y).matrixTransform((e as SVGSVGElement).getScreenCTM()!);return {x:p.x,y:p.y}},[x,y])
+  await page.mouse.move(from.x+from.width/2,from.y+from.height/2);await page.mouse.down();await page.mouse.move(dest.x,dest.y,{steps:5});await page.mouse.up()
+ }
+ await activePoint('hip',125,60);await activePoint('knee',135,112);await activePoint('ankle',128,160)
+ await editor.getByRole('button',{name:'다리 관절 가이드 저장'}).click();await editor.waitFor({state:'detached'})
+ const gd=page.waitForEvent('download');await dialog.getByRole('button',{name:'관절 가이드 포함 PSD 저장'}).click();const savedGuide=join(dir,'legs-with-guide.psd');await (await gd).saveAs(savedGuide)
+ const reopenedGuide=readLayeredPsd(readFileSync(savedGuide),gw,gh,guideId).plan
+ assert.equal(reopenedGuide.parts.filter(v=>v.legGuide).length,2)
+ assert.equal(reopenedGuide.parts.find(p=>p.id==='leftleg')!.legGuide!.footPart,'leftfoot')
+ const guideUpscale=dialog.getByLabel('업스케일 모델')
+ await guideUpscale.locator('option[value="realcugan-2x"]').waitFor({state:'attached'})
+ await guideUpscale.selectOption('realcugan-2x')
+ await dialog.getByLabel('업스케일 배율').selectOption('2')
+ await dialog.getByRole('button',{name:'업스케일링 실행',exact:true}).click()
+ await dialog.getByLabel('업스케일 좌우 비교').waitFor()
+ await dialog.getByRole('button',{name:'이대로 진행'}).click()
+ await dialog.getByRole('button',{name:'현재 수동 관절 계획 검수 (AI 없이)'}).click()
+ await dialog.getByRole('button',{name:'관절 계획 승인'}).click()
+ await dialog.getByRole('button',{name:'캐릭터 생성 · OpenBone 프리뷰'}).click()
+ await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).waitFor();await dialog.getByRole('button',{name:'리깅 승인 및 등록'}).click();await dialog.waitFor({state:'detached'})
+ const gid=(await call('list')).projects.find((p:any)=>p.title==='Leg guide fixture').id
+ let gr:any
+ for(let i=0;i<60;i++){gr=(await call('open',{id:gid})).project.layers.find((l:any)=>l.boneRig)?.boneRig;if(gr)break;await page.waitForTimeout(100)}
+ assert(gr,'manual leg-guide rig not saved')
+ assert.equal(gr.textureScale,2)
+ const guideSaved=(await call('open',{id:gid})).project
+ for(const browPart of browExport.parts.filter(p=>p.role==='brow')){
+  const originalPng=await sharp(browPart.rgba,{raw:{width:browPart.box.width,height:browPart.box.height,channels:4}}).png().toBuffer()
+  const originalId=createHash('sha256').update(originalPng).digest('hex')+'.png'
+  const rigPart=gr.parts.find((p:any)=>p.id===browPart.id),texture=guideSaved.assets.find((a:any)=>a.id===rigPart.assetId)
+  assert.equal(texture.derivedFrom,originalId);assert.equal(texture.width,browPart.box.width*2);assert.deepEqual(rigPart.box,browPart.box)
+ }
+ const constraints=deriveMotionConstraints(gr,validateRigDocument(gr.document,gr.assetIds))
+ assert.equal(constraints.chains.filter(c=>c.kind==='leg').length,2,JSON.stringify(constraints))
+ // A scene keyframe must not hide size controls for a rendered native rig.
+ const button=(name:string)=>page.getByRole('button',{name,exact:true}).first()
+ await button('애니메이션').click()
+ await button('시작').click()
+ await button('키프레임 추가').click()
+ await button('0s').click()
+ await page.getByRole('spinbutton',{name:'크기',exact:true}).fill('80')
+ await button('끝').click()
+ await button('키프레임 추가').click()
+ const readGuideLayer=async()=>((await call('open',{id:gid})).project.layers.find((l:any)=>l.boneRig))
+ await page.getByText('저장됨',{exact:true}).waitFor()
+ let beforeScale:any
+ for(let i=0;i<60;i++){beforeScale=await readGuideLayer();if(beforeScale.keys.length===2&&beforeScale.keys[0].scale===.8)break;await page.waitForTimeout(100)}
+ assert.equal(beforeScale.keys.length,2);assert.equal(beforeScale.keys[0].scale,.8)
+ await button('이미지·에셋').click()
+ const size=page.getByRole('spinbutton',{name:'전체 크기',exact:true})
+ assert.equal(await size.inputValue(),'80')
+ await size.fill('40');await size.blur()
+ let afterScale:any
+ for(let i=0;i<60;i++){afterScale=await readGuideLayer();if(afterScale.keys[0]?.scale===.4)break;await page.waitForTimeout(100)}
+ assert.deepEqual(afterScale.keys,beforeScale.keys.map((k:any)=>({...k,scale:k.scale*.5})))
+ assert.deepEqual(afterScale.pose,{...beforeScale.pose,scale:beforeScale.pose.scale*.5})
+ assert.deepEqual(afterScale.boneRig,beforeScale.boneRig)
+ await button('애니메이션').click();await button('0s').click();await button('키프레임 삭제').click()
+ let afterDelete:any
+ for(let i=0;i<60;i++){afterDelete=await readGuideLayer();if(afterDelete.keys.length===1)break;await page.waitForTimeout(100)}
+ assert.deepEqual(afterDelete.keys,[afterScale.keys[1]])
+ assert.deepEqual(afterDelete.boneRig,beforeScale.boneRig)
+ console.log('STR browser: whole part RGB replacement, mask clipping, rollback, persistence, PSD and rig; BF16 group_offload, disabled unavailable model, masks, native candidate reuse, early eye pixel check before rigging, drag/create/delete node, WPDL reload, exact source composite, background omission, PSD, CLI joints and OpenBone, motion planning + visual QA, no-CLI missing-chain guard correlated privacy-safe rig diagnostics, persistent closed-lash creation and reuse, actual native continuous eyes plus independent puppet deform; manual leg guides on original composite, PSD roundtrip and two verified native leg chains; independent eyebrow rejection/approval, PSD byte preservation and 2× remapped brow textures.')
  }finally{await browser.close()}
 }finally{server.kill();await once(server,'exit').catch(()=>{});rmSync(dir,{recursive:true,force:true,maxRetries:8,retryDelay:100})}

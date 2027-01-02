@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import {getLocale} from './locale'
 import {
   project,
   newLayer,
@@ -12,7 +13,7 @@ import { removeLibraryAsset } from '../../packages/library'
 export function post(path: string, input: unknown = {}, signal?: AbortSignal) {
   return fetch('/' + path, {
     method: 'POST',
-    headers: { 'X-WD': document.querySelector<HTMLMetaElement>('meta[name=session]')!.content },
+    headers: { 'X-WD': document.querySelector<HTMLMetaElement>('meta[name=session]')!.content, 'X-WD-Locale':getLocale() },
     body: input instanceof Blob ? input : JSON.stringify(input),
     signal,
   })

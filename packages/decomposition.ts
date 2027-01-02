@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import {MAX_SEMANTIC_PARTS} from './rig-limits.ts'
+import {HALF_OCCLUSION_MAX_SOURCES,halfOcclusionReferencesValid,halfOcclusionRegions,applyHalfOcclusionRegion} from './half-occlusion.ts'
 
 /**
  * Provider-independent, deterministic semantic decomposition.
@@ -14,6 +15,9 @@ export const decompositionRoles = [
 const unit = z.number().min(0).max(1)
 const point = z.tuple([unit, unit])
 export type SemanticPoint = z.infer<typeof point>
+export const legGuideSchema=z.strictObject({hip:point,knee:point,ankle:point,footPart:z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/).optional()})
+export type LegGuide=z.infer<typeof legGuideSchema>
+export const isMergedLeg=(p:{role:string;name:string})=>p.role==='leg'||(p.role==='cloth'||p.role==='thigh')&&/legwear|다리/i.test(p.name)
 const polygon = z.array(point).min(3).max(96)
 const id = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
 export const partSchema = z.strictObject({
@@ -29,7 +33,10 @@ export const partSchema = z.strictObject({
   // Optional explicit positive/negative SAM prompts in original normalized coordinates.
   samPoints: z.array(z.tuple([unit, unit, z.union([z.literal(0),z.literal(1)])])).max(16).optional(),
   joint: point.optional(),
+  legGuide:legGuideSchema.optional(),
   occludedBy: z.array(id).max(16).optional(),
+  // Runtime alpha filtering is independent of full restoration / z-order.
+  halfOccludedBy: z.array(id).max(HALF_OCCLUSION_MAX_SOURCES).optional(),
   repairPoints: polygon.optional(),
   repairHoles: z.array(polygon).max(8).optional(),
   confidence: unit.optional(),
@@ -96,6 +103,7 @@ export const semanticPlan = z.strictObject({
 }).superRefine(({ parts }, ctx) => {
   const fail = (message: string, path: (string|number)[] = ['parts']) => ctx.addIssue({ code: 'custom', message, path })
   const byId = new Map(parts.map((p) => [p.id, p]))
+  if(!halfOcclusionReferencesValid(parts))fail('반만 가려짐 레이어 참조 오류')
   const duplicateId=parts.findIndex((p,i)=>p.id==='base'||parts.slice(0,i).some(q=>q.id===p.id))
   if (duplicateId!==-1) fail('파트 ID는 고유해야 하며 base는 예약되어 있습니다.',['parts',duplicateId,'id'])
   const duplicateZ=parts.findIndex((p,i)=>parts.slice(0,i).some(q=>q.zOrder===p.zOrder))
@@ -109,6 +117,12 @@ export const semanticPlan = z.strictObject({
     if (!shapeValid(p.points, p.holes)) fail(p.name + ': 자기교차, 겹친 구멍 또는 잘못된 다각형', ['parts',i,'points'])
     if (p.repairPoints && !shapeValid(p.repairPoints, p.repairHoles)) fail(p.name + ': 잘못된 복원 영역', ['parts',i,'repairPoints'])
     if (p.repairHoles?.length && !p.repairPoints) fail(p.name + ': 복원 영역이 필요합니다.', ['parts',i,'repairHoles'])
+    if(p.legGuide){
+      const g=p.legGuide,foot=g.footPart?byId.get(g.footPart):undefined
+      if(!isMergedLeg(p)||p.side==='center')fail('다리 가이드는 좌우가 지정된 합쳐진 다리 파츠에만 사용할 수 있습니다.',['parts',i,'legGuide'])
+      if(Math.hypot(g.hip[0]-g.knee[0],g.hip[1]-g.knee[1])<.003||Math.hypot(g.knee[0]-g.ankle[0],g.knee[1]-g.ankle[1])<.003)fail('골반·무릎·발목 간격이 너무 짧습니다.',['parts',i,'legGuide'])
+      if(g.footPart&&(!foot||!['foot','boot'].includes(foot.role)||foot.side!==p.side||foot.id===p.id||parts.some(q=>q.id!==p.id&&q.legGuide?.footPart===g.footPart)))fail('같은 화면 쪽의 독립 발 파츠만 한 번 연결하세요.',['parts',i,'legGuide','footPart'])
+    }
     if (p.parentId && p.parentId !== 'base' && !byId.has(p.parentId)) fail(p.name + ': 부모 부위 없음', ['parts',i,'parentId'])
     let parent = p.parentId
     const seen = new Set([p.id])
@@ -135,6 +149,7 @@ export interface DecomposedPart {
   zOrder: number
   pivot: SemanticPoint
   joint?: SemanticPoint
+  halfOccludedBy?:string[]
   box: Box
   visiblePixels: number
   repairPixels: number
@@ -370,13 +385,15 @@ function over(src:Uint8Array,s:number,dst:Uint8Array,d:number) {
 export function compositeParts(width:number,height:number,parts:DecomposedPart[]):Uint8Array {
   if(!validSize(width,height)) throw Error('잘못된 합성 이미지 크기')
   const reconstructed=new Uint8Array(width*height*4)
-  for(const p of parts.slice().sort((a,b)=>a.zOrder-b.zOrder)){
+  const sorted=parts.slice().sort((a,b)=>a.zOrder-b.zOrder)
+  for(const p of sorted){
     const b=p.box
     if(b.x<0||b.y<0||b.x+b.width>width||b.y+b.height>height||p.rgba.length!==b.width*b.height*4)
       throw Error('잘못된 파트 정합 데이터')
     for(let y=0;y<b.height;y++)for(let x=0;x<b.width;x++)
       over(p.rgba,(y*b.width+x)*4,reconstructed,((b.y+y)*width+b.x+x)*4)
   }
+  for(const area of halfOcclusionRegions(sorted,width,height))applyHalfOcclusionRegion(area,sorted,reconstructed,width,area.x,area.y)
   return reconstructed
 }
 /** Exact setup-pose composite; checks both silhouette and visible straight-alpha RGBA. */

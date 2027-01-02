@@ -1,5 +1,9 @@
-import type { Layer, Pose, Project, RigClickRegion } from './schema'
+import type {Locale} from './i18n'
+import type { Layer, Pose, Project, RigClickRegion, GazeTracking } from './schema'
+import {cameraFrame,identityCamera,invertCamera,trackingEase,clamp,type CameraFrame} from './pointer-camera'
+import {defaultView,type ViewSettings} from './properties'
 import {drawClock,clockTickPeriod} from './clock'
+import {demoMedia,emptyMedia,mediaEvent,drawMediaWidget,type MediaEvent} from './media-widget'
 import {clickSprites,sampleClickSprite,MAX_CLICK_SPRITES,type ClickSprite} from './click-image'
 
 // Installed only in the editor and rig-capable export bundle. Ordinary scenes
@@ -14,6 +18,8 @@ export interface FrameRig {
   dispose(): void
   reset?(): void
   seek?(seconds:number): void
+  gaze?(target:{x:number;y:number;config:GazeTracking}|null,seconds:number):boolean
+  gazeStatus?():{checked:boolean;eyes:number}
   pause?(): void
   resume?(): void
 }
@@ -56,6 +62,15 @@ export function layout(w: number, h: number, fit: Project['fit']) {
   return fit === 'stretch' ? { w, h } : { w: 16 * scale, h: 9 * scale }
 }
 
+// All content is placed in the same 16:9 composition. Fit is a camera
+// transform of that composition, never a different fit policy per asset.
+export function composition(w:number,h:number,fit:Project['fit']){
+  const frame=layout(w,h,fit)
+  const logical=fit==='stretch'?layout(w,h,'contain'):frame
+  return {w:logical.w,h:logical.h,x:(w-frame.w)/2,y:(h-frame.h)/2,
+    sx:frame.w/logical.w,sy:frame.h/logical.h}
+}
+
 export function render(
   canvas: HTMLCanvasElement,
   p: Project,
@@ -65,7 +80,7 @@ export function render(
   const ctx = canvas.getContext('2d', { alpha: false })!
   let w = canvas.width,
     h = canvas.height,
-    design = layout(w, h, p.fit)
+    scene = composition(w, h, p.fit)
   const cache = new Map<string, HTMLImageElement>()
   const rigs = new Map<string,{document:Layer['boneRig'];player?:FrameRig;failed?:boolean}>()
   function disposeRig(id:string){ const old=rigs.get(id);rigs.delete(id);old?.player?.dispose() }
@@ -84,6 +99,7 @@ export function render(
   let front = 0,
     back = 0,
     opacity = 1
+  let view=defaultView(), subject=''
   let replacement: HTMLImageElement | undefined
   const hitCanvas = onFrame ? document.createElement('canvas') : null
   if (hitCanvas) hitCanvas.width = hitCanvas.height = 1
@@ -125,10 +141,22 @@ export function render(
     received = -1e6,
     signal = 0,
     level = 0
+  let pointerPosition:[number,number]|undefined,camX=0,camY=0,camera:CameraFrame=identityCamera
   let burstX = 0,
     burstY = 0,
     burst = -10
   let clockStamp=-1,clockUnit=60000,clockDate=new Date()
+  let language:Locale='ko-KR'
+  let media=onFrame?demoMedia(performance.now()):emptyMedia(),mediaCover:HTMLImageElement|undefined
+  let mediaBlur:HTMLCanvasElement|undefined
+  function changeMedia(event:MediaEvent){
+    const next=mediaEvent(media,event,performance.now())
+    if(next.thumbnail!==media.thumbnail){
+      mediaCover=undefined
+      if(next.thumbnail){const image=new Image();image.onload=()=>{if(mediaCover===image)wake()};image.onerror=()=>{if(mediaCover===image){mediaCover=undefined;wake()}};mediaCover=image;image.src=next.thumbnail}
+    }
+    media=next;wake()
+  }
   const imageBursts:ClickSprite[]=[]
   let clickSeed=0
   const active = new Map<string, number>()
@@ -149,7 +177,8 @@ export function render(
     updateRigs(next)
     front = p.layers.findLastIndex((l) => l.visible)
     back = p.layers.findIndex((l) => l.visible)
-    design = layout(w, h, p.fit)
+    subject=(p.layers.findLast(l=>l.visible&&!l.rig&&l.boneRig?.enabled)??p.layers.findLast(l=>l.visible&&!l.rig))?.id??''
+    scene = composition(w, h, p.fit)
     const needed=new Set<string>()
     for(const l of p.layers)if(l.visible&&(!l.rig||p.layers.some(x=>x.id===l.rig!.parent&&x.visible))){
       if(l.assetId)needed.add(l.assetId)
@@ -172,7 +201,7 @@ export function render(
   function resize() {
     w = canvas.width
     h = canvas.height
-    design = layout(w, h, p.fit)
+    scene = composition(w, h, p.fit)
     wake()
   }
   function localPoint(l:Layer,x:number,y:number){
@@ -180,7 +209,14 @@ export function render(
     const dx=x-g.x,dy=y-g.y
     return {u:(dx*g.a+dy*g.b)/g.width+l.ax,v:(dy*g.a-dx*g.b)/g.height+l.ay}
   }
-  function hit(x: number, y: number, select = false) {
+  function logicalPointer(x:number,y:number):[number,number]{return invertCamera(camera,(x-scene.x)/scene.sx,(y-scene.y)/scene.sy)}
+  function insideFrame(x:number,y:number){return x>=scene.x&&y>=scene.y&&x<scene.x+scene.w*scene.sx&&y<scene.y+scene.h*scene.sy}
+  function hit(x:number,y:number,select=false){
+    if(!insideFrame(x,y))return
+    return hitScene(...logicalPointer(x,y),select)
+  }
+  function hitScene(x: number, y: number, select = false) {
+    if(x<0||y<0||x>=scene.w||y>=scene.h)return
     for (let i = p.layers.length - 1; i >= 0; i--) {
       const l = p.layers[i],
         g = bounds.get(l.id)
@@ -227,7 +263,7 @@ export function render(
       const boundsOf=bounds.get(l.id)
       const centerX=effect.anchor==='center'&&boundsOf?boundsOf.x+(l.hx-l.ax)*boundsOf.width*boundsOf.a-(l.hy-l.ay)*boundsOf.height*boundsOf.b:x
       const centerY=effect.anchor==='center'&&boundsOf?boundsOf.y+(l.hx-l.ax)*boundsOf.width*boundsOf.b+(l.hy-l.ay)*boundsOf.height*boundsOf.a:y
-      const sprites=clickSprites(l.id,effect,centerX/w,centerY/h,elapsed,++clickSeed)
+      const sprites=clickSprites(l.id,effect,centerX/scene.w,centerY/scene.h,elapsed,++clickSeed)
       imageBursts.splice(0,Math.max(0,imageBursts.length+sprites.length-MAX_CLICK_SPRITES));imageBursts.push(...sprites)
     }
     active.set(l.id, elapsed)
@@ -245,9 +281,17 @@ export function render(
       elapsed += now - stamp
       stamp = now
     }
-    tx = x / w - 0.5
-    ty = y / h - 0.5
-    const target = hit(x, y)
+    if(!Number.isFinite(x)||!Number.isFinite(y))return
+    pointerPosition=[x,y]
+    const inFrame=insideFrame(x,y)
+    // Parallax uses viewport-relative input, never a feedback loop through the
+    // translated camera. Hit testing uses the exact last rendered transform.
+    tx = clamp((x-scene.x)/scene.sx/scene.w-.5,-.5,.5)
+    ty = clamp((y-scene.y)/scene.sy/scene.h-.5,-.5,.5)
+    ;[x,y]=logicalPointer(x,y)
+    const tracks=!!p.effects.cameraTracking?.enabled||p.layers.some(l=>l.visible&&(l.follow||l.gaze?.enabled))
+    if(!view.reactions){if(p.effects.parallax||tracks)wake();return}
+    const target = inFrame?hitScene(x, y):undefined
     const rigTarget = target?.boneRig?.enabled ? target : undefined
     if(lastRigTarget && lastRigTarget!==rigTarget?.id) rigs.get(lastRigTarget)?.player?.pointer('move',-1e6,-1e6)
     lastRigTarget=rigTarget?.id||''
@@ -282,7 +326,12 @@ export function render(
       if (effectTarget?.trigger === 'enter') fire(effectTarget, x, y)
       hover = effectTarget?.id || ''
     }
-    if (p.effects.parallax || p.layers.some((l) => l.follow)) wake()
+    if(p.effects.parallax||tracks)wake()
+  }
+  function pointerLeave(){
+    pointerPosition=undefined;tx=0;ty=0
+    if(lastRigTarget)rigs.get(lastRigTarget)?.player?.pointer('move',-1e6,-1e6)
+    lastRigTarget='';hover='';wake()
   }
   function tick(now: number) {
     raf = 0
@@ -298,7 +347,7 @@ export function render(
     stamp = now
     if (playing) {
       elapsed += dt
-      time += dt / 1000
+      time += dt / 1000 * view.motionSpeed/100
     }
     if (time > p.duration) time = p.loop ? time % p.duration : p.duration
     const f = p.effects
@@ -306,14 +355,35 @@ export function render(
     mx += (tx - mx) * ease
     my += (ty - my) * ease
     const tracking = Math.abs(mx - tx) + Math.abs(my - ty) > 0.0001
+    const cam=!editing?f.cameraTracking:undefined
+    const targetX=cam?.enabled&&pointerPosition?clamp(pointerPosition[0]/canvas.width*2-1,-1,1):0
+    const targetY=cam?.enabled&&pointerPosition?clamp(pointerPosition[1]/canvas.height*2-1,-1,1):0
+    if(cam?.enabled){
+      const k=trackingEase(dt,cam.smoothness);camX+=(targetX-camX)*k;camY+=(targetY-camY)*k
+      if(Math.abs(camX-targetX)<.0001)camX=targetX;if(Math.abs(camY-targetY)<.0001)camY=targetY
+      camera=cameraFrame(scene.w,scene.h,cam,camX,camY)
+    }else{camera=identityCamera;camX=0;camY=0}
+    const cameraMoving=!!cam?.enabled&&(Math.abs(camX-targetX)+Math.abs(camY-targetY)>.0001)
+    const trackPoint=!editing&&pointerPosition?logicalPointer(...pointerPosition):undefined
+    let gazeMoving=false
     const target = f.audio && now - received < 500 ? signal : 0
     level += (target - level) * (1 - Math.exp(-dt * (target > level ? 0.03 : 0.008)))
     let animate = (tracking && !!f.parallax) || !!f.pulse || level > 0.001 || target > 0.001
     ctx.fillStyle = p.background
-    ctx.fillRect(0, 0, w, h)
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    // Draw in logical composition coordinates; clip oversize layers/effects
+    // so letterboxes are exclusively the project background, even during motion.
+    const {w,h}=scene
+    ctx.save()
+    ctx.translate(scene.x,scene.y)
+    ctx.scale(scene.sx,scene.sy)
+    ctx.beginPath();ctx.rect(0,0,w,h);ctx.clip()
+    // Keep the composition clipping (letterbox) fixed while moving the world.
+    ctx.save();ctx.translate(camera.x,camera.y);ctx.scale(camera.scale,camera.scale)
     const wave = Math.sin((tau * time) / p.duration)
     function evaluate(l: Layer, pose: Pose) {
       sample(l, time, pose)
+      if(l.id===subject){pose.scale*=view.scale/100;pose.x+=view.x/100;pose.y+=view.y/100;pose.rotation+=view.rotation}
       if (
         ((l.keys.length > 1 || l.frames > 1 || l.motion !== 'none') && (p.loop || time < p.duration)) ||
         (tracking && l.follow)
@@ -360,17 +430,19 @@ export function render(
       // Parts keep the full original canvas. Their pose is relative to the base;
       // rotating at a pivot must leave the neutral composition unchanged.
       const world = parent ? parentPose : pose
-      const size =
-        (p.fit === 'contain' ? Math.min(w / sw, h / sh) : Math.max(w / sw, h / sh)) * world.scale
-      const bw = p.fit === 'stretch' ? w * world.scale : sw * size
-      const bh = (p.fit === 'stretch' ? h * world.scale : sh * size) * parentY
+      // Scale the whole composition around the viewport centre, not just the
+      // selected subject. Bounds below also drive all click-region hit tests.
+      const sceneScale=view.sceneScale/100
+      const size = Math.max(w / sw, h / sh) * world.scale * sceneScale
+      const bw = sw * size
+      const bh = sh * size * parentY
       const width = bw * (parent ? pose.scale : 1),
         height = bh * sy * (parent ? pose.scale : 1)
       const root = parent ?? l
       const follow =
         root.follow + (f.parallax * ((parent ? p.layers.indexOf(parent) : i) + 1)) / p.layers.length
-      let x = w / 2 + design.w * (world.x - 0.5 + mx * follow),
-        y = h / 2 + design.h * (world.y - 0.5 + my * follow)
+      let x = w / 2 + w * sceneScale * (world.x - 0.5 + mx * follow),
+        y = h / 2 + h * sceneScale * (world.y - 0.5 + my * follow)
       const rootAngle = (world.rotation * tau) / 360
       const angle = rootAngle + (parent ? (pose.rotation * tau) / 360 : 0)
       if (parent && l.rig) {
@@ -383,13 +455,13 @@ export function render(
           dy * Math.sin(rootAngle) +
           ux * Math.cos(angle) -
           uy * Math.sin(angle) +
-          design.w * (pose.x - 0.5 + mx * l.follow)
+          w * sceneScale * (pose.x - 0.5 + mx * l.follow)
         y +=
           dy * Math.cos(rootAngle) +
           dx * Math.sin(rootAngle) +
           uy * Math.cos(angle) +
           ux * Math.sin(angle) +
-          design.h * (pose.y - 0.5 + my * l.follow)
+          h * sceneScale * (pose.y - 0.5 + my * l.follow)
         pose.opacity *= world.opacity
       }
       let g = bounds.get(l.id)
@@ -413,10 +485,14 @@ export function render(
         animate = true
         // Bound the raster target to actual screen coverage and keep the artboard
         // coordinates for pointer events. Advance on the host's capped frame clock.
-        const targetScale=Math.min(1,2048/Math.max(sw,sh),Math.max(0.1,Math.min(1,Math.max(width/sw,height/sh))))
+        const maxTextureScale=l.boneRig!.textureScale??1
+        const coverage=camera.scale*Math.max(width*scene.sx/sw,height*scene.sy/sh)
+        const targetScale=Math.min(maxTextureScale,2048/Math.max(sw,sh),Math.max(.1,maxTextureScale>1?Math.ceil(coverage*16)/16:coverage))
         const rw=Math.max(1,Math.round(sw*targetScale)),rh=Math.max(1,Math.round(sh*targetScale))
         if(liveRig.canvas.width!==rw||liveRig.canvas.height!==rh)liveRig.resize(rw,rh)
-        if(playing)liveRig.advance(Math.min(dt/1000,0.1))
+        if(playing)liveRig.advance(Math.min(dt/1000,0.1)*view.motionSpeed/100)
+        const gaze=trackPoint&&l.gaze?.enabled?localPoint(l,...trackPoint):undefined
+        if(liveRig.gaze?.(gaze?{x:gaze.u*sw,y:gaze.v*sh,config:l.gaze!}:null,Math.min(dt/1000,.25)))gazeMoving=true
         liveRig.draw()
         ctx.imageSmoothingEnabled=!l.pixel
         ctx.drawImage(liveRig.canvas,0,0,width,height)
@@ -486,6 +562,7 @@ export function render(
       ctx.save();ctx.globalAlpha=sample.opacity;ctx.imageSmoothingEnabled=true
       ctx.translate(sample.x,sample.y);ctx.rotate(sample.angle);ctx.drawImage(img,-ww/2,-hh/2,ww,hh);ctx.restore()
     }
+    ctx.restore() // HUD does not participate in camera movement.
     const unit=clockTickPeriod(f.clockFormat)
     if (f.clock || f.caption) {
       ctx.textAlign='center';ctx.textBaseline='middle'
@@ -497,7 +574,12 @@ export function render(
       }
       if(f.caption){ctx.fillStyle=f.tint;ctx.font=h*.03+'px sans-serif';ctx.fillText(f.caption,w*f.cx,h*f.cy+captionOffset,w*.95)}
     }
+    if(f.media?.enabled){
+      if(f.media.style==='glass'&&!mediaBlur)mediaBlur=document.createElement('canvas')
+      animate=drawMediaWidget(ctx,f.media,media,performance.now(),w,h,mediaCover?.complete&&mediaCover.naturalWidth?mediaCover:undefined,mediaBlur,language)||animate
+    }
     if (outline) {
+      ctx.save();ctx.translate(camera.x,camera.y);ctx.scale(camera.scale,camera.scale)
       const l = p.layers.find((l) => l.id === outline),
         g = bounds.get(outline)
       if (l?.visible && g) {
@@ -520,18 +602,30 @@ export function render(
         }
         ctx.restore()
       }
+      ctx.restore()
     }
+    ctx.restore()
     onFrame?.(time)
     clearTimeout(timer)
-    if (playing && (animate || (onFrame && (p.loop || time < p.duration)))) wake()
+    if (cameraMoving||gazeMoving||playing && (animate || (onFrame && (p.loop || time < p.duration)))) wake()
     else if (f.clock && playing) timer = window.setTimeout(wake, unit+5-(Date.now()%unit))
   }
   update(p)
   return {
     update,
     resize,
+    media:changeMedia,
+    locale(value:Locale){language=value;wake()},
     hit,
     pointer,
+    pointerLeave,
+    view(value:ViewSettings){
+      if(view.reactions&&!value.reactions){
+        if(lastRigTarget)rigs.get(lastRigTarget)?.player?.pointer('move',-1e6,-1e6)
+        lastRigTarget='';hover='';active.clear();regionActive.clear();imageBursts.length=0;burst=-1e6
+      }
+      view={...value};wake()
+    },
     opacity(value: number) {
       opacity = value
       wake()
@@ -548,6 +642,7 @@ export function render(
     guide(id: string, edit: boolean) {
       outline = id
       editing = edit
+      if(edit)pointerLeave()
       wake()
     },
     audio(data: number[]) {
@@ -564,6 +659,7 @@ export function render(
       if (Number.isFinite(value) && value > 0) fps = value
     },
     testRigClip(layer:string,animation:string){const r=rigs.get(layer)?.player;const result=!!r?.playClip?.(animation);if(result)wake();return result},
+    gazeStatus(id:string){return rigs.get(id)?.player?.gazeStatus?.()},
     rigStatus(){const r=[...rigs.values()];return {ready:r.filter(x=>x.player).length,loading:r.filter(x=>!x.player&&!x.failed).length,failed:r.filter(x=>x.failed).length}},
     play(v: boolean) {
       playing = v
@@ -583,6 +679,7 @@ export function render(
     pause(v: boolean) {
       if (paused === v) return
       paused = v
+      if(v)pointerLeave()
       lastRigTarget=''
       for(const r of rigs.values())if(v||!playing)r.player?.pause?.();else r.player?.resume?.()
       cancelAnimationFrame(raf)
@@ -595,7 +692,7 @@ export function render(
       alive = false
       cancelAnimationFrame(raf)
       clearTimeout(timer)
-      cache.clear();imageBursts.length=0
+      cache.clear();imageBursts.length=0;mediaCover=undefined;mediaBlur=undefined
       for(const id of rigs.keys()) disposeRig(id)
     },
   }

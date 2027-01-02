@@ -5,6 +5,26 @@ import {createCanvas,loadImage} from '@napi-rs/canvas'
 import type {Box} from '../../packages/decomposition.ts'
 
 export type RigEvidenceLayer={id:string;box:Box;rgba:Uint8Array;visible:Uint8Array;hidden:Uint8Array;depth?:Uint8Array;depthValid?:Uint8Array;candidateId?:string}
+/** After original STR pixels are verified, replace only the ownership in
+ * approved brow boxes. The original depth never describes a new drawing. */
+export function refreshRedrawnBrowEvidence(w:number,h:number,r:{layers:RigEvidenceLayer[];owner:Uint32Array},rasters:Pick<RigEvidenceLayer,'id'|'box'|'rgba'>[],changed:ReadonlySet<string>){
+ if(!changed.size)return
+ if(r.owner.length!==w*h||r.layers.length!==rasters.length||r.layers.some((e,i)=>e.id!==rasters[i].id||JSON.stringify(e.box)!==JSON.stringify(rasters[i].box)||rasters[i].rgba.length!==e.box.width*e.box.height*4))throw Error('눈썹 교체 관절 근거 불일치')
+ const affected=new Uint8Array(w*h)
+ for(const l of rasters)if(changed.has(l.id)){const b=l.box;for(let y=b.y;y<b.y+b.height;y++){affected.fill(1,y*w+b.x,y*w+b.x+b.width);r.owner.fill(0,y*w+b.x,y*w+b.x+b.width)}}
+ for(const [i,l] of rasters.entries()){
+  const e=r.layers[i],b=l.box
+  e.rgba=l.rgba
+  if(changed.has(l.id)){e.depth=undefined;e.depthValid=undefined;e.candidateId=undefined}
+  for(let k=0;k<b.width*b.height;k++){
+   const j=(b.y+Math.floor(k/b.width))*w+b.x+k%b.width
+   if(!affected[j])continue
+   e.visible[k]=0;e.hidden[k]=0
+   if(!l.rgba[k*4+3])continue
+   if(r.owner[j])e.hidden[k]=1;else{r.owner[j]=i+1;e.visible[k]=1}
+  }
+ }
+}
 type Point=[number,number]
 type Stats={pixels:number;x:number;y:number}
 type Pair={front:string;back:string;overlap:Stats;contact:Stats}

@@ -1,3 +1,5 @@
+import {ui} from './coreMessages'
+import {useLocale} from './locale'
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import {
   MousePointer2,
@@ -22,6 +24,7 @@ import { locationOf, type Studio } from './studio'
 import { Icon } from './controls'
 const sizes = ['1920 × 1080', '2560 × 1080', '3840 × 2160', '1080 × 1920']
 export function Stage({ s }: { s: Studio }) {
+  const locale = useLocale()
   const { p, renderer, tool, playing, preview, tab, layer } = s
   const canvas = useRef<HTMLCanvasElement>(null),
     box = useRef<HTMLDivElement>(null),
@@ -72,6 +75,7 @@ export function Stage({ s }: { s: Studio }) {
     ))
     return () => r.destroy()
   }, [])
+  useEffect(()=>{renderer.current?.locale(locale)},[locale])
   useEffect(() => {
     renderer.current?.update(p)
   }, [p])
@@ -146,19 +150,19 @@ export function Stage({ s }: { s: Studio }) {
       <div className="bar stagebar">
         <Icon
           i={MousePointer2}
-          title="선택 및 이동"
+          title={ui("선택 및 이동")}
           active={tool === 'move'}
           click={() => s.setTool('move')}
         />
-        <Icon i={Hand} title="화면 이동" active={tool === 'hand'} click={() => s.setTool('hand')} />
+        <Icon i={Hand} title={ui("화면 이동")} active={tool === 'hand'} click={() => s.setTool('hand')} />
         <i />
         <Monitor />
-        <select aria-label="미리보기 해상도" value={size} onChange={(e) => resize(e.target.value)}>
+        <select aria-label={ui("미리보기 해상도")} value={size} onChange={(e) => resize(e.target.value)}>
           {sizes.map((x) => (
             <option key={x}>{x}</option>
           ))}
         </select>
-        <select aria-label="미리보기 FPS 제한" value={s.fps} onChange={(e) => s.limit(+e.target.value)}>
+        <select aria-label={ui("미리보기 FPS 제한")} value={s.fps} onChange={(e) => s.limit(+e.target.value)}>
           {[15, 30, 60].map((x) => (
             <option key={x} value={x}>
               {x} FPS
@@ -166,7 +170,7 @@ export function Stage({ s }: { s: Studio }) {
           ))}
         </select>
         <b />
-        <Icon i={Minus} title="축소" click={() => setZoom(Math.max(0.25, zoom - 0.25))} />
+        <Icon i={Minus} title={ui("축소")} click={() => setZoom(Math.max(0.25, zoom - 0.25))} />
         <button
           onClick={() => {
             setZoom(1)
@@ -175,11 +179,11 @@ export function Stage({ s }: { s: Studio }) {
         >
           {Math.round(zoom * 100)}%
         </button>
-        <Icon i={Plus} title="확대" click={() => setZoom(Math.min(4, zoom + 0.25))} />
+        <Icon i={Plus} title={ui("확대")} click={() => setZoom(Math.min(4, zoom + 0.25))} />
         <i />
         <Icon
           i={Scan}
-          title="화면에 맞추기"
+          title={ui("화면에 맞추기")}
           click={() => {
             setZoom(1)
             pan([0, 0])
@@ -191,7 +195,7 @@ export function Stage({ s }: { s: Studio }) {
         ref={box}
         onMouseDown={down}
         onMouseUp={() => (drag.current = null)}
-        onMouseLeave={() => (drag.current = null)}
+        onMouseLeave={() => {drag.current=null;renderer.current?.pointerLeave()}}
         onMouseMove={(e) => {
           drag.current?.(e)
           if (!edit) renderer.current?.pointer(...point(e))
@@ -215,28 +219,28 @@ export function Stage({ s }: { s: Studio }) {
         {preview ? (
           <button className="leave" onClick={() => s.view(false)}>
             <X />
-            닫기 · Esc
+            {ui("닫기 · Esc")}
           </button>
         ) : (
           <div className="stageinfo">
             <span className="live" />
-            {playing ? fps + ' FPS' : '일시정지'} <span>·</span> {w} × {h}{(rigState.ready+rigState.loading+rigState.failed)>0&&<span> · OpenBone {rigState.ready} 준비{rigState.loading?` / ${rigState.loading} 로딩`:''}{rigState.failed?` / ${rigState.failed} 원본 대체`:''}</span>}
+            {playing ? fps + ' FPS' : ui("일시정지")} <span>·</span> {w} × {h}{(rigState.ready+rigState.loading+rigState.failed)>0&&<span> · OpenBone {rigState.ready} 준비{rigState.loading?` / ${rigState.loading} 로딩`:''}{rigState.failed?` / ${rigState.failed} 원본 대체`:''}</span>}
           </div>
         )}
       </div>
       <section className="transport">
         <div className="bar">
-          <Icon i={SkipBack} title="시작" click={() => s.go(0)} />
+          <Icon i={SkipBack} title={ui("시작")} click={() => s.go(0)} />
           <Icon
             i={playing ? Pause : Play}
-            title={playing ? '일시정지' : '재생'}
+            title={playing ? ui("일시정지") : ui("재생")}
             click={() => {
               if (!playing && s.time.current >= p.duration) s.go(0)
               s.play(!playing)
             }}
           />
-          <Icon i={SkipForward} title="끝" click={() => s.go(p.duration)} />
-          <Icon i={Repeat} title="반복" active={p.loop} click={() => s.update({ loop: !p.loop })} />
+          <Icon i={SkipForward} title={ui("끝")} click={() => s.go(p.duration)} />
+          <Icon i={Repeat} title={ui("반복")} active={p.loop} click={() => s.update({ loop: !p.loop })} />
           <i />
           <span className="time" ref={clock}>
             0.00
@@ -244,8 +248,8 @@ export function Stage({ s }: { s: Studio }) {
           <small>/</small>
           <span>{p.duration.toFixed(2)} s</span>
           <b />
-          <Icon i={DiamondPlus} title="키프레임 추가" disabled={!layer || layer.locked} click={addKey}>
-            키프레임 추가
+          <Icon i={DiamondPlus} title={ui("키프레임 추가")} disabled={!layer || layer.locked} click={addKey}>
+            {ui("키프레임 추가")}
           </Icon>
         </div>
         <div className="ruler">
@@ -256,7 +260,7 @@ export function Stage({ s }: { s: Studio }) {
         <div className="track">
           {layer?.keys.map((k) => (
             <button
-              title={k.time + '초'}
+              title={k.time + ui("초")}
               style={{ left: (k.time / p.duration) * 100 + '%' }}
               key={k.time}
               onClick={() => s.go(k.time)}
@@ -266,7 +270,7 @@ export function Stage({ s }: { s: Studio }) {
           ))}
           <input
             ref={scrub}
-            aria-label="타임라인"
+            aria-label={ui("타임라인")}
             type="range"
             min={0}
             max={p.duration}

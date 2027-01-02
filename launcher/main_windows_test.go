@@ -84,6 +84,18 @@ func TestNativeWindowButtons(t *testing.T) {
 	a.busy = false
 	a.buttons()
 	testEngineDialog(t, a)
+ // Exercise the real ComboBox command path and ensure the shared preference
+ // and translated native button labels change together.
+ t.Setenv("WALLPAPERDIVE_HOME", t.TempDir())
+ defer activeLocale.Store("ko-KR")
+ sendMessage.Call(a.language, cbSetCurSel, 3, 0) // Japanese
+ windowProc(a.hwnd, wmCommand, uintptr(idLanguage)|(uintptr(cbnSelChange)<<16), a.language)
+ if getLocale()!="ja-JP" || readLocale(localeFile())!="ja-JP" || textOf(a.run)!="起動" || textOf(a.check)!="更新を確認" {
+  t.Fatal("native language selection failed")
+ }
+ sendMessage.Call(a.language, cbSetCurSel, 0, 0)
+ windowProc(a.hwnd, wmCommand, uintptr(idLanguage)|(uintptr(cbnSelChange)<<16), a.language)
+ if getLocale()!="ko-KR" || readLocale(localeFile())!="ko-KR" || textOf(a.run)!="실행" {t.Fatal("native language reset failed")}
 }
 
 // Use a local, isolated Node CLI fixture to exercise the real Windows button

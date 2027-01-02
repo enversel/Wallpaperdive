@@ -1,7 +1,7 @@
 name: Windows Setup and draft release
 on:
   push:
-    branches: [main]
+    branches: [main, localization-preview]
     paths: ['installer/**', '.github/workflows/release.yml']
   workflow_dispatch:
     inputs:
@@ -19,7 +19,7 @@ concurrency:
 
 jobs:
   setup:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/localization-preview'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:

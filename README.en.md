@@ -22,7 +22,7 @@
   <a href="https://github.com/enversel/Wallpaperdive/releases"><img alt="GitHub releases" src="https://img.shields.io/github/v/release/enversel/Wallpaperdive?label=Release&color=43C6AC"/></a>
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4"/>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-7ECF88"/></a>
-  <img alt="UI language: Korean" src="https://img.shields.io/badge/UI%20Language-Korean-5B6270"/>
+  <img alt="UI languages: 10 (source preview)" src="https://img.shields.io/badge/UI-10%20languages-5B6270"/>
 </p>
 
 <p align="center">
@@ -41,7 +41,7 @@ Wallpaperdive is a free, open-source creation tool for Windows that lets you edi
 
 Connect your choice of AI provider to the local editor, or work manually. You can refine artwork and animations and review the results before applying them. Finished wallpapers are exported as standalone HTML-based projects, so playback requires no Node.js installation, AI account, or internet connection.
 
-> The current editor and screenshots use the Korean interface. These documents are translated, but the application UI has not yet been localized into English.
+> **Multilingual UI (source preview):** the current source supports ten UI language options, detects the Windows display language, and lets you switch using the globe menu. The launcher and editor share the preference. The published v0.1.0 installer and guide screenshots can still represent the earlier Korean build. Some advanced diagnostics and dynamic help retain their English or Korean original.
 
 ## Features
 
@@ -116,7 +116,7 @@ See the **[user guide](docs/how-to.en.md)** for screenshots and a detailed walkt
 | [AI provider setup (Korean)](docs/PROVIDERS.md) | CLI authentication, image generation, transmission, and costs |
 | [Export guide (Korean)](docs/EXPORT.md) | Wallpaper Engine web projects and OpenBone |
 | [Testing records (Korean)](docs/TESTING.md) | Verification coverage and known limitations |
-| [Localization roadmap (Korean)](docs/LOCALIZATION.md) | Planned 10-language UI, AI intent and export localization; not implemented yet |
+| [Localization roadmap (Korean)](docs/LOCALIZATION.md) | 10-language UI, AI intent and export localization scope |
 
 <details>
 <summary>For developers: run from source</summary>

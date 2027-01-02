@@ -11,3 +11,11 @@
 .ueco-review{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 340px}.ueco-compare{display:flex;gap:12px;align-items:center;justify-content:center;min-width:0;min-height:0;background:#181e27;padding:12px}.ueco-compare figure{margin:0;flex:1;min-width:0;text-align:center}.ueco-compare img{max-width:100%;max-height:69vh;object-fit:contain;background:repeating-conic-gradient(#222b35 0% 25%,#1a2029 0% 50%) 50% / 22px 22px}.ueco-review-list{overflow:auto;min-height:120px;flex:1;display:flex;flex-direction:column;gap:8px}.ueco-review-list>div{padding:6px;border:1px solid #40505e;border-radius:4px}.ueco-review-list small{display:block;font-size:11px;color:#c3cbd5}.ueco-review-list button{font-size:11px;margin:3px 3px 0 0}.ueco-review-list strong{font-size:12px}.ueco-workshop .warn{color:#ffc37d}
 @media(max-width:900px){.ueco-grid{grid-template-columns:150px minmax(0,1fr) 190px}.ueco-review{grid-template-columns:minmax(0,1fr) 245px}}
 .ueco-svg:not(.moving):not(.brushing) .ueco-node{cursor:move}.ueco-tools input[type=range]{accent-color:#ffd84c}
+
+.ueco-toolbar .ueco-eraser-toggle{margin-left:auto}.ueco-svg.erasing .ueco-node{cursor:crosshair!important}.ueco-svg.erasing.moving .ueco-node{cursor:grab!important}
+
+.ueco-half-occlusion{display:grid;gap:6px;padding:10px 0;border-top:1px solid var(--line,#30363d);border-bottom:1px solid var(--line,#30363d)}
+.ueco-half-occlusion h4,.ueco-half-occlusion p{margin:0}
+.ueco-half-row{display:flex;gap:5px;align-items:center}
+.ueco-half-row select{flex:1;min-width:0}
+.ueco-tools .ueco-half-row button{flex:0 0 auto;width:auto;min-width:32px;padding:5px}

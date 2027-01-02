@@ -22,7 +22,7 @@
   <a href="https://github.com/enversel/Wallpaperdive/releases"><img alt="GitHub リリース" src="https://img.shields.io/github/v/release/enversel/Wallpaperdive?label=Release&color=43C6AC"/></a>
   <img alt="Windows 10/11 x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D4"/>
   <a href="LICENSE"><img alt="MIT ライセンス" src="https://img.shields.io/badge/License-MIT-7ECF88"/></a>
-  <img alt="UI 言語：韓国語" src="https://img.shields.io/badge/UI-Korean-5B6270"/>
+  <img alt="UI 言語：10 言語（ソースプレビュー）" src="https://img.shields.io/badge/UI-10%20languages-5B6270"/>
 </p>
 
 <p align="center">
@@ -41,7 +41,7 @@ Windows でイラストを編集し、キャラクターのリギングやアニ
 
 ローカルで動作するエディターに必要に応じて AI を連携させ、画像や動きを確認しながら手動で調整できます。完成した壁紙は独立した HTML ベースのプロジェクトとして書き出せるため、再生時に Node.js、AI アカウント、インターネット接続は不要です。
 
-> 現時点のアプリの UI およびスクリーンショットは韓国語です。日本語 UI はまだ実装されていません。
+> **多言語 UI（ソースプレビュー）：** 最新のソースでは 10 言語の UI を選択できます。Windows の表示言語を自動検出し、画面上部の地球アイコンから変更できます。ランチャーとエディターは言語設定を共有します。公開済み v0.1.0 のインストーラーやガイド画像は以前の韓国語版の場合があり、一部の高度な診断や動的なヘルプは英語・韓国語原文のまま表示されます。
 
 ## 主な機能
 
@@ -116,7 +116,7 @@ AI アカウント、CLI のインストール、モデルのダウンロード�
 | [AI プロバイダーの設定](docs/PROVIDERS.md) | CLI 認証・画像生成・データ送信・料金 |
 | [書き出しガイド](docs/EXPORT.md) | Wallpaper Engine 用 Web プロジェクト / OpenBone |
 | [テスト記録](docs/TESTING.md) | 検証済みの範囲と既知の制限事項 |
-| [ローカライズ計画（韓国語）](docs/LOCALIZATION.md) | UI・AI 指示・書き出しの10言語対応計画（未実装） |
+| [ローカライズ計画（韓国語）](docs/LOCALIZATION.md) | UI・AI 指示・書き出しの10言語対応と検証範囲 |
 
 詳細な技術ドキュメントは現在、主に韓国語で提供しています。
 

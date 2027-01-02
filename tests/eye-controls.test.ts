@@ -123,3 +123,40 @@ test('a single zero knot reserves a real rendered closed-lash frame before reope
  const tooFast=[{group:g.id,keys:[{time:0,openness:1},{time:1,openness:0},{time:1.01,openness:1},{time:2,openness:1}]}]
  assert.throws(()=>applyEyeControls(f.d,f.clip,i,tooFast),/30fps/)
 })
+
+test('cursor gaze independently clips merged or split iris geometry, preserves native poses and yields to blink/reaction',async()=>{
+ const {createGazeController}=await import('../packages/cursor-gaze.ts')
+ for(const split of [false,true]){
+  const f=await fixture(split),inventory=deriveEyeControls(f.d,f.anatomy,f.sources)
+  const d=applyEyeControls(f.d,f.clip,inventory,inventory.groups.map(g=>({group:g.id,keys})))
+  const alpha=new Map(d.images.map(image=>[image.id,f.sources.find(v=>v.slot===d.skeleton.slots.find(s=>s.attachment&&d.skeleton.skins[0].attachments[s.id]?.[s.attachment]?.type!=='clipping'&&'image' in d.skeleton.skins[0].attachments[s.id][s.attachment]&&(d.skeleton.skins[0].attachments[s.id][s.attachment] as {image:string}).image===image.id)?.id)]))
+  const g=createGazeController(d,id=>alpha.get(id))
+  assert.equal(g.count,2,'expected both actual eyes for split='+split)
+  const inst=new OpenBoneInstance(d),clip=d.animations.find(a=>a.id===f.clip)!,docBefore=JSON.stringify(d)
+  try{
+   seekAnimation(inst.skeleton,clip,0)
+   const original=inst.skeleton.drawList(),irisIds=new Set(f.anatomy.filter(v=>v.name.includes('irides')).map(v=>v.slot))
+   const target={x:100,y:40,config:{enabled:true,strength:1,smoothness:0}}
+   const moved=g.decorate(original,target,.1,true),irises=moved.filter(v=>irisIds.has(v.slot.data.id))
+   assert.equal(irises.length,2,'merged iris uses two bounded draw items')
+   for(const it of irises){const old=original.find(v=>v.slot.data.id===it.slot.data.id)!;assert.ok(it.vertices[0]>old.vertices[0]+.1);assert.ok(it.clip?.indices.length);assert.notEqual(it.vertices,old.vertices)}
+   for(const it of moved.filter(v=>!irisIds.has(v.slot.data.id)))assert.equal(it,original.find(v=>v.slot.data.id===it.slot.data.id))
+   assert.equal(JSON.stringify(d),docBefore)
+   assert.deepEqual(g.decorate(original,null,.1,true),original,'neutral returns exact native draw list')
+   assert.deepEqual(g.decorate(original,target,.1,false),original,'reaction has exclusive priority')
+   seekAnimation(inst.skeleton,clip,.5);const half=inst.skeleton.drawList()
+   assert.deepEqual(g.decorate(half,target,.1,true),half,'native blink clipping preserved')
+   seekAnimation(inst.skeleton,clip,1);const closed=inst.skeleton.drawList()
+   assert.deepEqual(g.decorate(closed,target,.1,true),closed,'fully hidden iris never reappears')
+   // Render both backends' shared native DrawItem contract with the real canvas renderer.
+   seekAnimation(inst.skeleton,clip,0)
+   const images=new Map(await Promise.all(d.images.map(img=>loadImage(f.buffers.get(img.src)!).then(im=>[img.id,im] as const))))
+   const canvas=createCanvas(100,100),ctx=canvas.getContext('2d'),renderer=new CanvasRenderer(ctx as unknown as CanvasRenderingContext2D,id=>images.get(id) as any)
+   const frame=inst.skeleton.drawList(),renderFrame=(items:typeof frame)=>{const sk=Object.create(inst.skeleton) as typeof inst.skeleton;sk.drawList=()=>items;renderer.render(sk,{background:null});return ctx.getImageData(0,0,100,100).data}
+   const a=renderFrame(frame),b=renderFrame(g.decorate(frame,target,.1,true))
+   function centroid(data:Uint8ClampedArray){let sum=0,n=0;for(let i=0;i<data.length/4;i++)if(data[i*4]>150&&data[i*4+1]<70&&data[i*4+2]<70&&data[i*4+3]>100){n++;sum+=i%100}return sum/n}
+   assert.ok(centroid(b)>centroid(a)+.1,'visible iris moves right')
+   assert.equal(JSON.stringify(d),docBefore)
+  }finally{inst.dispose()}
+ }
+})

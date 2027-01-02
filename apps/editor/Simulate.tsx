@@ -1,31 +1,36 @@
+import {ui} from './coreMessages'
+import {localeNames,useLocale,type Locale} from './locale'
 import { useEffect, useState } from 'react'
 import { Check, Field, Options } from './controls'
-import { definitions, merge, type Values } from '../../packages/properties'
+import { definitions, merge, defaultView, rgbToHex, hexToRgb, type Values } from '../../packages/properties'
 import type { Studio } from './studio'
 
 export function Simulate({ s }: { s: Studio }) {
+  const locale = useLocale()
   const { p, renderer } = s
   const [values, change] = useState<Values>({}),
-    [lang, set] = useState<'ko-kr' | 'en-us'>('ko-kr')
-  const props = definitions(p)
+    [lang, set] = useState<Locale>()
+  const props = definitions(p,lang??locale)
   useEffect(() => {
     const r = renderer.current!
     const temp = { ...p, effects: { ...p.effects } }
-    merge(temp, values, () => {}, r.opacity)
+    const view=defaultView()
+    merge(temp, values, () => {}, r.opacity,view)
+    r.view(view)
     r.update(temp)
     return () => {
       r.opacity(1)
+      r.view(defaultView())
       r.update(s.data.current)
     }
   }, [values, p])
   return (
     <details>
-      <summary>속성 동작 테스트</summary>
-      <p>편집기에서만 임시로 적용됩니다. 다른 탭으로 이동하면 초기화됩니다.</p>
-      <Options label="언어" value={lang} choices={{ 'ko-kr': '한국어', 'en-us': 'English' }} set={set} />
+      <summary>{ui("속성 동작 테스트")}</summary>
+      <p>{ui("편집기에서만 임시로 적용됩니다. 다른 탭으로 이동하면 초기화됩니다.")}</p>
+      <Options label={ui("언어")} value={lang??locale} choices={localeNames} set={set} />
       {p.properties.map((key) => {
-        const [ko, en, f] = props[key],
-          label = lang === 'ko-kr' ? ko : en
+        const [label, , f] = props[key]
         const value = values[key]?.value ?? f.value
         const update = (v: unknown) => change({ ...values, [key]: { value: v } })
         if (f.type === 'bool') return <Check key={key} text={label} value={!!value} set={update} />
@@ -47,7 +52,7 @@ export function Simulate({ s }: { s: Studio }) {
             <Options
               key={key}
               label={label}
-              choices={{ off: 'Off', rain: 'Rain', snow: 'Snow', stars: 'Stars' }}
+              choices={Object.fromEntries(f.options.map(o=>[o.value,o.label]))}
               value={String(value)}
               set={update}
             />
@@ -65,14 +70,10 @@ export function Simulate({ s }: { s: Studio }) {
               {label}
               <input
                 type="color"
-                defaultValue={p.effects.tint}
+                value={rgbToHex(value)??'#ffffff'}
                 onChange={(e) =>
                   update(
-                    e.target.value
-                      .slice(1)
-                      .match(/../g)!
-                      .map((v) => parseInt(v, 16) / 255)
-                      .join(' '),
+                    hexToRgb(e.target.value),
                   )
                 }
               />
@@ -81,7 +82,7 @@ export function Simulate({ s }: { s: Studio }) {
         return <p key={key}>{label} · Wallpaper Engine에서 확인</p>
       })}
       <button className="wide" onClick={() => change({})}>
-        테스트 초기화
+        {ui("테스트 초기화")}
       </button>
     </details>
   )

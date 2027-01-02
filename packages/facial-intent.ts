@@ -1,8 +1,10 @@
+import {motionIntentText} from './motion-language.ts'
 // Evidence-based facial-expression planning for 2-D STR rigs. A role, name,
 // and separate asset can establish a usable switch, not the image's expression.
 // Human/render review remains required. Do not create or guess missing art.
 import type {OpenBoneDocument} from '@openbone/core'
 import {OpenBoneInstance,seekAnimation} from '@openbone/runtime'
+import {stripPreservedBlink} from './blink-request.ts'
 
 export type FacialKind='blink'|'wink'|'smile'|'eye-smile'|'laugh'|'surprise'|'anger'|'sad'|'sleepy'|'sleep'|'close-eyes'|'yawn'|'frown'|'free'
 export type FacialRole='eye'|'brow'|'mouth'
@@ -89,6 +91,19 @@ function wholeFeature(name:string,role:FacialRole){
  const right=new RegExp('^(?:(?:screen )?(?:right|r) '+nameToken+'|'+nameToken+' (?:right|r))$').test(t)||(eye?/^(?:화면\s*)?오른(?:쪽\s*)?눈$/:/^(?:화면\s*)?오른(?:쪽\s*)?눈썹$/).test(t)
  const pair=(eye?/^(?:eyes|both eyes|eye pair|whole eyes|양쪽\s*눈|양눈|두\s*눈)$/:/^(?:brows|eyebrows|both brows|both eyebrows|brow pair|양쪽\s*눈썹|양눈썹|두\s*눈썹)$/).test(t)
  return {complete:left||right||pair,side:left?'left' as const:right?'right' as const:pair?'both' as const:'unknown' as const}
+}
+/** Shared naming evidence used before and after rigging. Names alone never
+ * certify any pixel geometry or a completed eye group. */
+export function eyePartMorphology(name:string){
+ const m=wholeFeature(name,'eye')
+ return {component:'component' in m?m.component:undefined,side:m.side,complete:m.complete}
+}
+/** Preparing a texture requires a verified independent lash, not a complete
+ * eye group. Never infer a lash target from an eye, face or unnamed component. */
+export function closedLashTargets(anatomy:readonly FacialPartEvidence[],d:OpenBoneDocument){
+ return featuresOf(anatomy,d).filter(f=>f.role==='eye'&&f.component==='lash').map(f=>({
+  slot:f.slot,setup:f.setup,existing:f.variants.find(v=>v.state==='closed')?.name
+ }))
 }
 function featuresOf(anatomy:readonly FacialPartEvidence[],d:OpenBoneDocument):Feature[]{
  const known=anatomy.filter(p=>p.verified===true&&p.slot&&p.bone&&isFaceRole(p.role))
@@ -216,7 +231,7 @@ function hold(text:string){
 const canonicalName=(r:FacialRole,s:State)=>r+'_'+s.replaceAll('-','_')
 const accepts=(expected:State,actual:State)=>expected===actual
 export function deriveFacialIntent(prompt:string,duration:number,anatomy:readonly FacialPartEvidence[],document:OpenBoneDocument,hybrid:boolean,motionKind?:string):FacialIntent{
- const text=norm(prompt),kinds=identify(text),kind=kinds[0]??'free',secondary=kinds[1],sides=requestedSide(text,kind),warnings:string[]=[],missing:string[]=[],guidance:string[]=[]
+ const text=norm(motionIntentText(stripPreservedBlink(prompt))),kinds=identify(text),kind=kinds[0]??'free',secondary=kinds[1],sides=requestedSide(text,kind),warnings:string[]=[],missing:string[]=[],guidance:string[]=[]
  const features=featuresOf(anatomy,document),requirements:Requirement[]=[],allRoleVerified=(role:FacialRole)=>anatomy.filter(p=>p.role===role).length===features.filter(f=>f.role===role).length,eyes=allRoleVerified('eye')?pairOrMerged(features,'eye'):[],groups=allRoleVerified('eye')?eyeGroups(features,anatomy):[],split=groups.length===2&&groups.every(g=>g.side==='left'||g.side==='right')?groups:[],brows=allRoleVerified('brow')?pairOrMerged(features,'brow'):[],splitBrows=allRoleVerified('brow')?pairOf(features,'brow'):[]
  const mouth=allRoleVerified('mouth')&&features.filter(f=>f.role==='mouth').length===1?features.filter(f=>f.role==='mouth'&&f.complete):[]
  const faceOnly=(!motionKind||motionKind==='free'||motionKind==='idle')&&!/\b(?:walk|sit|stand|squat|wave|raise\s+arms|breath\w*|hair\s+sway|nod|tilt\s+head|turn\s+head|dance)\b|걷|걸어|앉|일어나|만세|손[을이]?\s*흔들|머리카락[가-힣\s]{0,8}흔들|고개[가-힣\s]{0,8}(?:돌|갸웃|기울|끄덕)|호흡|춤/.test(text)

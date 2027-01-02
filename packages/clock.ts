@@ -1,3 +1,5 @@
+import {wt} from './wallpaper-i18n'
+import {translate,type Locale,type TranslationRow} from './i18n'
 // All clocks are drawn on the shared preview/export canvas with no downloaded
 // fonts or assets. The legacy default retains its original typography/color.
 export const clockStyles=['bold','thin','serif','rounded','mono','segmented','outline','neon','analog','roman'] as const
@@ -7,6 +9,23 @@ export type ClockFormat=typeof clockFormats[number]
 export const clockStyleLabels:Record<ClockStyle,string>={bold:'디지털 · 굵은 글씨',thin:'디지털 · 얇은 글씨',serif:'클래식 세리프',rounded:'둥근 글씨',mono:'모노스페이스',segmented:'7세그먼트 LED',outline:'아웃라인',neon:'네온 글로우',analog:'아날로그 미니멀',roman:'아날로그 로마 숫자'}
 export const clockFormatLabels:Record<ClockFormat,string>={'24h':'24시간','12h':'12시간 AM/PM','24h-seconds':'24시간 · 초 표시','12h-seconds':'12시간 · 초 표시'}
 export const clockColors=[['크림','#fff3d6'],['화이트','#ffffff'],['블랙','#171717'],['실버','#bfc8d4'],['골드','#edc266'],['피치','#ffbe9f'],['핑크','#ff9cc8'],['라벤더','#c6b8ff'],['시안','#71e7ff'],['민트','#8cf0c2'],['네이비','#26395b'],['레드','#ff656c']] as const
+export const localizedClockStyleLabels=(locale:Locale)=>Object.fromEntries(clockStyles.map(k=>[k,wt(k,locale)])) as Record<ClockStyle,string>
+export const localizedClockFormatLabels=(locale:Locale)=>Object.fromEntries(clockFormats.map(k=>[k,wt(k,locale)])) as Record<ClockFormat,string>
+const colorRows:TranslationRow[]=[
+['크림','Cream','奶油色','クリーム','Кремовый','Crema','Creme','Creme','Crème','Kremowy'],
+['화이트','White','白色','白','Белый','Blanco','Branco','Weiß','Blanc','Biały'],
+['블랙','Black','黑色','黒','Чёрный','Negro','Preto','Schwarz','Noir','Czarny'],
+['실버','Silver','银色','シルバー','Серебристый','Plata','Prata','Silber','Argent','Srebrny'],
+['골드','Gold','金色','ゴールド','Золотой','Dorado','Dourado','Gold','Or','Złoty'],
+['피치','Peach','桃色','ピーチ','Персиковый','Durazno','Pêssego','Pfirsich','Pêche','Brzoskwiniowy'],
+['핑크','Pink','粉色','ピンク','Розовый','Rosa','Rosa','Rosa','Rose','Różowy'],
+['라벤더','Lavender','薰衣草色','ラベンダー','Лавандовый','Lavanda','Lavanda','Lavendel','Lavande','Lawendowy'],
+['시안','Cyan','青色','シアン','Голубой','Cian','Ciano','Cyan','Cyan','Cyjan'],
+['민트','Mint','薄荷色','ミント','Мятный','Menta','Menta','Minze','Menthe','Miętowy'],
+['네이비','Navy','藏青色','ネイビー','Тёмно-синий','Azul marino','Azul-marinho','Marineblau','Bleu marine','Granatowy'],
+['레드','Red','红色','赤','Красный','Rojo','Vermelho','Rot','Rouge','Czerwony']
+]
+export const localizedClockColors=(locale:Locale)=>clockColors.map(([,color],i)=>[translate(colorRows[i],locale),color] as const)
 export function clockText(date:Date,format:ClockFormat='24h'){
  const twelve=format.startsWith('12'),h=date.getHours(),pad=(n:number)=>String(n).padStart(2,'0')
  return pad(twelve?h%12||12:h)+':'+pad(date.getMinutes())+(format.endsWith('seconds')?':'+pad(date.getSeconds()):'')+(twelve?(h<12?' AM':' PM'):'')

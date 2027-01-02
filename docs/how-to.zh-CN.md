@@ -4,7 +4,7 @@
 
 [返回 Wallpaperdive 📖](../README.zh-CN.md)
 
-> 当前应用界面和截图为韩语。以下步骤采用中文说明，并在必要时保留韩语界面标签，方便找到对应按钮。
+> 截图来自旧版韩语界面。最新源码会识别 Windows 显示语言，并支持在启动器或编辑器顶部的地球图标菜单中切换语言。已发布的 v0.1.0 安装包仍是旧版本。
 
 > **v0.1.0 正式安装版：** 运行 [Wallpaperdive-Setup.exe](https://github.com/enversel/Wallpaperdive/releases/latest/download/Wallpaperdive-Setup.exe) 安装后打开启动器。首次启动需要联网。下方截图为早期开发版启动器；新安装版的“检查更新”（업데이트 확인）会打开官方发布页面。CLI 需要另行安装并登录；如使用 npm，请确保 Windows 命令提示符可调用 Node.js/npm。Gemini 和 Antigravity 等服务的独立认证配置请参阅[服务设置（韩语）](PROVIDERS.md)。
 
