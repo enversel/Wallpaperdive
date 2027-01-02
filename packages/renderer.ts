@@ -2,6 +2,7 @@ import type { Layer, Pose, Project, RigClickRegion, GazeTracking } from './schem
 import {cameraFrame,identityCamera,invertCamera,trackingEase,clamp,type CameraFrame} from './pointer-camera'
 import {defaultView,type ViewSettings} from './properties'
 import {drawClock,clockTickPeriod} from './clock'
+import {demoMedia,emptyMedia,mediaEvent,drawMediaWidget,type MediaEvent} from './media-widget'
 import {clickSprites,sampleClickSprite,MAX_CLICK_SPRITES,type ClickSprite} from './click-image'
 
 // Installed only in the editor and rig-capable export bundle. Ordinary scenes
@@ -144,6 +145,16 @@ export function render(
     burstY = 0,
     burst = -10
   let clockStamp=-1,clockUnit=60000,clockDate=new Date()
+  let media=onFrame?demoMedia(performance.now()):emptyMedia(),mediaCover:HTMLImageElement|undefined
+  let mediaBlur:HTMLCanvasElement|undefined
+  function changeMedia(event:MediaEvent){
+    const next=mediaEvent(media,event,performance.now())
+    if(next.thumbnail!==media.thumbnail){
+      mediaCover=undefined
+      if(next.thumbnail){const image=new Image();image.onload=()=>{if(mediaCover===image)wake()};image.onerror=()=>{if(mediaCover===image){mediaCover=undefined;wake()}};mediaCover=image;image.src=next.thumbnail}
+    }
+    media=next;wake()
+  }
   const imageBursts:ClickSprite[]=[]
   let clickSeed=0
   const active = new Map<string, number>()
@@ -561,6 +572,10 @@ export function render(
       }
       if(f.caption){ctx.fillStyle=f.tint;ctx.font=h*.03+'px sans-serif';ctx.fillText(f.caption,w*f.cx,h*f.cy+captionOffset,w*.95)}
     }
+    if(f.media?.enabled){
+      if(f.media.style==='glass'&&!mediaBlur)mediaBlur=document.createElement('canvas')
+      animate=drawMediaWidget(ctx,f.media,media,performance.now(),w,h,mediaCover?.complete&&mediaCover.naturalWidth?mediaCover:undefined,mediaBlur)||animate
+    }
     if (outline) {
       ctx.save();ctx.translate(camera.x,camera.y);ctx.scale(camera.scale,camera.scale)
       const l = p.layers.find((l) => l.id === outline),
@@ -597,6 +612,7 @@ export function render(
   return {
     update,
     resize,
+    media:changeMedia,
     hit,
     pointer,
     pointerLeave,
@@ -673,7 +689,7 @@ export function render(
       alive = false
       cancelAnimationFrame(raf)
       clearTimeout(timer)
-      cache.clear();imageBursts.length=0
+      cache.clear();imageBursts.length=0;mediaCover=undefined;mediaBlur=undefined
       for(const id of rigs.keys()) disposeRig(id)
     },
   }

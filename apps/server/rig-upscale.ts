@@ -5,7 +5,7 @@ import sharp from 'sharp'
 import {z} from 'zod'
 import {uid,type Asset,type Project} from '../../packages/schema.ts'
 import {RIG_MAX_PIXELS,RIG_MAX_TEXTURE_PIXELS,RIG_MAX_TEXTURE_DIMENSION} from '../../packages/openbone-contract.ts'
-import {getDecompositionDraft,withDecompositionDraft,decompositionBytes,decompositionCompositeBytes} from './decomposition.ts'
+import {getDecompositionDraft,withDecompositionDraft,decompositionBytes,decompositionClosedLashBytes,decompositionCompositeBytes} from './decomposition.ts'
 import {randomUUID} from 'node:crypto'
 import {check,store,Problem} from './storage.ts'
 import {invoke,listSegmentationEngines} from './sam.ts'
@@ -91,7 +91,7 @@ async function localUpscale(engine:Engine,png:Buffer,w:number,h:number,signal:Ab
 
 type UpscaleDraft={project:string;revision:number;job:string;fingerprint:string;engine:Engine;scale:2|4;assets:Asset[];map:Map<string,Asset>;expires:number}
 const pending=new Map<string,UpscaleDraft>()
-const mark=(d:ReturnType<typeof getDecompositionDraft>)=>d.parts.map(x=>x.id+':'+x.asset.id).join('|')
+const mark=(d:ReturnType<typeof getDecompositionDraft>)=>d.parts.map(x=>x.id+':'+x.asset.id).join('|')+'|'+(d.closedLashes??[]).map(v=>v.partId+':'+v.asset.id).join('|')
 /** Keep the total decoded texture budget at its existing 96M pixels even
  * when a user selects 4×. No implicit reduction or mixed output scales. */
 export function checkUpscaleBudget(w:number,h:number,parts:readonly {width:number;height:number}[],assets:readonly {width:number;height:number}[],scale:2|4){
@@ -109,7 +109,9 @@ export async function prepareDraftUpscale(p:Project,input:unknown,signal:AbortSi
  if(!run){const status=(await listSegmentationEngines(signal)).engines.find(e=>e.id===q.engine);if(!status?.installed)throw new Problem('실행기 다운로드에서 '+engineName(q.engine)+'를 설치하세요.');run=(png,w,h,s)=>localUpscale(q.engine,png,w,h,s)}
  const runner=run
  return withDecompositionDraft(p.id,q.job,async draft=>{
-  const images=[...new Map(draft.parts.map(part=>[part.asset.id,part])).values()]
+  const originals=draft.parts.map(part=>({asset:part.asset,png:()=>decompositionBytes(p.id,q.job,part.id)}))
+  const variants=(draft.closedLashes??[]).map(v=>({asset:v.asset,png:()=>decompositionClosedLashBytes(p.id,q.job,v.partId)}))
+  const images=[...new Map([...originals,...variants].map(v=>[v.asset.id,v])).values()]
   const pixels=images.reduce((n,v)=>n+v.asset.width*v.asset.height,0),w=draft.source.width,h=draft.source.height
   checkUpscaleBudget(w,h,images.map(v=>v.asset),p.assets,scale)
   if(draft.anchored)throw new Problem('이 복원 방식은 텍스처 업스케일을 지원하지 않습니다.')
@@ -117,7 +119,7 @@ export async function prepareDraftUpscale(p:Project,input:unknown,signal:AbortSi
   let total=0
   for(const part of images){
    signal.throwIfAborted();check(p)
-   const old=part.asset,png=await upscaleTexture(decompositionBytes(p.id,q.job,part.id),old.width,old.height,signal,runner,native,scale)
+   const old=part.asset,png=await upscaleTexture(part.png(),old.width,old.height,signal,runner,native,scale)
    total+=png.length;if(total>96*1024*1024)throw new Problem('확대 텍스처 내보내기 96 MiB 예산 초과')
    const a=await store(p.id,png,old.name.replace(/\.[^.]+$/,'').slice(0,130)+'-'+scale+'x.png',engineName(q.engine)+' · RGB '+scale+'×')
    if(pngs.has(a.id)||p.assets.some(x=>x.id===a.id&&x.derivedFrom!==old.id))throw new Problem('서로 다른 원본의 확대 텍스처가 충돌합니다. 원본은 유지됩니다.')

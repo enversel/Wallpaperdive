@@ -1,11 +1,14 @@
 // All operations execute in-process against approved, content-addressed PNGs only.
 // Upstream MCP/CLI raw filesystem tools are deliberately never exposed to the model.
 import { createHash } from 'node:crypto'
+import {fileURLToPath} from 'node:url'
+import {build} from 'esbuild'
 import sharp from 'sharp'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { createDocument, DocumentStore, planAutoRig, applyAutoRig, traceMesh, validate, type OpenBoneDocument, type AutoRigPlan, type PartMask, type TracedMesh } from '@openbone/core'
 import { OpenBoneInstance } from '@openbone/runtime'
-import { CanvasRenderer } from '@openbone/render-canvas'
+import { HalfOcclusionCanvasRenderer,rigHalfOcclusion } from '../../packages/half-occlusion-renderer.ts'
+import {HALF_OCCLUSION_MAX_SOURCES,halfOcclusionReferencesValid} from '../../packages/half-occlusion.ts'
 import { ProjectSession, exportFile } from '@openbone/mcp'
 import { z } from 'zod'
 import {legGuideSchema} from '../../packages/decomposition.ts'
@@ -17,7 +20,7 @@ const normalPoint=z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])
 const dim=z.int().min(1).max(RIG_MAX_DIMENSION)
 const partSchema=z.object({
   id:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/),name:z.string().min(1).max(100),role:z.enum(['base','hair','front_hair','back_hair','face','eye','brow','mouth','neck','chest','torso','sleeve','upper_arm','forearm','hand','hips','skirt','leg','thigh','shin','foot','boot','tail','accessory','cloth','foreground','other']),side:z.enum(['left','right','center']),
-  parentId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).nullable(),zOrder:z.number().int().min(-1).max(100),pivot:normalPoint,joint:normalPoint.optional(),legGuide:legGuideSchema.optional(),
+  parentId:z.string().regex(/^[A-Za-z0-9_-]{1,80}$/).nullable(),zOrder:z.number().int().min(-1).max(100),pivot:normalPoint,joint:normalPoint.optional(),legGuide:legGuideSchema.optional(),halfOccludedBy:z.array(z.string().regex(/^[A-Za-z0-9_-]{1,80}$/)).max(HALF_OCCLUSION_MAX_SOURCES).optional(),
   box:z.strictObject({x:z.int().min(0).max(RIG_MAX_DIMENSION),y:z.int().min(0).max(RIG_MAX_DIMENSION),width:dim,height:dim}),
   asset:z.object({id:z.string().regex(/^[a-f0-9]{64}\.png$/),width:dim,height:dim}),
   png:z.custom<Buffer>(v=>Buffer.isBuffer(v)&&v.length>0&&v.length<=32*1024*1024)
@@ -84,6 +87,7 @@ export function coversAlpha(mesh:Pick<TracedMesh,'uvs'|'triangles'>,alpha:Uint8A
 export async function createRig(input:CreateRigInput):Promise<{document:OpenBoneDocument;manifest:RigManifest;preview:Buffer}>{
  const {width,height,name,parts:raw,motion,pixel}=z.strictObject({width:dim,height:dim,name:z.string().min(1).max(100).optional(),parts:z.array(partSchema).min(1).max(RIG_MAX_PARTS),motion:rigMotion.optional(),pixel:z.boolean().optional()}).parse(input)
  if(width*height>12_000_000||raw.reduce((n,p)=>n+p.box.width*p.box.height,0)>RIG_MAX_PIXELS||raw.reduce((n,p)=>n+p.png.length,0)>64*1024*1024)throw Error('리깅 이미지 예산 초과')
+ if(!halfOcclusionReferencesValid(raw))throw Error('반만 가려짐 파츠 참조 오류')
  const guides=new Map(raw.filter(p=>p.legGuide).map(p=>[p.id,validateLegGuide(p.legGuide!,p,raw,width,height)]))
  const footOwner=new Map<string,typeof raw[number]>()
  for(const p of raw.filter(p=>p.legGuide?.footPart)){if(footOwner.has(p.legGuide!.footPart!))throw Error('발 파츠 중복 연결');footOwner.set(p.legGuide!.footPart!,p)}
@@ -248,7 +252,8 @@ export async function createRig(input:CreateRigInput):Promise<{document:OpenBone
  store.apply('addListener',{stateMachine:sm,slot:target.slot,event:'enter',actions:[{type:'setInput',input:'hovered',value:true}]})
  store.apply('addListener',{stateMachine:sm,slot:target.slot,event:'exit',actions:[{type:'setInput',input:'hovered',value:false}]})
  if(motion?.reaction!==false)store.apply('addListener',{stateMachine:sm,slot:target.slot,event:'click',actions:[{type:'fireTrigger',input:'interact'}]})
- const document=validateRigDocument(JSON.parse(JSON.stringify(store.doc)),[...pngs.keys()])
+ const filters=parts.filter(p=>p.halfOccludedBy?.length).map(p=>({target:by.get(p.id)!.slot,sources:p.halfOccludedBy!.map(id=>by.get(id)!.slot)}))
+ const document=validateRigDocument({...JSON.parse(JSON.stringify(store.doc)),...(filters.length?{wdHalfOcclusion:filters}:{})},[...pngs.keys()])
  warnings.push(...validate(document).filter(i=>i.level==='warning').map(i=>i.message))
  const stats={bones:document.skeleton.bones.length,slots:document.skeleton.slots.length,vertices:0,triangles:0,weightedMeshes:0}
  for(const atts of Object.values(document.skeleton.skins[0].attachments))for(const a of Object.values(atts))if(a.type==='mesh'){
@@ -279,14 +284,27 @@ export async function renderRigPreview(document:unknown,pngs:ReadonlyMap<string,
  let remaining=time
  while(remaining>1e-9){const dt=Math.min(1/30,remaining);instance.advance(dt);remaining-=dt}
  instance.advance(0)
- const renderer=new CanvasRenderer(canvas.getContext('2d') as unknown as CanvasRenderingContext2D,id=>images.get(id) as any)
+ const renderer=new HalfOcclusionCanvasRenderer(canvas.getContext('2d') as unknown as CanvasRenderingContext2D,id=>images.get(id) as any,()=>createCanvas(1,1).getContext('2d') as unknown as CanvasRenderingContext2D)
  renderer.render(instance.skeleton,{view:{x:0,y:0,zoom:scale},background:null})
- instance.dispose()
+ renderer.dispose();instance.dispose()
  return canvas.toBuffer('image/png')
 }
 /** Optional standalone diagnostic HTML via official export implementation, not the production WE player. */
 export async function exportRigHtml(document:unknown,pngs:ReadonlyMap<string,Buffer>):Promise<Buffer>{
  const d=checkedPngs(document,pngs)
+ // Upstream OpenBone's standalone player does not implement WD-only alpha
+ // filters. Use our own same validated offline runtime for those rigs, while
+ // preserving the standard official output for ordinary rigs.
+ if(rigHalfOcclusion(d).length){
+  const bundle=await build({stdin:{contents:"import {loadRig} from './openbone-runtime.ts';window.wdLoadRig=loadRig",resolveDir:fileURLToPath(new URL('../../packages/',import.meta.url))},bundle:true,platform:'browser',target:'chrome100',minify:true,write:false})
+  const packed=bundle.outputFiles[0].text.replace(/<\/script/gi,'<\\/script')
+  const data=Object.fromEntries([...pngs].map(([id,png])=>[id,'data:image/png;base64,'+png.toString('base64')]))
+  const json=(v:unknown)=>JSON.stringify(v).replaceAll('<','\\u003c')
+  const html='<!doctype html><meta charset="utf-8"><title>Wallpaperdive OpenBone preview</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:transparent;overflow:hidden}canvas{display:block;max-width:100vw;max-height:100vh;object-fit:contain}</style><body><script>'+packed+'</script><script>window.wdLoadRig('+json(d)+',id=>('+json(data)+')[id]).then(r=>{window.wdRig=r;document.body.append(r.canvas);let last=performance.now();function frame(t){if(!r.ready)return;r.advance((t-last)/1000);last=t;r.draw();requestAnimationFrame(frame)}requestAnimationFrame(frame);function point(e){const b=r.canvas.getBoundingClientRect();return [(e.clientX-b.x)*r.document.width/b.width,(e.clientY-b.y)*r.document.height/b.height]}window.addEventListener("pointermove",e=>r.pointer("move",...point(e)));window.addEventListener("pointerdown",e=>r.pointer("down",...point(e)));window.addEventListener("pointerup",e=>r.pointer("up",...point(e)))},e=>{document.body.textContent=String(e)})</script>'
+  const bytes=Buffer.from(html)
+  if(bytes.length>96*1024*1024)throw Error('HTML 검수 출력 실패')
+  return bytes
+ }
  const embedded=structuredClone(d)
  for(const a of embedded.images)a.src='data:image/png;base64,'+pngs.get(a.src)!.toString('base64')
  const session=new ProjectSession()

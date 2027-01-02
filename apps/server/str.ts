@@ -192,7 +192,7 @@ export async function exportStr(p:Project,input:unknown){
  if(r.missing&&!q.allowMissing)err('복원되지 않은 픽셀을 검토하고 명시적으로 승인하세요.')
  if(r.rows.some(x=>x.excluded>0)&&!q.allowExcluded)err('가림 범위 밖의 칠을 제외한 검수 결과를 승인하세요.')
  if(r.rows.some(x=>x.whole)&&!q.allowWhole)err('전체 생성된 파츠의 가시 픽셀 교체를 승인하세요.')
- const plan=semanticPlan.parse({parts:usable.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,pivot:p.pivot,points:[[p.box.x/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,(p.box.y+p.box.height)/a.height],[p.box.x/a.width,(p.box.y+p.box.height)/a.height]]}))})
+ const plan=semanticPlan.parse({parts:usable.map(p=>({id:p.id,name:p.name,role:p.role,side:p.side,parentId:null,zOrder:p.zOrder,halfOccludedBy:p.halfOccludedBy?.filter(id=>usable.some(v=>v.id===id)),pivot:p.pivot,points:[[p.box.x/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,p.box.y/a.height],[(p.box.x+p.box.width)/a.width,(p.box.y+p.box.height)/a.height],[p.box.x/a.width,(p.box.y+p.box.height)/a.height]]}))})
  return writeLayeredPsd(a.width,a.height,a.id,plan,usable,true)
 }
 

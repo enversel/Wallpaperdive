@@ -15,6 +15,11 @@ declare global {
       key: string,
       cb: (key: string, path: string) => void,
     ) => void
+    wallpaperRegisterMediaStatusListener?: (callback:(event:{enabled:boolean})=>void)=>void
+    wallpaperRegisterMediaPropertiesListener?: (callback:(event:{title:string;artist:string})=>void)=>void
+    wallpaperRegisterMediaThumbnailListener?: (callback:(event:{thumbnail:string})=>void)=>void
+    wallpaperRegisterMediaPlaybackListener?: (callback:(event:{state:number})=>void)=>void
+    wallpaperRegisterMediaTimelineListener?: (callback:(event:{position:number;duration:number})=>void)=>void
     wallpaperRegisterAudioListener?: (callback: (values: number[]) => void) => void
   }
 }
@@ -76,6 +81,16 @@ export function bootWallpaper() {
     setPaused: player.pause,
   }
   if (scene.effects.audio) window.wallpaperRegisterAudioListener?.(player.audio)
+  // Register immediately, before waiting on timers or image loads. Optional
+  // handlers let ordinary browsers and unavailable media-integration work too.
+  if(window.wallpaperRegisterMediaPropertiesListener){
+    player.media({type:'status',enabled:true})
+    window.wallpaperRegisterMediaStatusListener?.(e=>player.media({type:'status',enabled:e.enabled===true}))
+    window.wallpaperRegisterMediaPropertiesListener(e=>player.media({type:'properties',title:e.title,artist:e.artist}))
+    window.wallpaperRegisterMediaThumbnailListener?.(e=>player.media({type:'thumbnail',thumbnail:e.thumbnail}))
+    window.wallpaperRegisterMediaPlaybackListener?.(e=>player.media({type:'playback',state:e.state}))
+    window.wallpaperRegisterMediaTimelineListener?.(e=>player.media({type:'timeline',position:e.position,duration:e.duration}))
+  }
   if(scene.wallpaperPanel!==false&&scene.properties.some(k=>k!=='wd_folder'&&k!=='wd_background'&&k!=='wd_caption')){
     sync=createWallpaperPanel(scene,values=>{Object.assign(local,scalarValues(scene,values));refresh();save()},()=>{
       local={};refresh();save()

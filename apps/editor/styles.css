@@ -953,3 +953,11 @@ fieldset label,
 .rig-region-preview{position:relative;width:100%;max-height:320px;overflow:hidden;background:#151d29;cursor:crosshair;margin:8px 0}
 .rig-region-preview img{width:100%;height:100%;object-fit:fill;display:block;pointer-events:none}
 .rig-region-preview span{position:absolute;transform:translate(-50%,-50%);border:2px solid;pointer-events:none;background:#56e6c418;box-sizing:border-box}
+
+.native-motion-presets{border:1px solid var(--border);border-radius:9px;padding:10px;margin:7px 0 16px;display:grid;gap:9px}
+.native-motion-presets h4,.native-motion-presets p{margin:0}
+.native-motion-card{display:grid;gap:5px;padding:5px 0;border-bottom:1px solid var(--border)}
+.native-motion-card:last-of-type{border:0}
+.native-motion-big{min-height:56px;display:flex!important;flex-direction:column;align-items:center;justify-content:center;gap:3px}
+.native-motion-big strong{font-size:17px;letter-spacing:.015em}
+.native-motion-big span{font-size:11px;opacity:.78}

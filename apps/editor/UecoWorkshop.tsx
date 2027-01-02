@@ -3,6 +3,7 @@ import {Brush,Scissors,Eraser,MousePointer2,Hand,X,Trash2,Plus,Save,Undo2,ZoomIn
 import {wpdlSchema,brushMask,autoHiddenMask,boundaryTrimap,splitUecoLayer,eraseUecoNodes,pointInUecoRect,UECO_MAX_POINTS,type Wpdl,type ULayer,type UPoint,type UStroke} from '../../packages/ueco'
 import {cleanStrCornerDocument} from '../../packages/str-corner'
 import {decompositionRoles} from '../../packages/decomposition'
+import {HALF_OCCLUSION_MAX_SOURCES,pruneHalfOcclusionReferences} from '../../packages/half-occlusion'
 import type {Asset} from '../../packages/schema'
 import {locationOf,type Studio} from './studio'
 import './ueco.css'
@@ -29,6 +30,7 @@ function contours(mask:Uint8Array,w:number,h:number){const paths:string[]=[]
 type Props={s:Studio;a:Asset;close:()=>void;back:()=>void;initialDocument:Wpdl;candidates:Pick<ULayer,'id'|'name'|'role'|'side'>[];onDocumentChange:(doc:Wpdl)=>void;onEdited:(doc:Wpdl)=>void;busy?:boolean}
 export function UecoWorkshop({s,a,close,back,initialDocument,candidates,onDocumentChange,onEdited,busy=false}:Props){
  const [doc,setDoc]=useState<Wpdl>(()=>initialDocument)
+ const [pendingHalf,setPendingHalf]=useState(false)
  const [selected,setSelected]=useState(doc.layers[0].id),[mode,setMode]=useState<'lasso'|'brush'|'knife'>('lasso'),[radius,setRadius]=useState(16)
  const [camera,setCamera]=useState({zoom:1,x:0,y:0}),[active,setActive]=useState<UStroke>(),[space,setSpace]=useState(false)
  const [error,setError]=useState(''),[notice,setNotice]=useState('')
@@ -38,6 +40,8 @@ export function UecoWorkshop({s,a,close,back,initialDocument,candidates,onDocume
  const [knifePoints,setKnifePoints]=useState<UPoint[]>([]),[knifeUndo,setKnifeUndo]=useState<{before:Wpdl;after:Wpdl;id:string}>()
  const root=useRef<SVGSVGElement>(null),world=useRef<SVGGElement>(null),spaceDown=useRef(false),pan=useRef<{start:UPoint;x:number;y:number}|undefined>(undefined),gesture=useRef<UStroke|undefined>(undefined),dragged=useRef<string|undefined>(undefined)
  const part=doc.layers.find(l=>l.id===selected)??doc.layers[0]
+ const halfSources=part.halfOccludedBy??[]
+ const halfChoices=doc.layers.filter(l=>l.id!==part.id&&!halfSources.includes(l.id))
  const [showOthers,setShowOthers]=useState(true),[showBoundary,setShowBoundary]=useState(true)
  const nodeDrag=useRef<{id:string;ring:number;index:number;rings:UPoint[][]}|undefined>(undefined)
  const [nodePreview,setNodePreview]=useState<UPoint[][]>()
@@ -64,7 +68,7 @@ export function UecoWorkshop({s,a,close,back,initialDocument,candidates,onDocume
  }
  function undoErase(){if(eraseUndo&&eraseUndo.after===doc){setDoc(eraseUndo.before);setSelected(eraseUndo.id);setEraseUndo(undefined);cancelErase();setError('');setNotice('최근 올가미 점 삭제를 취소했습니다.')}}
 
- function select(id:string){setSelected(id);changeMode('lasso');setActive(undefined);gesture.current=undefined;nodeDrag.current=undefined;setNodePreview(undefined)}
+ function select(id:string){setPendingHalf(false);setSelected(id);changeMode('lasso');setActive(undefined);gesture.current=undefined;nodeDrag.current=undefined;setNodePreview(undefined)}
  function finishKnife(){
   try{const next=splitUecoLayer(doc,part.id,knifePoints,'layer_'+crypto.randomUUID().replaceAll('-','').slice(0,12))
    setKnifeUndo({before:doc,after:next,id:part.id});setDoc(next);changeMode('lasso');setNotice('레이어를 두 개로 나누었습니다. 기존 복원 후보와 가림 편집은 유지합니다.')
@@ -73,9 +77,9 @@ export function UecoWorkshop({s,a,close,back,initialDocument,candidates,onDocume
  function undoKnife(){if(knifeUndo&&knifeUndo.after===doc){setDoc(knifeUndo.before);select(knifeUndo.id);setKnifeUndo(undefined);setNotice('최근 레이어 나누기를 취소했습니다.')}}
  function cleanCorners(){try{const result=cleanStrCornerDocument(doc);if(result.removedPixels)setDoc(result.document);setError('');setNotice(result.removedPixels?'모서리 잔재 '+result.removedLayers+'개 레이어 · '+result.removedPixels+'px 정리':'정리할 모서리 잔재가 없습니다.')}catch(e){setError((e as Error).message)}}
  function add(){const id='layer_'+crypto.randomUUID().replaceAll('-','').slice(0,12);setDoc(v=>({...v,layers:[...v.layers,{id,name:'새 레이어 '+(v.layers.length+1),role:'other',side:'center',points:[],closed:false,strokes:[]}]}));select(id)}
- function remove(id:string){const item=doc.layers.find(l=>l.id===id);if(!item||doc.layers.length<=1||!confirm(item.name+' 레이어를 삭제할까요?'))return;const next=doc.layers.filter(l=>l.id!==id);setDoc(v=>({...v,layers:next}));if(selected===id)select(next[0].id)}
+ function remove(id:string){const item=doc.layers.find(l=>l.id===id);if(!item||doc.layers.length<=1||!confirm(item.name+' 레이어를 삭제할까요?'))return;setPendingHalf(false);const next=pruneHalfOcclusionReferences(doc.layers.filter(l=>l.id!==id));setDoc(v=>({...v,layers:next}));if(selected===id)select(next[0].id)}
  function reorder(from:string,to:string){if(from===to)return;setDoc(v=>{const layers=v.layers.slice(),i=layers.findIndex(l=>l.id===from),j=layers.findIndex(l=>l.id===to);if(i<0||j<0)return v;layers.splice(j,0,...layers.splice(i,1));return {...v,layers}})}
- function clearUnused(){const unused=doc.layers.filter(l=>!l.closed&&!l.points.length&&!l.strokes.length);if(!unused.length||unused.length===doc.layers.length||!confirm('작성하지 않은 빈 레이어 '+unused.length+'개를 목록에서 제외할까요?'))return;const layers=doc.layers.filter(l=>!unused.includes(l));setDoc(v=>({...v,layers}));if(!layers.some(l=>l.id===selected))select(layers[0].id)}
+ function clearUnused(){const unused=doc.layers.filter(l=>!l.closed&&!l.points.length&&!l.strokes.length);if(!unused.length||unused.length===doc.layers.length||!confirm('작성하지 않은 빈 레이어 '+unused.length+'개를 목록에서 제외할까요?'))return;setPendingHalf(false);const layers=pruneHalfOcclusionReferences(doc.layers.filter(l=>!unused.includes(l)));setDoc(v=>({...v,layers}));if(!layers.some(l=>l.id===selected))select(layers[0].id)}
  function rootPoint(cx:number,cy:number):UPoint{const p=new DOMPoint(cx,cy).matrixTransform(root.current!.getScreenCTM()!.inverse());return [p.x,p.y]}
  function rawNativePoint(cx:number,cy:number):UPoint{const p=new DOMPoint(cx,cy).matrixTransform(world.current!.getScreenCTM()!.inverse());return [p.x,p.y]}
  function nativePoint(cx:number,cy:number):UPoint{const [x,y]=rawNativePoint(cx,cy);return [Math.max(0,Math.min(a.width,Math.round(x*10)/10)),Math.max(0,Math.min(a.height,Math.round(y*10)/10))]}
@@ -158,7 +162,7 @@ export function UecoWorkshop({s,a,close,back,initialDocument,candidates,onDocume
  return <div className="shade str-edit-shade" role="dialog" aria-label="Dive 제작 작업실"><div className="workshop dive-workshop ueco-workshop" data-agent-ueco="on" data-agent-str="edit" data-agent-job={busy?'busy':'idle'}>
  <header className="ueco-header"><strong>STR · 원본 좌표 레이어 편집</strong><span>{a.width} × {a.height} · 왼쪽/오른쪽은 화면 기준</span><button onClick={close} disabled={busy} title="닫기" aria-label="닫기"><X/></button></header>
  <div className="ueco-grid" inert={busy||undefined}>
- <aside className="ueco-layers"><h4>레이어 · 앞에서 뒤로 ({doc.layers.length})</h4><p>상위 레이어가 겹친 원본 픽셀을 소유합니다.</p>
+ <aside className="ueco-layers"><h4>레이어 · 앞에서 뒤로 ({doc.layers.length})</h4><p>일반적으로 상위 레이어가 겹친 원본 픽셀을 소유합니다. 반만 가려짐은 예외입니다.</p>
  <div className="ueco-list">{doc.layers.map((l,i)=><div className={'ueco-row '+(l.id===part.id?'selected':'')} key={l.id} draggable onDragStart={e=>{dragged.current=l.id;e.dataTransfer.setData('text/plain',l.id);e.dataTransfer.effectAllowed='move'}} onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();if(dragged.current)reorder(dragged.current,l.id);dragged.current=undefined}}><button className="ueco-select" onClick={()=>select(l.id)} title={l.name}>{i+1}. {l.closed?'✓':l.points.length?'…':'○'} {l.name}{l.strokes.length?' ✎':''}</button><button title={l.name+' 삭제'} disabled={doc.layers.length===1} onClick={()=>remove(l.id)}><Trash2 size={15}/></button></div>)}</div>
  <button onClick={add}><Plus size={16}/> 레이어 추가</button><button onClick={clearUnused}>미작성 빈 레이어 제외</button>
  </aside>
@@ -178,8 +182,12 @@ export function UecoWorkshop({s,a,close,back,initialDocument,candidates,onDocume
  </g></svg></div>
  </div>
  <aside className="ueco-tools"><h4>선택 레이어 편집</h4><label>복원 후보 연결<select aria-label="복원 후보 연결" value={part.strCandidate===null?'':part.strCandidate??(candidates.some(c=>c.id===part.id)?part.id:'')} onChange={e=>patch({strCandidate:e.target.value||null})}><option value="">없음 (원본만)</option>{candidates.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label>이름<input value={part.name} maxLength={80} onChange={e=>patch({name:e.target.value})}/></label><label>역할<select value={part.role} onChange={e=>patch({role:e.target.value as ULayer['role']})}>{decompositionRoles.map(r=><option key={r}>{r}</option>)}</select></label><label>화면 좌우<select value={part.side} onChange={e=>patch({side:e.target.value as ULayer['side']})}><option value="left">왼쪽</option><option value="center">중앙 / 좌우 미분리</option><option value="right">오른쪽</option></select></label>{(part.role==='eye'||part.role==='brow')&&<p>See-through 눈·눈썹 후보는 좌우가 한 레이어일 수 있습니다. 윙크가 필요하면 칼로 나눈 뒤 각 이름에 좌/우를 표시하고 화면 좌우를 지정하세요.</p>}
+ <section className="ueco-half-occlusion" aria-label="반만 가려짐"><h4>반만 가려짐</h4><p>지정한 레이어의 실제 모양과 겹친 부분만 50% 투명하게 표현합니다. 위·아래 레이어 순서와 무관하며 애니메이션 중에도 따라갑니다.</p>
+ {halfSources.map((id,i)=><div key={id} className="ueco-half-row"><select aria-label={'반만 가려짐 레이어 '+(i+1)} value={id} onChange={e=>patch({halfOccludedBy:halfSources.map((v,j)=>i===j?e.target.value:v)})}>{doc.layers.filter(l=>l.id===id||halfChoices.includes(l)).map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select><button title="필터 삭제" aria-label={'반만 가려짐 필터 '+(i+1)+' 삭제'} onClick={()=>{const kept=halfSources.filter(v=>v!==id);patch({halfOccludedBy:kept.length?kept:undefined})}}><Trash2 size={15}/></button></div>)}
+ {pendingHalf&&halfChoices.length>0&&halfSources.length<HALF_OCCLUSION_MAX_SOURCES&&<div className="ueco-half-row"><select aria-label="새 반만 가려짐 레이어" value="" onChange={e=>{if(e.target.value)patch({halfOccludedBy:[...halfSources,e.target.value]});setPendingHalf(false)}}><option value="" disabled>레이어 선택</option>{halfChoices.map(l=><option key={l.id} value={l.id}>{l.name}</option>)}</select><button title="새 필터 취소" aria-label="새 반만 가려짐 필터 취소" onClick={()=>setPendingHalf(false)}><Trash2 size={15}/></button></div>}
+ <button disabled={pendingHalf||!halfChoices.length||halfSources.length>=HALF_OCCLUSION_MAX_SOURCES} onClick={()=>setPendingHalf(true)}><Plus size={16}/> 새 필터</button><p>복원본 검수에서 겹침 표현을 확인하세요. 원본 레이어 픽셀은 필터로 직접 수정하지 않습니다.</p></section>
  <p>{mode==='knife'?'칼 영역을 찍고 첫 점을 다시 누르세요. 우클릭: 최근 점 취소. 내측은 현재 레이어, 외측은 바로 아래 새 레이어.':eraser?'지우개 모드 · 좌클릭 드래그로 영역 내 점 삭제. 2점 이하인 닫힌 윤곽은 자동 제거.':part.closed?'올가미 완성됨 · 점 드래그: 이동 / 선 드래그: 점 추가 / 점 우클릭: 삭제':'첫 점을 다시 클릭하면 완성됩니다. 우클릭: 점 삭제 또는 최근 점 취소.'} · {ringsOf(part).reduce((n,r)=>n+r.length,0)}점</p><button disabled={part.points.length<3||part.closed||mode==='knife'} onClick={closeLasso}>올가미 닫기</button>{mode==='knife'&&<><button disabled={knifePoints.length<3} onClick={finishKnife}>칼 영역 닫고 나누기</button><button onClick={()=>changeMode('lasso')}>칼 취소</button></>}<button disabled={!knifeUndo||knifeUndo.after!==doc} onClick={undoKnife}><Undo2 size={16}/> 최근 레이어 나누기 취소</button><button disabled={!eraseUndo||eraseUndo.after!==doc} onClick={undoErase}><Undo2 size={16}/> 최근 점 삭제 취소</button><button onClick={cleanCorners}>모서리 잔재 정리</button><button onClick={()=>{if(confirm('이 레이어의 올가미 및 브러시를 초기화할까요?')){patch({points:[],rings:undefined,closed:false,strokes:[],knifeCuts:undefined});changeMode('lasso')}}}>영역 초기화</button>
- <label>브러시 반경 (원본 px)<select value={radius} onChange={e=>setRadius(+e.target.value)}>{[2,4,8,12,16,24,32,48,64,96,128,192,256].map(r=><option key={r}>{r}</option>)}</select></label><button disabled={!part.strokes.length} onClick={()=>patch({strokes:part.strokes.slice(0,-1),knifeCuts:part.knifeCuts?.map(c=>({...c,through:Math.min(c.through,part.strokes.length-1)}))})}><Undo2 size={16}/> 최근 브러시 취소</button><p>상위 올가미와 겹치는 가림 {automaticCount.toLocaleString()}px 자동 선택. 좌클릭 칠하기 · 우클릭 지우기. 분홍색은 가려진 면. 원본 보이는 픽셀은 변경하지 않습니다.</p>
+ <label>브러시 반경 (원본 px)<select value={radius} onChange={e=>setRadius(+e.target.value)}>{[2,4,8,12,16,24,32,48,64,96,128,192,256].map(r=><option key={r}>{r}</option>)}</select></label><button disabled={!part.strokes.length} onClick={()=>patch({strokes:part.strokes.slice(0,-1),knifeCuts:part.knifeCuts?.map(c=>({...c,through:Math.min(c.through,part.strokes.length-1)}))})}><Undo2 size={16}/> 최근 브러시 취소</button><p>상위 또는 반만 가려짐 레이어와 겹치는 가림 {automaticCount.toLocaleString()}px 자동 선택. 좌클릭 칠하기 · 우클릭 지우기. 분홍색은 가려진 면. 원본 보이는 픽셀은 변경하지 않습니다.</p>
  <label>경계 보정 폭 (원본 px): {doc.boundaryPx??0}<input type="range" min="0" max="10" step="1" aria-label="경계 보정 폭" value={doc.boundaryPx??0} onChange={e=>setDoc(v=>({...v,boundaryPx:Number(e.target.value)}))}/></label><label><input type="checkbox" checked={showBoundary} onChange={e=>setShowBoundary(e.target.checked)}/> 노란 경계 보정 영역 표시</label><p>노란 띠 안에서만 명확한 원본 경계 근거로 소유권을 재검토합니다. 가림 여유는 상위 레이어가 가린 부분에서만 확보합니다.</p>
  <label><input type="checkbox" checked={showOthers} onChange={e=>setShowOthers(e.target.checked)}/> 다른 올가미 표시</label><p>미지정 원본은 배경으로 제외됩니다.</p>
  <button disabled={busy||knifePoints.length>0} onClick={saveFile}><Save size={16}/> WPDL 저장</button><button className="primary" data-agent-target="str-edit" onClick={complete} disabled={busy||knifePoints.length>0}>이대로 진행</button><button disabled={busy} onClick={back}>뒤로</button></aside>

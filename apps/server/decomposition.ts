@@ -1,3 +1,4 @@
+import {isPsdLash} from '../../packages/psd-eye-material.ts'
 import {isPsdBrow} from '../../packages/brow-material.ts'
 import {traceRigDraft,logRigJointPlan} from './rig-diagnostics.ts'
 import {readLayeredPsd,writeLayeredPsd} from './psd.ts'
@@ -69,6 +70,7 @@ export interface DecompositionView {
   assembly?: {sheet: Asset; ignoredPixels: number; plan: AssemblyPlan}
   psd?:{imported:true}
   redrawnBrows?:string[]
+  closedLashes?:{partId:string;asset:Asset}[]
   anchored?:{phase:'cut'|'occlusion';visiblePlan:SemanticPlan;includeBase:boolean;recoverySaved?:boolean;sam?:SamAudit;peel?:true;peelId?:string;peelSaved?:number}
 }
 type Draft = {
@@ -86,6 +88,7 @@ type Draft = {
   assembly?: DecompositionView['assembly']
   psd?:DecompositionView['psd']
   originalBrowImages?:Map<string,Buffer>
+  closedLashes?:Map<string,{asset:Asset;png:Buffer;rgba:Uint8Array}>
   anchored?:DecompositionView['anchored']
   anchorRepairs?:AnchorRepairRecord[]
   raster?:RasterOwnership
@@ -178,10 +181,10 @@ async function encodeChunk(raw:DecomposedPart,source:Asset,prev?:Chunk):Promise<
   }
 }
 function encodedSize(d:Draft) {
-  return d.composite.length+d.chunks.reduce((n,c)=>n+c.image.length+c.mask.length+c.repairMask.length,0)
+  return [...d.closedLashes?.values()??[]].reduce((n,v)=>n+v.png.length,0)+d.composite.length+d.chunks.reduce((n,c)=>n+c.image.length+c.mask.length+c.repairMask.length,0)
 }
 function memorySize(d:Draft) {
-  return (d.raster?.owners.byteLength??0)+[...d.originalBrowImages?.values()??[]].reduce((sum,b)=>sum+b.length,0)+d.rgba.length+encodedSize(d)+d.chunks.reduce((n,c)=>n+c.raw.rgba.length+c.raw.visibleMask.length+c.raw.repairMask.length,0)
+  return [...d.closedLashes?.values()??[]].reduce((n,v)=>n+v.rgba.length,0)+(d.raster?.owners.byteLength??0)+[...d.originalBrowImages?.values()??[]].reduce((sum,b)=>sum+b.length,0)+d.rgba.length+encodedSize(d)+d.chunks.reduce((n,c)=>n+c.raw.rgba.length+c.raw.visibleMask.length+c.raw.repairMask.length,0)
 }
 function validateBudget(d:Draft) {
   if(encodedSize(d)>MAX_ENCODED_BYTES)throw new Problem('분리/복원 PNG 및 마스크 합계 64 MiB 초과')
@@ -212,7 +215,7 @@ function lookup(projectId:string,job:string,verifyCurrent=true) {
 }
 function publicView(job:string,d:Draft):DecompositionView {
   return {
-    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),psd:d.psd,redrawnBrows:d.originalBrowImages?[...d.originalBrowImages.keys()]:undefined,anchored:d.anchored&&structuredClone(d.anchored),
+    job,source:structuredClone(d.source),plan:structuredClone(d.plan),qa:structuredClone(d.qa),assembly:d.assembly&&structuredClone(d.assembly),psd:d.psd,redrawnBrows:d.originalBrowImages?[...d.originalBrowImages.keys()]:undefined,closedLashes:d.closedLashes?[...d.closedLashes].map(([partId,{asset}])=>({partId,asset:structuredClone(asset)})):undefined,anchored:d.anchored&&structuredClone(d.anchored),
     parts:d.chunks.map(c=>{
       const {rgba:_rgba,visibleMask:_visibleMask,repairMask:_repairMask,...metadata}=c.raw
       return {...structuredClone(metadata),asset:structuredClone(c.asset),repairSource:c.repairSource,repairPlacement:c.repairPlacement&&{...c.repairPlacement}}
@@ -460,7 +463,8 @@ export function exportDecompositionPsd(p:Project,input:unknown):Buffer{
  const parts=actualPsdParts(d)
  if(parts.some(c=>c.repairPixels>c.repairFilledPixels||!c.visiblePixels&&!c.repairFilledPixels))throw new Problem('미복원 파트가 남아 있습니다. 최종 PSD로 저장할 수 없습니다.')
  check(p)
- const data=writeLayeredPsd(d.source.width,d.source.height,d.source.id,d.plan,parts)
+ const alternates=[...d.closedLashes??[]].map(([partId,v])=>({partId,box:parts.find(p=>p.id===partId)!.box,rgba:v.rgba}))
+ const data=writeLayeredPsd(d.source.width,d.source.height,d.source.id,d.plan,parts,true,undefined,alternates)
  const filename=d.anchored?.peel?'layerd-'+uid.parse(d.anchored.peelId)+'.psd':'psd-'+q.job+'.psd'
  const dest=local(d.project,filename),temp=local(d.project,'psd-'+randomUUID()+'.tmp')
  try{fs.writeFileSync(temp,data,{flag:'wx',flush:true});fs.renameSync(temp,dest)}
@@ -479,7 +483,12 @@ export async function importDecompositionPsd(p:Project,input:unknown,data:Buffer
   const qa=measureDecomposition(rgba,source.width,source.height,result.parts,0,result.warnings)
   const composite=await rgbaPng(compositeParts(source.width,source.height,result.parts),source.width,source.height)
   check(p)
-  const job=randomUUID(),draft:Draft={project:p.id,revision:p.revision,source,plan:result.plan,rgba,chunks,psd:{imported:true},qa,composite,initialWarnings:result.warnings,busy:false,expires:Date.now()+TTL}
+  const closedLashes=new Map<string,{asset:Asset;png:Buffer;rgba:Uint8Array}>()
+  for(const v of result.closedLashes??[]){
+   const png=await rgbaPng(v.rgba,v.box.width,v.box.height)
+   closedLashes.set(v.partId,{asset:{...(await inspect(png,'closed-lash-'+v.partId+'.png','PSD 감은 눈 소재')),derivedFrom:chunks.find(c=>c.raw.id===v.partId)!.asset.id,category:source.category},png,rgba:v.rgba})
+  }
+  const job=randomUUID(),draft:Draft={project:p.id,revision:p.revision,source,closedLashes:closedLashes.size?closedLashes:undefined,plan:result.plan,rgba,chunks,psd:{imported:true},qa,composite,initialWarnings:result.warnings,busy:false,expires:Date.now()+TTL}
   retain(job,draft)
   return publicView(job,draft)
  }finally{preparing=false}
@@ -490,7 +499,7 @@ export function psdMetadataPlan(p:Project,job:string,candidate:unknown){
  if(!d.psd||d.revision!==p.revision)throw new Problem('PSD 첨부 초안만 편집할 수 있습니다.')
  const q=semanticPlan.parse(candidate)
  const before=new Map(d.plan.parts.map(x=>[x.id,x]))
- if(q.parts.length!==before.size||q.parts.some(v=>!before.has(v.id)||v.zOrder!==before.get(v.id)!.zOrder||JSON.stringify(v.points)!==JSON.stringify(before.get(v.id)!.points)||JSON.stringify(v.holes)!==JSON.stringify(before.get(v.id)!.holes)||JSON.stringify(v.samPoints)!==JSON.stringify(before.get(v.id)!.samPoints)||v.repairPoints||v.repairHoles||v.occludedBy))throw new Problem('PSD 픽셀 위치와 레이어 순서는 바꿀 수 없습니다.')
+ if(q.parts.length!==before.size||q.parts.some(v=>!before.has(v.id)||v.zOrder!==before.get(v.id)!.zOrder||JSON.stringify(v.points)!==JSON.stringify(before.get(v.id)!.points)||JSON.stringify(v.holes)!==JSON.stringify(before.get(v.id)!.holes)||JSON.stringify(v.samPoints)!==JSON.stringify(before.get(v.id)!.samPoints)||JSON.stringify(v.halfOccludedBy)!==JSON.stringify(before.get(v.id)!.halfOccludedBy)||v.repairPoints||v.repairHoles||v.occludedBy))throw new Problem('PSD 픽셀 위치와 레이어 순서는 바꿀 수 없습니다.')
  const guideParts=d.chunks.map(c=>({...c.raw,role:q.parts.find(p=>p.id===c.raw.id)!.role,side:q.parts.find(p=>p.id===c.raw.id)!.side}))
  for(const part of q.parts.filter(p=>p.legGuide)){const actual=guideParts.find(x=>x.id===part.id)!;validateLegGuide(part.legGuide!,actual,guideParts,d.source.width,d.source.height)}
  return q
@@ -545,6 +554,36 @@ export async function applyPsdBrowTextures(p:Project,job:string,replacements:rea
  }finally{refresh(d,TTL);d.busy=false}
 }
 
+/** A closed-lash is a separate alternate. It must never replace an open eye,
+ * appear in the live decomposition composite, or alter the user's plan. */
+export function decompositionClosedLashBytes(id:string,job:string,partId:string):Buffer{
+ const v=lookup(id,job).closedLashes?.get(partId)
+ if(!v)throw new Problem('감은 눈 소재가 없습니다.')
+ return v.png
+}
+export async function applyPsdClosedLashes(p:Project,job:string,replacements:readonly {id:string;original:string;png:Buffer}[]){
+ const d=lookup(p.id,job)
+ if(!d.psd||d.busy||d.revision!==p.revision||!replacements.length||replacements.length>4||new Set(replacements.map(v=>v.id)).size!==replacements.length)throw new Problem('감은 눈 교체 대상 PSD를 다시 확인하세요.')
+ d.busy=true
+ try{
+  const alternates=new Map(d.closedLashes)
+  for(const v of replacements){
+   const c=d.chunks.find(x=>x.raw.id===v.id)
+   if(!c||!isPsdLash(c.raw)||c.asset.id!==v.original)throw new Problem('독립 속눈썹 파츠 또는 기존 소재가 변경되었습니다.')
+   const {width,height}=c.raw.box,meta=await sharp(v.png,{limitInputPixels:250_000}).metadata()
+   if(meta.format!=='png'||!meta.hasAlpha||meta.width!==width||meta.height!==height||v.png.equals(c.image))throw new Problem('감은 눈 소재 좌표 또는 투명도 오류')
+   const rgba=await sharp(v.png).ensureAlpha().raw().toBuffer()
+   if(rgba.equals(c.raw.rgba)||!rgba.some((value,i)=>i%4===3&&value>16))throw new Problem('감은 눈 소재가 비어 있거나 기존 소재와 같습니다.')
+   const png=await rgbaPng(rgba,width,height)
+   alternates.set(v.id,{asset:{...(await inspect(png,'closed-lash-'+v.id+'.png','PSD 감은 눈 소재')),derivedFrom:c.asset.id,category:d.source.category},png,rgba})
+  }
+  if(alternates.size>4)throw new Problem('감은 눈 소재는 최대 4개입니다.')
+  validateBudget({...d,closedLashes:alternates});check(p)
+  d.closedLashes=alternates
+  return publicView(job,d)
+ }finally{refresh(d,TTL);d.busy=false}
+}
+
 /** Commit content-addressed PNG assets only after explicit acceptance.
  * The caller still owns project save/revision, undo and atomic application. */
 export async function finishDecomposition(p:Project,job:string,accept:boolean) {
@@ -562,10 +601,11 @@ export async function finishDecomposition(p:Project,job:string,accept:boolean) {
       const stored=await store(p.id,c.image,c.asset.name,c.asset.source)
       if(stored.id!==c.asset.id)throw new Problem('파생 이미지 검증 실패')
     }
+    for(const {png,asset} of d.closedLashes?.values()??[]){const stored=await store(p.id,png,asset.name,asset.source);if(stored.id!==asset.id)throw new Problem('감은 눈 파생 이미지 검증 실패')}
     check(p)
     const result=publicView(job,d)
     drafts.delete(job)
-    return {ok:true as const,...result,assets:[...result.parts.map(x=>x.asset),...(result.assembly?[result.assembly.sheet]:[])]}
+    return {ok:true as const,...result,assets:[...result.parts.map(x=>x.asset),...(result.closedLashes?.map(v=>v.asset)??[]),...(result.assembly?[result.assembly.sheet]:[])]}
   }finally{refresh(d,TTL);d.busy=false}
 }
 

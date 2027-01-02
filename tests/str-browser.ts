@@ -24,7 +24,7 @@ paint(raw,1,1,9,9,[250,250,0,255]) // unassigned opaque background is excluded, 
 paint(front,20,20,80,60,[220,55,55,255])
 paint(back,40,40,100,100,[0,255,0,255]) // generated green candidate; only hidden portion may be used
 const toPng=(x:Uint8Array)=>sharp(x,{raw:{width:w,height:h,channels:4}}).png().toBuffer()
-const src=join(dir,'source.png'),alphaFront=join(dir,'front.png'),alphaBack=join(dir,'back.png'),depthFile=join(dir,'depth.png'),calls=join(dir,'calls.log')
+const src=join(dir,'source.png'),alphaFront=join(dir,'front.png'),alphaBack=join(dir,'back.png'),depthFile=join(dir,'depth.png'),calls=join(dir,'calls.log'),autoEyeCalls=join(dir,'auto-eye.log')
 writeFileSync(src,await toPng(raw));writeFileSync(alphaFront,await toPng(front));writeFileSync(alphaBack,await toPng(back));writeFileSync(depthFile,await sharp(depth,{raw:{width:w,height:h,channels:1}}).png().toBuffer())
 mkdirSync(join(dir,'scripts'));cpSync(resolve('dist'),join(dir,'dist'),{recursive:true});cpSync(resolve('samples'),join(dir,'samples'),{recursive:true})
 writeFileSync(join(dir,'scripts','segmentation-engine.mjs'),`
@@ -82,10 +82,16 @@ else if(args[0]==='app-server'){
   event('turn/completed',{turn:{id:turnId,status:'completed'}});return
  }
  if(text.includes('WALLPAPERDIVE PSD EYEBROW REDRAW')){
-  const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert.equal(p.input.filter(v=>v.type==='localImage').length,2);assert(['leftbrow','rightbrow'].includes(c.part))
+  const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert.equal(p.input.filter(v=>v.type==='localImage').length,2);assert(['leftbrow','rightbrow','manual_brow'].includes(c.part))
   const f=c.frame,svg='<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><path stroke="#372436" stroke-width="'+(f.height*.23)+'" fill="none" stroke-linecap="round" d="M '+(f.x+f.width*.05)+' '+(f.y+f.height*.60)+' Q '+(f.x+f.width*.50)+' '+(f.y+f.height*.20)+' '+(f.x+f.width*.95)+' '+(f.y+f.height*.55)+'"/></svg>'
   const sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default,output=await sharp(Buffer.from(svg)).png().toBuffer()
-  fs.appendFileSync(${JSON.stringify(calls)},'brow-redraw\\n');const item={id:'brow',type:'imageGeneration',status:'completed',result:output.toString('base64')};event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+  fs.appendFileSync(c.part==='manual_brow'?${JSON.stringify(autoEyeCalls)}:${JSON.stringify(calls)},'brow-redraw\\n');const item={id:'brow',type:'imageGeneration',status:'completed',result:output.toString('base64')};event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
+ }
+ if(text.includes('WALLPAPERDIVE PSD CLOSED LASH')){
+  const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert(c.part==='manual_lash');assert.equal(p.input.filter(v=>v.type==='localImage').length,2)
+  const f=c.frame,svg='<svg width="1024" height="1024" xmlns="http://www.w3.org/2000/svg"><g stroke="#302030" stroke-width="'+(f.height*.15)+'" fill="none"><path d="M '+(f.x+f.width*.02)+' '+(f.y+f.height*.4)+' Q '+(f.x+f.width*.18)+' '+(f.y+f.height*.9)+' '+(f.x+f.width*.35)+' '+(f.y+f.height*.4)+' M '+(f.x+f.width*.65)+' '+(f.y+f.height*.4)+' Q '+(f.x+f.width*.83)+' '+(f.y+f.height*.9)+' '+(f.x+f.width*.98)+' '+(f.y+f.height*.4)+'"/></g></svg>'
+  const sharp=(await import(${JSON.stringify(import.meta.resolve('sharp'))})).default,output=await sharp(Buffer.from(svg)).png().toBuffer()
+  fs.appendFileSync(${JSON.stringify(autoEyeCalls)},'closed-lash\\n');const item={id:'psd-lash',type:'imageGeneration',status:'completed',result:output.toString('base64')};event('item/started',{item:{id:item.id,type:item.type}});event('item/completed',{item});event('turn/completed',{turn:{id:turnId,status:'completed'}});return
  }
  if(text.includes('WALLPAPERDIVE MOTION VARIANT')){
   const assert=require('node:assert/strict'),c=JSON.parse(text.split('Target: ').at(-1));assert(c.variant==='closed_lash');assert.equal(p.input.filter(v=>v.type==='localImage').length,2)
@@ -148,6 +154,8 @@ try{
  await page.getByRole('button',{name:'CLI 연결',exact:true}).first().click()
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="대화 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
  await page.getByLabel('대화 제공자').selectOption('codex')
+ await page.waitForFunction(()=>Array.from(document.querySelectorAll('select[aria-label="이미지 제공자"] option')).some(x=>(x as HTMLOptionElement).value==='codex'&&!(x as HTMLOptionElement).disabled))
+ await page.getByLabel('이미지 제공자').selectOption('codex')
  await page.getByRole('button',{name:'애니메이션',exact:true}).first().click();await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
  const dialog=page.getByRole('dialog',{name:'Dive 제작 작업실'})
  await dialog.getByRole('button',{name:'만들기',exact:true}).click()
@@ -167,6 +175,16 @@ try{
  const save=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
  const wpdl=join(dir,'initial.wpdl');await (await save).saveAs(wpdl)
  const d=wpdlSchema.parse(JSON.parse(readFileSync(wpdl,'utf8')));assert(d.strJob);assert.equal(d.layers.length,2)
+ // The real UECO editor exposes add, selection, WPDL persistence, and deletion.
+ const half=dialog.getByLabel('반만 가려짐',{exact:true})
+ await half.getByRole('button',{name:'새 필터',exact:true}).click()
+ await half.getByLabel('새 반만 가려짐 레이어').selectOption('st_back')
+ assert.equal(await half.getByLabel('반만 가려짐 레이어 1').inputValue(),'st_back')
+ const savedHalf=page.waitForEvent('download');await dialog.getByRole('button',{name:'WPDL 저장',exact:true}).click()
+ const halfWpdl=join(dir,'half-occlusion.wpdl');await (await savedHalf).saveAs(halfWpdl)
+ assert.deepEqual(wpdlSchema.parse(JSON.parse(readFileSync(halfWpdl,'utf8'))).layers[0].halfOccludedBy,['st_back'])
+ await half.getByLabel('반만 가려짐 필터 1 삭제').click()
+ assert.equal(await half.getByLabel('반만 가려짐 레이어 1').count(),0)
  const svg=dialog.getByLabel('STR 원본 편집 캔버스')
  const coord=async(x:number,y:number)=>svg.evaluate((e,[x,y])=>{const g=e.querySelector('g')!,p=new DOMPoint(x,y).matrixTransform(g.getScreenCTM()!);return {x:p.x,y:p.y}},[x,y])
  // Existing node move, edge insertion and right-click deletion; no generation.
@@ -256,9 +274,11 @@ try{
  }
  const eyeLayer=(id:string,name:string,kind:'iris'|'white'|'lash')=>({id,name,role:'eye' as const,side:'center' as const,strCandidate:'st_front',...layerFromMask(eyeMask(kind),w,h),strokes:[]})
  const iris=eyeLayer('manual_iris','irides','iris'),eyeLash=eyeLayer('manual_lash','eyelash','lash'),white=eyeLayer('manual_white','eyewhite','white')
+ const browMask=new Uint8Array(w*h);for(let y=25;y<28;y++)for(const cx of [34,60])for(let x=cx-7;x<=cx+7;x++)browMask[y*w+x]=1
+ const browLayer={id:'manual_brow',name:'eyebrow',role:'brow' as const,side:'center' as const,strCandidate:'st_front',...layerFromMask(browMask,w,h),strokes:[]}
  const eyeFile=join(dir,'eyes.wpdl')
  for(const withWhite of [false,true]){
-  writeFileSync(eyeFile,JSON.stringify(wpdlSchema.parse({...d,boundaryPx:0,layers:[eyeLash,iris,...(withWhite?[white]:[]),...d.layers]})))
+  writeFileSync(eyeFile,JSON.stringify(wpdlSchema.parse({...d,boundaryPx:0,layers:[eyeLash,iris,...(withWhite?[white,browLayer]:[]),...d.layers]})))
   await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
   await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
   await dialog.locator('input[type=file][accept*=".wpdl"]').setInputFiles(eyeFile)
@@ -271,6 +291,28 @@ try{
   if(withWhite){assert.equal(e.eyeReadiness.status,'compatible',JSON.stringify(e.eyeReadiness));await dialog.getByLabel('눈 깜빡임 요건').getByText(/기본 눈꺼풀 기하 요건 충족/).waitFor()}
   else {assert.equal(e.eyeReadiness.status,'incomplete');await dialog.getByLabel('눈 깜빡임 요건').getByText(/흰자 \(eyewhite\) 독립 레이어 없음/).waitFor()}
   assert(await dialog.getByRole('button',{name:'리깅 시작',exact:true}).isEnabled())
+  if(withWhite){
+   // Confirm the restored STR image, then automatic preparation before either
+   // upscaler. Both materials require their own explicit acceptance.
+   await dialog.getByRole('button',{name:'리깅 시작',exact:true}).click()
+   await dialog.getByText('03　리깅 전 텍스처 업스케일 (선택)').waitFor()
+   try{await dialog.getByAltText('새 눈썹',{exact:true}).waitFor();await dialog.getByAltText('새 감은 눈 소재',{exact:true}).waitFor()}
+   catch(error){console.error(await dialog.innerText());throw error}
+   assert.equal(readFileSync(autoEyeCalls,'utf8').trim(),'brow-redraw\nclosed-lash')
+   assert(!await dialog.getByRole('button',{name:'업스케일링 없이 진행',exact:true}).isEnabled())
+   await dialog.getByRole('button',{name:'눈썹 교체 승인',exact:true}).click()
+   await dialog.getByText('1개 눈썹 교체 승인 완료').waitFor()
+   await dialog.getByRole('button',{name:'감은 눈 소재 승인',exact:true}).click()
+   await dialog.getByText('1개 감은 눈 소재 승인 완료').waitFor()
+   const resultFile=join(dir,'prepared-face.psd'),savePrepared=page.waitForEvent('download')
+   await dialog.getByRole('button',{name:'표정 소재 포함 PSD 저장',exact:true}).click()
+   await (await savePrepared).saveAs(resultFile)
+   const prepared=readLayeredPsd(readFileSync(resultFile),w,h,d.asset)
+   assert.equal(prepared.closedLashes.length,1)
+   assert.equal(prepared.closedLashes[0].partId,'manual_lash')
+   assert(prepared.parts.some(v=>v.id==='manual_lash'));assert(prepared.parts.some(v=>v.id==='manual_brow'))
+   assert(await dialog.getByRole('button',{name:'업스케일링 없이 진행',exact:true}).isEnabled())
+  }
  }
  await dialog.getByRole('button',{name:'Dive 닫기',exact:true}).click()
  await page.getByRole('button',{name:'Dive 자동 리깅',exact:true}).click()
@@ -470,7 +512,7 @@ try{
  // Decision logging is asynchronous and deliberately cannot block the editor.
  const until=Date.now()+5000;while(!readFileSync(logfile,'utf8').includes('"phase":"motion-decision"')&&Date.now()<until)await new Promise(r=>setTimeout(r,50))
  const logText=readFileSync(logfile,'utf8'),events=logText.trim().split('\n').map(line=>JSON.parse(line))
- const rigSource=events.find(e=>e.phase==='rig-source'),audit=events.find(e=>e.phase==='rig-chain-audit'),motion=events.find(e=>e.phase==='motion-intent'&&e.motionKind==='hair')
+ const audit=events.find(e=>e.phase==='rig-chain-audit'),rigSource=events.find(e=>e.phase==='rig-source'&&e.rigTrace===audit?.rigTrace),motion=events.find(e=>e.phase==='motion-intent'&&e.motionKind==='hair')
  assert(rigSource?.rigTrace&&audit?.rigTrace===rigSource.rigTrace&&motion?.rigTrace===rigSource.rigTrace)
  assert.equal(audit.stats.armChains,0);assert.equal(audit.stats.legChains,0);assert.equal(audit.stats.boundParts,2)
  for(const phase of ['rig-evidence','rig-evidence-part','rig-joint-proposal-part','rig-joint-accepted-part','rig-part-binding','rig-chain-incomplete','rig-preview-ready','rig-decision','rig-recheck'])assert(events.some(e=>e.phase===phase&&e.rigTrace===rigSource.rigTrace),phase)

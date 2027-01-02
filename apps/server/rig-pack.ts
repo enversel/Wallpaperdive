@@ -5,6 +5,8 @@ import {z} from 'zod'
 import {ProjectSession,exportFile} from '@openbone/mcp'
 import {createZip,readZip,type ZipEntry} from '@openbone/export'
 import {validateRigDocument} from '../../packages/openbone-contract'
+import {rigHalfOcclusion} from '../../packages/half-occlusion-renderer'
+import {exportRigHtml} from './openbone'
 import {uid,type Project} from '../../packages/schema'
 import {bytes,Problem} from './storage'
 
@@ -45,15 +47,23 @@ export async function createRigPack(document:unknown,pngs:ReadonlyMap<string,Buf
  const atlas=await exportFile(session,{format:'atlas',binary:false,atlas:{maxSize:doc.images.some(a=>Math.max(a.width,a.height)>4096)?8192:4096,padding:0,scale:1,rotate:false,pageFormat:'png',premultipliedAlpha:false,alphaThreshold:0,stripWhitespace:true}},noScripts)
  if(atlas.ext!=='zip')throw Error('OpenBone 아틀라스 형식 오류')
  for(const e of await readZip(atlas.bytes))add('atlas/'+e.name,e.data)
- const web=await exportFile(session,{format:'web',singleFile:false,transparent:true,binary:false,minify:true,stateMachine:'Character'},noScripts)
- if(web.ext!=='zip')throw Error('OpenBone 웹 형식 오류')
- for(const e of await readZip(web.bytes))add('web/'+e.name,e.data)
- const preview=await exportFile(session,{format:'web',singleFile:true,transparent:true,binary:false,minify:true,stateMachine:'Character'},noScripts)
- if(preview.ext!=='html')throw Error('OpenBone HTML 형식 오류')
- add('preview.html',preview.bytes)
+ const filters=rigHalfOcclusion(doc)
+ if(filters.length){
+  // Official native player/atlas do not implement WD's renderer extension.
+  // Provide the actual WD player instead of an incorrect web/preview render.
+  const html=await exportRigHtml(doc,pngs)
+  add('web/index.html',html);add('preview.html',html)
+ }else{
+  const web=await exportFile(session,{format:'web',singleFile:false,transparent:true,binary:false,minify:true,stateMachine:'Character'},noScripts)
+  if(web.ext!=='zip')throw Error('OpenBone 웹 형식 오류')
+  for(const e of await readZip(web.bytes))add('web/'+e.name,e.data)
+  const preview=await exportFile(session,{format:'web',singleFile:true,transparent:true,binary:false,minify:true,stateMachine:'Character'},noScripts)
+  if(preview.ext!=='html')throw Error('OpenBone HTML 형식 오류')
+  add('preview.html',preview.bytes)
+ }
  add('LICENSES.txt',Buffer.from(license))
- add('manifest.json',Buffer.from(JSON.stringify({format:'wallpaperdive-openbone-pack',version:1,source:'character.obone',stateMachine:'Character',width:doc.width,height:doc.height,atlas:entries.filter(e=>e.name.startsWith('atlas/')).map(e=>e.name),atlasNotes:atlas.note,web:entries.find(e=>e.name.startsWith('web/')&&e.name.endsWith('/index.html'))?.name,offlinePreview:'preview.html',textures:[...sourceMap].map(([id,path])=>({id,path})),animations:doc.animations.map(a=>({id:a.id,name:a.name,duration:a.duration}))},null,2)))
- add('README.txt',Buffer.from('OpenBone native asset pack (MIT runtime)\n\nOpen preview.html directly for local preview. character.obone is editable native OpenBone source; keep textures/ with it. atlas/ holds the official packed OpenBone runtime JSON and PNG pages. web/ contains the native JavaScript player and example scene (serve locally over HTTP, as its README describes). No Spine binary, Spine runtime, or proprietary compatibility is claimed. Whole Wallpaper Engine projects and Wallpaperdive click regions use the normal project export instead.\n'))
+ add('manifest.json',Buffer.from(JSON.stringify({format:'wallpaperdive-openbone-pack',version:1,source:'character.obone',stateMachine:'Character',width:doc.width,height:doc.height,atlas:entries.filter(e=>e.name.startsWith('atlas/')).map(e=>e.name),atlasNotes:atlas.note,web:entries.find(e=>e.name.startsWith('web/')&&e.name.endsWith('/index.html'))?.name,offlinePreview:'preview.html',...(filters.length?{wallpaperdiveHalfOcclusion:filters,webPlayer:'Wallpaperdive'}:{}),textures:[...sourceMap].map(([id,path])=>({id,path})),animations:doc.animations.map(a=>({id:a.id,name:a.name,duration:a.duration}))},null,2)))
+ add('README.txt',Buffer.from('OpenBone native asset pack (MIT runtime)\n\nOpen preview.html directly for local preview. character.obone is editable native OpenBone source; keep textures/ with it. atlas/ holds the official packed OpenBone runtime JSON and PNG pages. web/ contains the native JavaScript player and example scene (serve locally over HTTP, as its README describes). No Spine binary, Spine runtime, or proprietary compatibility is claimed. Whole Wallpaper Engine projects and Wallpaperdive click regions use the normal project export instead.\n'+(filters.length?'\nThis rig includes Wallpaperdive half-occlusion slot filters. Its preview.html, web/index.html and Wallpaperdive export render them dynamically. Native OpenBone editors/players and atlas consumers may ignore this extension; the editable source keeps original unfiltered textures and slot metadata.\n':'')))
  return Buffer.from(createZip(entries))
 }
 

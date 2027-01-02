@@ -31,7 +31,8 @@ import {
 } from '../../packages/schema'
 import {layerScaleRange,resizeLayer} from '../../packages/layer-scale'
 import {clockStyleLabels,clockFormatLabels,clockColors} from '../../packages/clock'
-import { definitions, propertyGuide, recommendedProperties } from '../../packages/properties'
+import {defaultMedia,mediaStyleLabels,type MediaSettings} from '../../packages/media-widget'
+import { definitions, propertyGuide, recommendedProperties, mediaProperties } from '../../packages/properties'
 import { patchWeProject } from '../../packages/we-settings'
 import { Icon, Field, Options, Check, download } from './controls'
 import { api, locationOf, type Studio } from './studio'
@@ -294,6 +295,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
           <Activity />
           애니메이션
         </h3>
+        {l.boneRig&&<RigMotions s={s} l={l}/>}
         <Field
           label="장면 길이"
           n={p.duration}
@@ -305,7 +307,7 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
         />
         {a && !l.boneRig && <Parts a={a} s={s} l={l} />}
         {a && <DiveButton a={a} s={s} l={l} />}
-        <BoneControls s={s} l={l}/>
+        <BoneControls s={s} l={l} motions={false}/>
         {l.rig && (
           <>
             <h4>파트 연결</h4>
@@ -628,6 +630,8 @@ function LayerEditor({ l, s }: { l: Layer; s: Studio }) {
 }
 function Fx({ s }: { s: Studio }) {
   const v = s.p.effects
+  const media=v.media??defaultMedia()
+  const setMedia=(q:Partial<MediaSettings>)=>set({media:{...media,...q}})
   function set(q: Partial<Effects>) {
     s.update({ effects: { ...v, ...q } }, 'fx' + Object.keys(q)[0])
   }
@@ -705,6 +709,18 @@ function Fx({ s }: { s: Studio }) {
       />
       <Field label="X" n={v.cx * 100} slider set={(n) => set({ cx: n / 100 })} />
       <Field label="Y" n={v.cy * 100} slider set={(n) => set({ cy: n / 100 })} />
+      <h4>미디어 위젯</h4>
+      <Check text="미디어 위젯 표시" value={media.enabled} set={enabled=>s.update({effects:{...v,media:{...media,enabled}},properties:enabled?[...new Set([...s.p.properties,...mediaProperties])]:s.p.properties},'fxmedia')}/>
+      {media.enabled&&<>
+        <Options label="디자인" value={media.style} choices={mediaStyleLabels} set={style=>setMedia({style})}/>
+        <Field label="크기" min={18} max={80} n={media.size*100} suffix="%" slider set={n=>setMedia({size:n/100})}/>
+        <Field label="가로 위치" n={media.x*100} slider set={n=>setMedia({x:n/100})}/>
+        <Field label="세로 위치" n={media.y*100} slider set={n=>setMedia({y:n/100})}/>
+        <label className="row">강조색<input type="color" value={media.color} onChange={e=>setMedia({color:e.target.value})}/></label>
+        <Check text="미재생 시 숨기기" value={media.hideWhenStopped} set={hideWhenStopped=>setMedia({hideWhenStopped})}/>
+        <p>편집기는 예시 제목·커버를 사용합니다. 실제 배경화면에는 Wallpaper Engine 미디어 통합으로 전달된 현재 미디어를 표시합니다. 진행률은 지원 플레이어에서만 표시합니다.</p>
+        <button type="button" className="wide" onClick={()=>s.update({properties:[...new Set([...s.p.properties,...mediaProperties])]})}>다운로드 사용자의 미디어 설정 활성화</button>
+      </>}
     </>
   )
 }
@@ -792,7 +808,7 @@ function Export({ s }: { s: Studio }) {
         아래에서 다운로드한 배경화면 사용자가 바꿀 수 있는 항목을 골라주세요. 주 대상은 가장 앞의 리깅 캐릭터(없으면 맨 앞 일반 레이어)입니다.
       </p>
       <Check text="배경화면 우측 상단 설정 버튼 표시" value={p.wallpaperPanel!==false} set={wallpaperPanel=>s.update({wallpaperPanel})}/>
-      <button className="wide" onClick={()=>s.update({properties:[...new Set([...p.properties,...recommendedProperties])]})}>추천 사용자 설정 일괄 활성화</button>
+      <button className="wide" onClick={()=>s.update({properties:[...new Set([...p.properties,...recommendedProperties,...(p.effects.media?.enabled?mediaProperties:[])])]})}>추천 사용자 설정 일괄 활성화</button>
       <p>활성화된 속성 {p.properties.length}개 · 내장 패널에서는 문구 입력·파일·폴더를 제외한 값이 바로 변경됩니다.</p>
       <Simulate s={s} />
       {Object.entries(props).map(([k, [ko, en, f]]) => {

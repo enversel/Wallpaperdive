@@ -2,11 +2,12 @@
 // network APIs, scripts or input listeners (the Wallpaper Engine host owns input and clock).
 import type { OpenBoneDocument } from '@openbone/core'
 import { OpenBoneInstance } from '@openbone/runtime'
-import { CanvasRenderer } from '@openbone/render-canvas'
+import { HalfOcclusionCanvasRenderer,rigHalfOcclusion } from './half-occlusion-renderer'
 import { WebGLRenderer } from '@openbone/render-webgl'
 import {RIG_MAX_IMAGES} from './rig-limits.ts'
 import { validateRigDocument } from './openbone-contract'
 import {clipTrigger,playableClips} from './rig-clips'
+import {autoBlinkClip} from './auto-blink'
 import {createGazeController,hasNamedGazeParts,readGazeAlpha,type GazeTarget} from './cursor-gaze'
 export {validateRigDocument,OPENBONE_VERSION} from './openbone-contract'
 
@@ -66,7 +67,7 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
    return [a.id,img] as const
  }))
  const images=new Map(entries), resolver=(id:string)=>images.get(id)
- let canvas=documentElement(), ctx:CanvasRenderer|undefined, gl:WebGLRenderer|undefined
+ let canvas=documentElement(), ctx:HalfOcclusionCanvasRenderer|undefined, gl:WebGLRenderer|undefined
  let backend:RigPlayer['backend']='webgl2'
  let disposed=false,paused=false,dirty=true,elapsed=0,lastClick=-Infinity,acceptedDown=false
  let move:InputEvent|null=null
@@ -95,15 +96,18 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
   const w=canvas.width,h=canvas.height
   canvas.removeEventListener('webglcontextlost',lose)
   canvas=documentElement();canvas.width=w;canvas.height=h
-  const context=canvas.getContext('2d',{alpha:true})
+  const context=canvas.getContext('2d',{alpha:true,willReadFrequently:!!rigHalfOcclusion(doc).length})
   if(!context)throw Error('리깅 Canvas2D 초기화 실패')
-  ctx=new CanvasRenderer(context,resolver)
+  ctx?.dispose();ctx=new HalfOcclusionCanvasRenderer(context,resolver,()=>window.document.createElement('canvas').getContext('2d',{willReadFrequently:true})!)
   backend='canvas2d';dirty=true
  }
  function lose(e:Event){e.preventDefault();if(!disposed)fallback()}
  try{
   // The host composites our frame later, even when paused. Ask for preserved pixels before
   // upstream renderer obtains this context (WebGL default would erase the prior frame).
+  // Half-occlusion is a localized alpha-aware compositor on native Canvas2D.
+  // Unfiltered rigs keep their usual hardware-accelerated renderer.
+  if(rigHalfOcclusion(doc).length)throw Error('half-occlusion requires Canvas2D compositor')
   const context=canvas.getContext('webgl2',{premultipliedAlpha:true,alpha:true,antialias:true,stencil:true,preserveDrawingBuffer:true})
   if(!context||doc.images.some(a=>Math.max(a.width,a.height)>context.getParameter(context.MAX_TEXTURE_SIZE)))throw Error('WebGL2 texture capacity unavailable')
   gl=new WebGLRenderer(canvas,resolver);canvas.addEventListener('webglcontextlost',lose)
@@ -121,7 +125,7 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
   return canvas
  }
  const player:RigPlayer={
-  get document(){return doc},get canvas(){return canvas},get ready(){return !disposed},get states(){return instance.stateMachine?.activeStates??{}},get backend(){return backend},
+  get document(){return doc},get canvas(){return canvas},get ready(){return !disposed},get states(){return Object.fromEntries(Object.entries(instance.stateMachine?.activeStates??{}).filter(([name])=>name!=='AutoBlink'))},get backend(){return backend},
   advance(seconds){
    if(disposed||paused)return
    if(!Number.isFinite(seconds)||seconds<0)return
@@ -208,17 +212,17 @@ export async function loadRig(document:unknown,resolveImage:(assetId:string)=>st
   seek(seconds){
    if(disposed||!Number.isFinite(seconds)||seconds<0)return
    player.reset()
-   const duration=doc.animations.find(a=>a.name==='Idle')?.duration??6
    // Only time-seek an idle pose; interactive states are not reconstructed from
    // synthetic click history. The host may resume live playback from this frame.
-   elapsed=seconds%duration
+   const duration=doc.animations.find(a=>a.name==='Idle')?.duration??6
+   elapsed=autoBlinkClip(doc)?seconds:seconds%duration
    instance.advance(elapsed);dirty=true
   },
   dispose(){
    if(disposed)return
    disposed=true;queued=[];move=null;gazeController=undefined;gazeTarget=null
    canvas.removeEventListener('webglcontextlost',lose)
-   gl?.dispose();gl=undefined;ctx=undefined;instance.dispose();images.clear()
+   gl?.dispose();gl=undefined;ctx?.dispose();ctx=undefined;instance.dispose();images.clear()
    canvas.width=canvas.height=1
   }
  }

@@ -3,6 +3,7 @@ import {RIG_MAX_PARTS,RIG_MAX_IMAGES} from './rig-limits.ts'
 import { semanticPlan } from './decomposition.ts'
 import { assemblyPlan } from './assembly.ts'
 import { clockStyles, clockFormats } from './clock.ts'
+import { mediaStyles } from './media-widget.ts'
 const num = (min: number, max: number) => z.number().min(min).max(max)
 const unit = num(0, 1),
   flag = z.boolean(),
@@ -132,7 +133,9 @@ export const layer = z.strictObject({
   hw: num(0.01, 1),
   hh: num(0.01, 1),
 })
+export const mediaSettings=z.strictObject({enabled:flag,style:z.enum(mediaStyles),size:num(.18,.8),x:unit,y:unit,color,hideWhenStopped:flag})
 export const effects = z.strictObject({
+  media:mediaSettings.optional(),
   weather: z.enum(['off', 'rain', 'snow', 'stars']),
   speed: num(0.1, 4),
   count: z.int().min(1).max(600),
@@ -180,9 +183,10 @@ export const project = z
           'wd_clock_style', 'wd_clock_color', 'wd_clock_size', 'wd_clock_format', 'wd_clock_x', 'wd_clock_y',
           'wd_subject_scale', 'wd_subject_x', 'wd_subject_y', 'wd_subject_rotation', 'wd_reactions', 'wd_motion_speed',
           'wd_fit', 'wd_scene_scale',
+          'wd_media','wd_media_style','wd_media_size','wd_media_x','wd_media_y','wd_media_color','wd_media_hide',
         ]),
       )
-      .max(23),
+      .max(30),
   })
   .superRefine((p, c) => {
     const error = (message: string) => c.addIssue({ code: 'custom', message })

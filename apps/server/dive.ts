@@ -13,11 +13,13 @@ import {buildAnchoredRepairGuide,alignAnchoredOutput} from './anchored.ts'
 import { semanticPlan,decompositionRoles } from '../../packages/decomposition.ts'
 import {MAX_SEMANTIC_PARTS} from '../../packages/rig-limits.ts'
 import { analyzeVision, produceImage, request } from './providers.ts'
-import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, decompositionCompositeBytes,originalPsdBrowBytes,psdMetadataPlan,mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
+import { decompositionPrompt, getDecompositionDraft, withDecompositionDraft, decompositionBytes, decompositionClosedLashBytes, decompositionCompositeBytes,originalPsdBrowBytes,psdMetadataPlan,mergeDecompositionRepair, finishDecomposition } from './decomposition.ts'
 import { createRig, exportRigHtml,renderRigPreview } from './openbone.ts'
 import {buildRigEvidence,refreshRedrawnBrowEvidence,type RigEvidenceLayer} from './rig-evidence.ts'
 import {strRigMasks} from './str.ts'
 import {getDraftUpscale} from './rig-upscale.ts'
+import {addMotionVariant} from './motion-variants.ts'
+import {isPsdLash} from '../../packages/psd-eye-material.ts'
 import {remapRigTextures} from '../../packages/rig-textures.ts'
 import { bytes, check, inspect, Problem } from './storage.ts'
 
@@ -227,6 +229,7 @@ export async function approveRepair(p:Project,input:unknown){
 type RigDraft={id:string;project:string;revision:number;job:string;fingerprint:string;bone:BoneRig;preview:Buffer;stats:unknown;warnings:string[];expires:number;roles:unknown;upscaleAssets?:Asset[]}
 const pending=new Map<string,RigDraft>()
 const fingerprint=(parts:{id:string;asset:Asset}[])=>parts.map(x=>x.id+':'+x.asset.id).join('|')
+const rigFingerprint=(draft:ReturnType<typeof getDecompositionDraft>)=>fingerprint(draft.parts)+'|'+JSON.stringify(draft.plan)+'|'+(draft.closedLashes??[]).map(v=>v.partId+':'+v.asset.id).join('|')
 function lookup(id:string,job:string){
   const draft=pending.get(uid.parse(job))
   if(!draft||draft.project!==uid.parse(id)||draft.expires<=Date.now())throw new Problem('리깅 미리보기가 만료됐습니다')
@@ -235,9 +238,11 @@ function lookup(id:string,job:string){
 export function rigPreview(id:string,job:string){ return lookup(id,job).preview }
 export function rigPartBytes(id:string,job:string,assetId:string){
   const draft=lookup(id,job),current=getDecompositionDraft(id,draft.job)
-  if(fingerprint(current.parts)+'|'+JSON.stringify(current.plan)!==draft.fingerprint)throw new Problem('파트가 변경되었습니다. 다시 리깅하세요.')
+  if(rigFingerprint(current)!==draft.fingerprint)throw new Problem('파트가 변경되었습니다. 다시 리깅하세요.')
   const valid=hash.parse(assetId)
   if(draft.upscaleAssets?.some(x=>x.id===valid))return bytes(id,valid)
+  const lash=current.closedLashes?.find(x=>x.asset.id===valid)
+  if(lash)return decompositionClosedLashBytes(id,draft.job,lash.partId)
   const part=current.parts.find(x=>x.asset.id===valid)
   if(!part)throw new Problem('리깅 텍스처 누락')
   return decompositionBytes(id,draft.job,part.id,'image')
@@ -253,13 +258,26 @@ export async function prepareRig(p:Project,input:unknown){
   if(incomplete.length&&!q.allowIncompleteRestoration)throw new Problem('실제 가림 복원 미완료 '+incomplete.length+'개. 복원을 마치거나 미복원 상태로 진행을 명시적으로 승인하세요.')
   const chosen=draft.parts.filter(part=>!draft.anchored||draft.anchored.includeBase||part.id!=='base')
   if(!chosen.length)throw new Problem('선택한 캐릭터 파트가 없습니다.')
-  const mark=fingerprint(draft.parts)+'|'+JSON.stringify(draft.plan),rigTrace=traceRigDraft(q.job),buildStart=performance.now()
+  const mark=rigFingerprint(draft),rigTrace=traceRigDraft(q.job),buildStart=performance.now()
   logEvent('rig-native-build',{rigTrace,outcome:'start',stats:{parts:chosen.length,sourceWidth:a.width,sourceHeight:a.height}})
-  const result=await createRig({width:a.width,height:a.height,name:'Character',motion:q.motion,pixel:q.pixel,parts:chosen.map((part,zOrder)=>({...part,zOrder,legGuide:draft.plan.parts.find(p=>p.id===part.id)?.legGuide,png:decompositionBytes(p.id,q.job,part.id,'image')}))})
+  const result=await createRig({width:a.width,height:a.height,name:'Character',motion:q.motion,pixel:q.pixel,parts:chosen.map((part,zOrder)=>({...part,zOrder,legGuide:draft.plan.parts.find(p=>p.id===part.id)?.legGuide,halfOccludedBy:draft.plan.parts.find(p=>p.id===part.id)?.halfOccludedBy?.filter(id=>chosen.some(v=>v.id===id)),png:decompositionBytes(p.id,q.job,part.id,'image')}))})
   check(p)
-  if(fingerprint(getDecompositionDraft(p.id,q.job).parts)+'|'+JSON.stringify(getDecompositionDraft(p.id,q.job).plan)!==mark)throw new Problem('복원 파트가 변경되었습니다. 다시 리깅하세요.')
+  if(rigFingerprint(getDecompositionDraft(p.id,q.job))!==mark)throw new Problem('복원 파트가 변경되었습니다. 다시 리깅하세요.')
   // The document uses verified asset IDs, not external or local filesystem paths.
   let bone=boneRig.parse({engine:'openbone',engineVersion:'0.6.0',width:a.width,height:a.height,assetIds:[...new Set(chosen.map(part=>part.asset.id))],document:result.document,stateMachine:result.manifest.stateMachine,enabled:true,plan:draft.plan,assembly:draft.assembly?{sheetAssetId:draft.assembly.sheet.id,plan:draft.assembly.plan}:undefined,parts:chosen.map(part=>({id:part.id,name:part.name,role:part.role,assetId:part.asset.id,box:part.box,restored:part.repairFilledPixels,repairSource:part.repairSource,generation:(()=>{const r=repairProvenance.get(p.id+':'+q.job+':'+part.id);return r&&r.expires>Date.now()&&r.generation.output===part.repairSource?r.generation:undefined})()}))})
+  // Use the existing verified slot geometry and canonical name. No timeline,
+  // pose, or slot setup attachment changes; the later Blink button can reuse it.
+  const materialAssets:Asset[]=[]
+  if(draft.closedLashes?.length){
+   let doc=validateRigDocument(bone.document,bone.assetIds)
+   for(const v of draft.closedLashes){
+    const index=chosen.findIndex(part=>part.id===v.partId&&isPsdLash(part))
+    if(index<0){result.manifest.warnings.push('감은 눈 소재의 독립 속눈썹 대상이 변경되어 제외됨 · 다시 확인하세요.');continue}
+    doc=addMotionVariant(doc,'slot_part_'+index,'closed_lash',v.asset)
+    materialAssets.push(v.asset)
+   }
+   bone=boneRig.parse({...bone,document:doc,assetIds:[...new Set(doc.images.map(a=>a.src))]})
+  }
   const up=q.upscaleToken?getDraftUpscale(p,q.job,q.upscaleToken):undefined
   if(up){bone=remapRigTextures(bone,up.map,up.scale);result.preview=await renderRigPreview(bone.document,new Map(up.assets.map(a=>[a.id,bytes(p.id,a.id)])),0,'Idle',2)}
   if(incomplete.length)result.manifest.warnings.unshift('미복원·부분복원 '+incomplete.length+'개 · 사용자가 미완료 상태로 진행을 승인했습니다.')
@@ -272,14 +290,14 @@ export async function prepareRig(p:Project,input:unknown){
   if(pending.size>=3)pending.delete(pending.keys().next().value!)
   pending.set(id,{id,project:p.id,revision:p.revision,job:q.job,fingerprint:mark,bone,preview:result.preview,stats:visibleStats,warnings:result.manifest.warnings,expires,roles:result.manifest.roles,upscaleAssets:up?.assets})
   setTimeout(()=>pending.delete(id),900_000).unref()
-  return {job:id,bone,stats:visibleStats,warnings:result.manifest.warnings,roles:result.manifest.roles,assets:up?.assets??[]}
+  return {job:id,bone,stats:visibleStats,warnings:result.manifest.warnings,roles:result.manifest.roles,assets:[...materialAssets,...up?.assets??[]]}
 }
 export async function decideRig(p:Project,input:unknown){
   const q=jobRequest.extend({accept:z.boolean()}).parse(input),d=lookup(p.id,q.job)
   if(!q.accept){pending.delete(d.id);logEvent('rig-decision',{rigTrace:traceRigDraft(d.job),outcome:'rejected'});return {ok:true}}
   if(d.revision!==p.revision||q.revision!==p.revision)throw new Problem('프로젝트가 변경되었습니다. 다시 리깅하세요.')
   const current=getDecompositionDraft(p.id,d.job)
-  if(fingerprint(current.parts)+'|'+JSON.stringify(current.plan)!==d.fingerprint)throw new Problem('가림 복원 후 다시 리깅하세요.')
+  if(rigFingerprint(current)!==d.fingerprint)throw new Problem('가림 복원 후 다시 리깅하세요.')
   const finished=await finishDecomposition(p,d.job,true)
   if(!finished.ok||!finished.assets)throw new Problem('파트 승인 실패')
   pending.delete(d.id)

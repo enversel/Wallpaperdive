@@ -34,7 +34,7 @@ export function strEyePreflight(width:number,height:number,parts:readonly Decomp
   issue(component.label+' 독립 레이어 없음')
   if(component.kind==='white')action('얼굴(face) 레이어에 흰자가 남아 있는지 확인하세요. 흰자를 독립 레이어로 분리하고, 눈을 감았을 때 보일 얼굴 피부를 복원하세요.')
   else if(component.kind==='iris')action('홍채·눈동자를 irides(eye 역할) 독립 레이어로 분리하세요.')
-  else action('속눈썹을 eyelash(eye 역할) 독립 레이어로 분리하세요. 감은 눈 대체 소재는 리깅 이후 별도 준비할 수 있습니다.')
+  else action('속눈썹을 eyelash(eye 역할) 독립 레이어로 분리하세요. 감은 눈 대체 소재는 복원본 승인 후 업스케일링 전에 준비합니다.')
  }
  const split=present.some(e=>e.side==='left'||e.side==='right')
  if(split)for(const side of ['left','right'] as const)for(const kind of kinds){

@@ -2,6 +2,8 @@
 // documents, code, paths or URLs. The host owns every content-hash image resolver.
 import { validate, type OpenBoneDocument } from '@openbone/core'
 import { z } from 'zod'
+import {HALF_OCCLUSION_MAX_SOURCES,halfOcclusionReferencesValid} from './half-occlusion.ts'
+import {AUTO_BLINK_ID,AUTO_BLINK_LAYER,AUTO_BLINK_STATE,eyeTrackIds,isBlinkTrack,mainRigLayer} from './auto-blink'
 export const OPENBONE_VERSION = '0.6.0' as const
 export const RIG_MAX_DIMENSION = 4096
 export const RIG_MAX_TEXTURE_DIMENSION = 8192
@@ -44,7 +46,9 @@ const documentSchema = z.strictObject({
   format:z.literal('openbone'),version:z.literal(1),name,width:dim,height:dim,originX:num,originY:num,background:z.null(),fps:z.literal(30),textureFilter:z.enum(['linear','nearest']).optional(),
   images:z.array(z.strictObject({id:identifier,name,src:hash,width:z.int().min(1).max(RIG_MAX_TEXTURE_DIMENSION),height:z.int().min(1).max(RIG_MAX_TEXTURE_DIMENSION)})).min(1).max(RIG_MAX_IMAGES),
   skeleton:z.strictObject({bones:z.array(bone).min(2).max(RIG_MAX_NATIVE_BONES),slots:z.array(slot).min(1).max(RIG_MAX_NATIVE_SLOTS),skins:z.array(skin).length(1),ik:none,transform:none,path:none,physics:none}),
-  events:none,animations:z.array(animation).min(1).max(12),stateMachines:z.array(machine).length(1),scripts:none
+  events:none,animations:z.array(animation).min(1).max(13),stateMachines:z.array(machine).length(1),scripts:none,
+  // Wallpaperdive-specific data only: native slot IDs, no scripts or URLs.
+  wdHalfOcclusion:z.array(z.strictObject({target:identifier,sources:z.array(identifier).min(1).max(HALF_OCCLUSION_MAX_SOURCES)})).max(RIG_MAX_PARTS).optional()
 })
 const unique = (list:readonly {id:string}[]) => new Set(list.map(o=>o.id)).size===list.length
 const eyeMaskId=(id:string)=>id.startsWith('wd_eye_mask_')&&!id.startsWith('wd_eye_mask_bone_')
@@ -105,6 +109,8 @@ export function validateRigDocument(document:unknown,assetIds:readonly string[])
   }
   const orderedMasks=(order:string[])=>[...masks].every(([m,end])=>order.indexOf(m)>=0&&order[order.indexOf(m)+1]===end)
   if(masks.size>RIG_MAX_EYE_MASKS||d.skeleton.slots.length-masks.size>RIG_MAX_PARTS||d.skeleton.slots.some(s=>eyeMaskId(s.id)!==masks.has(s.id))||!orderedMasks(d.skeleton.slots.map(s=>s.id))||[...maskBones].some(b=>!d.skeleton.slots.some(s=>s.bone===b&&masks.has(s.id))))throw Error('눈 클리핑 마스크 순서/예산 오류')
+  const filters=d.wdHalfOcclusion??[]
+  if(new Set(filters.map(v=>v.target)).size!==filters.length||filters.some(v=>!slots.has(v.target)||masks.has(v.target)||v.sources.some(id=>!slots.has(id)||masks.has(id)))||!halfOcclusionReferencesValid(d.skeleton.slots.map(s=>({id:s.id,halfOccludedBy:filters.find(v=>v.target===s.id)?.sources}))))throw Error('반만 가려짐 슬롯 참조 오류')
   if(variants>16||vertices>12000||triangles>20000||d.skeleton.slots.some(s=>!bones.has(s.bone)||(!masks.has(s.id)&&(!s.attachment||!skin.attachments[s.id]?.[s.attachment]))||(masks.has(s.id)&&s.attachment!==null)))throw Error('리깅 예산/슬롯 오류')
   for(const a of d.animations){
     const seen=new Set<string>();let deformClip=0
@@ -130,11 +136,19 @@ export function validateRigDocument(document:unknown,assetIds:readonly string[])
       l.transitions.some(t=>!ids.has(t.from)||!ids.has(t.to)||t.conditions.some(c=>!sm.inputs.some(i=>i.id===c.input))))throw Error('상태 머신 연결 오류')
     if(l.states.some(s=>s.onComplete===s.id)||l.transitions.some(t=>t.from===t.to))throw Error('상태 머신 순환 전이 오류')
   }
+  const blink=d.animations.find(a=>a.id===AUTO_BLINK_ID)
+  const blinkLayer=sm.layers.find(l=>l.id===AUTO_BLINK_LAYER)
+  if(blink||blinkLayer){
+    const ids=eyeTrackIds(d as OpenBoneDocument)
+    if(!blink||!blinkLayer||sm.layers.length!==2||sm.layers[0]!==blinkLayer||blink.name!=='AutoBlink'||blinkLayer.name!=='AutoBlink'||blinkLayer.entry!==AUTO_BLINK_STATE||blinkLayer.blend||blinkLayer.transitions.length||blinkLayer.states.length!==1||
+       blinkLayer.states[0].id!==AUTO_BLINK_STATE||blinkLayer.states[0].name!=='Idle'||blinkLayer.states[0].animation!==AUTO_BLINK_ID||!blinkLayer.states[0].loop||blinkLayer.states[0].speed!==1||blinkLayer.states[0].onComplete||blink.timelines.some(t=>!isBlinkTrack(t as OpenBoneDocument['animations'][number]['timelines'][number],ids))||
+       sm.layers.slice(1).some(l=>l.states.some(s=>s.animation===AUTO_BLINK_ID)))throw Error('독립 눈 깜빡임 레이어 오류')
+  }else if(d.animations.length>12)throw Error('사용자 애니메이션 한도')
   const extras=d.animations.filter(a=>a.id.startsWith('wd_action_'))
   if(extras.length>8||new Set(d.animations.map(a=>a.name.toLowerCase())).size!==d.animations.length)throw Error('사용자 애니메이션 한도')
   if(extras.length||sm.inputs.length>2){
-    if(sm.layers.length!==1||sm.inputs.length!==extras.length+2)throw Error('사용자 애니메이션 상태 수 오류')
-    const l=sm.layers[0],builtin=['Idle','Hover','React','Recover']
+    if(sm.layers.length!==(blink?2:1)||sm.inputs.length!==extras.length+2)throw Error('사용자 애니메이션 상태 수 오류')
+    const l=mainRigLayer(d as OpenBoneDocument),builtin=['Idle','Hover','React','Recover']
     if(l.states.length!==extras.length+4||builtin.some(n=>!l.states.some(s=>s.name===n)))throw Error('기본 상태 누락')
     const recovery=l.states.find(s=>s.name==='Recover')!
     for(const a of extras){

@@ -1,5 +1,7 @@
 import type { Project, Effects } from './schema'
 import { clockStyles, clockFormats, clockStyleLabels, clockFormatLabels, type ClockStyle, type ClockFormat } from './clock'
+import {defaultMedia,mediaStyles,mediaStyleLabels,type MediaStyle} from './media-widget'
+export const mediaProperties=['wd_media','wd_media_style','wd_media_size','wd_media_x','wd_media_y','wd_media_color','wd_media_hide'] as const
 export type PropertyKey = Project['properties'][number]
 export type ViewSettings = {scale:number;x:number;y:number;rotation:number;reactions:boolean;motionSpeed:number;sceneScale:number}
 export const defaultView = ():ViewSettings => ({scale:100,x:0,y:0,rotation:0,reactions:true,motionSpeed:100,sceneScale:100})
@@ -7,8 +9,15 @@ export const recommendedProperties:PropertyKey[] = ['wd_fit','wd_scene_scale','w
 export const hexToRgb=(hex:string)=>hex.slice(1).match(/../g)!.map(n=>parseInt(n,16)/255).join(' ')
 export function rgbToHex(value:unknown){if(typeof value!=='string')return undefined;const rgb=value.trim().split(/\s+/).map(Number);return rgb.length===3&&rgb.every(n=>Number.isFinite(n)&&n>=0&&n<=1)?'#'+rgb.map(n=>Math.round(n*255).toString(16).padStart(2,'0')).join(''):undefined}
 export function definitions(p: Project) {
-  const f = p.effects
+  const f = p.effects,m=f.media??defaultMedia()
   return {
+    wd_media:['미디어 위젯 표시','Show media widget',{type:'bool',value:m.enabled}],
+    wd_media_style:['미디어 위젯 디자인','Media widget style',{type:'combo',value:m.style,options:mediaStyles.map(value=>({value,label:mediaStyleLabels[value]}))}],
+    wd_media_size:['미디어 위젯 크기 (%)','Media widget size (%)',{type:'slider',value:Math.round(m.size*100),min:18,max:80,fraction:false}],
+    wd_media_x:['미디어 위젯 가로 위치 (%)','Media widget X (%)',{type:'slider',value:Math.round(m.x*100),min:0,max:100,fraction:false}],
+    wd_media_y:['미디어 위젯 세로 위치 (%)','Media widget Y (%)',{type:'slider',value:Math.round(m.y*100),min:0,max:100,fraction:false}],
+    wd_media_color:['미디어 위젯 강조색','Media widget accent',{type:'color',value:hexToRgb(m.color)}],
+    wd_media_hide:['미재생 시 미디어 위젯 숨기기','Hide media widget when stopped',{type:'bool',value:m.hideWhenStopped}],
     wd_fit: ['화면 채우는 방식','Screen fit',{type:'combo',value:p.fit,options:[{label:'채우기 (잘림 가능)',value:'cover'},{label:'전체 보이기 (비율 유지)',value:'contain'},{label:'늘리기 (비율 변경)',value:'stretch'}]}],
     wd_scene_scale: ['크기 비율 (%)','Scene scale (%)',{type:'slider',value:100,min:25,max:200,fraction:false}],
     wd_clock: ['시계 표시', 'Show clock', { type: 'bool', value: f.clock }],
@@ -70,11 +79,12 @@ export function definitions(p: Project) {
   } as const
 }
 function propertyCondition(p:Project,key:PropertyKey){
+  if(key!=='wd_media'&&mediaProperties.some(k=>k===key)&&p.properties.includes('wd_media'))return {condition:'wd_media.value == true'}
   if((key==='wd_amount'||key==='wd_speed')&&p.properties.includes('wd_weather'))return {condition:"wd_weather.value != 'off'"}
   if(['wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format'].includes(key)&&p.properties.includes('wd_clock'))return {condition:'wd_clock.value == true'}
   return {}
 }
-const englishOptions:Record<string,string>={cover:'Fill (may crop)',contain:'Fit (keep aspect ratio)',stretch:'Stretch (change aspect ratio)',bold:'Bold digital',thin:'Thin digital',serif:'Classic serif',rounded:'Rounded',mono:'Monospaced',segmented:'7-segment LED',outline:'Outline',neon:'Neon',analog:'Minimal analog',roman:'Roman analog','24h':'24-hour','12h':'12-hour AM/PM','24h-seconds':'24-hour with seconds','12h-seconds':'12-hour with seconds',off:'Off',stars:'Stars',rain:'Rain',snow:'Snow'}
+const englishOptions:Record<string,string>={cover:'Fill (may crop)',contain:'Fit (keep aspect ratio)',stretch:'Stretch (change aspect ratio)',bold:'Bold digital',thin:'Thin digital',serif:'Classic serif',rounded:'Rounded',mono:'Monospaced',segmented:'7-segment LED',outline:'Outline',neon:'Neon',analog:'Minimal analog',roman:'Roman analog','24h':'24-hour','12h':'12-hour AM/PM','24h-seconds':'24-hour with seconds','12h-seconds':'12-hour with seconds',glass:'Frosted glass',minimal:'Minimal',vinyl:'Vinyl record',album:'Album card',off:'Off',stars:'Stars',rain:'Rain',snow:'Snow'}
 const koreanWeather:Record<string,string>={off:'없음',stars:'별',rain:'비',snow:'눈'}
 export function propertyGuide(p: Project) {
   const lang: Record<string, Record<string, string>> = { 'ko-kr': {}, 'en-us': {} }
@@ -114,6 +124,19 @@ export function merge(
   const f: Effects = p.effects
   for (const key of p.properties) {
     const value = props[key]?.value
+    if(mediaProperties.some(k=>k===key)&&value!==undefined){
+      const m={...f.media??defaultMedia()}
+      if(key==='wd_media'&&typeof value==='boolean')m.enabled=value
+      if(key==='wd_media_hide'&&typeof value==='boolean')m.hideWhenStopped=value
+      if(key==='wd_media_style'&&mediaStyles.includes(value as MediaStyle))m.style=value as MediaStyle
+      if(key==='wd_media_color'){const c=rgbToHex(value);if(c)m.color=c}
+      if(typeof value==='number'&&Number.isFinite(value)){
+        if(key==='wd_media_size')m.size=Math.max(18,Math.min(80,value))/100
+        if(key==='wd_media_x')m.x=Math.max(0,Math.min(100,value))/100
+        if(key==='wd_media_y')m.y=Math.max(0,Math.min(100,value))/100
+      }
+      f.media=m
+    }
     if (key === 'wd_opacity' && typeof value === 'number' && Number.isFinite(value))
       setOpacity?.(Math.max(0, Math.min(1, value / 100)))
     if(key==='wd_fit'&&(value==='cover'||value==='contain'||value==='stretch'))p.fit=value

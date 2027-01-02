@@ -63,6 +63,7 @@ export function createWallpaperPanel(p:Project,apply:(values:Values)=>void,reset
     ['화면 맞춤',['wd_fit','wd_scene_scale']],
     ['캐릭터·레이어',['wd_subject_scale','wd_subject_x','wd_subject_y','wd_subject_rotation','wd_opacity','wd_motion_speed','wd_reactions']],
     ['시계·문구',['wd_clock','wd_clock_style','wd_clock_color','wd_clock_size','wd_clock_format','wd_clock_x','wd_clock_y','wd_caption']],
+    ['미디어 위젯',['wd_media','wd_media_style','wd_media_size','wd_media_x','wd_media_y','wd_media_color','wd_media_hide']],
     ['화면 효과',['wd_weather','wd_color','wd_amount','wd_speed']],
   ]
   for(const [name,keys] of groups){
